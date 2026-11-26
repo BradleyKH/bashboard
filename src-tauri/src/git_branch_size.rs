@@ -326,6 +326,7 @@ pub(crate) fn branch_size(g: &Git, configured: Option<&str>) -> Result<BranchSiz
         "-z",
         "-M",
         "--no-ext-diff",
+        "--no-textconv",
         &base,
         "--",
     ])?;

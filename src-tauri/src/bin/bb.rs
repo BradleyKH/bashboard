@@ -140,6 +140,9 @@ impl Pane {
         if url.is_empty() {
             return Err("only works inside a Bashboard pane".into());
         }
+        if !hook_client::issuer_alive() {
+            return Err("the Bashboard that opened this pane is no longer running".into());
+        }
         let cwd = std::env::current_dir()
             .map_err(|e| format!("no working directory: {e}"))?
             .to_string_lossy()
@@ -1274,7 +1277,9 @@ fn post_hook(url: &str, headers: &[(&str, &str)], body: &[u8]) {
 
 /// Forwards an agent's status line input to `POST /usage`, ignoring every failure.
 fn post_usage(url: &str, headers: &[(&str, &str)], body: &[u8]) {
-    post_quietly("/usage", url, headers, body);
+    if hook_client::issuer_alive() {
+        post_quietly("/usage", url, headers, body);
+    }
 }
 
 fn post_quietly(path: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) {
@@ -1337,8 +1342,7 @@ fn parse_response(raw: &[u8]) -> Option<(u16, Cow<'_, [u8]>)> {
             name.trim().eq_ignore_ascii_case("transfer-encoding")
                 && value.to_ascii_lowercase().contains("chunked")
         });
-    // tiny_http switches an HTTP/1.1 answer to chunked encoding once the body passes 32 KiB,
-    // which a full `bb ci log --job` reply easily does.
+    // An HTTP/1.1 answer may arrive chunked, and a full `bb ci log --job` reply is large.
     if chunked {
         return Some((status, Cow::Owned(dechunk(body)?)));
     }

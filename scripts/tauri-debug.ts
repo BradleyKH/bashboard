@@ -13,7 +13,7 @@ if (!/^\d+$/.test(port)) {
   process.exit(1);
 }
 
-// Vite listens on `localhost`, which may be either address family, so probe both.
+// Vite listens on `::1` on Windows and on `localhost` (either address family) elsewhere, so probe both.
 function listening(p: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = connect({ port: p, host });

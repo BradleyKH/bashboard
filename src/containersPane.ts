@@ -29,6 +29,7 @@ import { toFontFamily } from './pane';
 import type { PaneView } from './paneView';
 import type { Settings } from './settings';
 import { showToast } from './toast';
+import { watchWindowVisibility } from './windowVisibility';
 
 export interface ContainersPaneOptions {
   host: HTMLElement;
@@ -93,7 +94,9 @@ export class ContainersPane implements PaneView {
   /** The rendered row element for each container key. */
   private readonly rows = new Map<string, HTMLElement>();
   private disposed = false;
+  private windowShown = true;
   private readonly unsubscribe: () => void;
+  private readonly unwatchWindow: () => void;
   private readonly listeners: Array<() => void> = [];
 
   constructor(opts: ContainersPaneOptions) {
@@ -131,7 +134,10 @@ export class ContainersPane implements PaneView {
     this.listen(this.host, 'keydown', (e) => this.onKeyDown(e as KeyboardEvent));
 
     this.render();
-    if (this.expanded) this.startStats();
+    this.unwatchWindow = watchWindowVisibility((visible) => {
+      this.windowShown = visible;
+      this.syncStats();
+    });
   }
 
   title(): string {
@@ -153,8 +159,7 @@ export class ContainersPane implements PaneView {
   setExpanded(expanded: boolean): void {
     if (expanded === this.expanded) return;
     this.expanded = expanded;
-    if (expanded) this.startStats();
-    else this.stopStats();
+    this.syncStats();
   }
 
   applySettings(settings: Settings): void {
@@ -187,7 +192,8 @@ export class ContainersPane implements PaneView {
     if (this.disposed) return;
     this.disposed = true;
     this.unsubscribe();
-    this.stopStats();
+    this.unwatchWindow();
+    this.syncStats();
     this.logs.dispose();
     for (const off of this.listeners) off();
     this.listeners.length = 0;
@@ -408,6 +414,13 @@ export class ContainersPane implements PaneView {
     }
   }
 
+  /** Samples stats only while the pane is expanded in a shown window. */
+  private syncStats(): void {
+    this.opts.store.setWanted(`pane:${this.paneId}`, this.expanded && !this.disposed);
+    if (this.expanded && this.windowShown && !this.disposed) this.startStats();
+    else this.stopStats();
+  }
+
   private startStats(): void {
     if (this.statsTimer !== null || this.disposed) return;
     this.statsTimer = setInterval(() => void this.pollStats(), STATS_INTERVAL_MS);
@@ -421,7 +434,7 @@ export class ContainersPane implements PaneView {
 
   /** Samples the running containers in expanded groups, one call per engine. */
   private async pollStats(): Promise<void> {
-    if (this.disposed || !this.expanded || this.polling) return;
+    if (this.disposed || !this.expanded || !this.windowShown || this.polling) return;
     const byEngine = new Map<Engine, string[]>();
     for (const g of groupContainers(this.snapshot.containers)) {
       if (!this.expandedGroups.has(g.key)) continue;

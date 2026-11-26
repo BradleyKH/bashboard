@@ -22,7 +22,9 @@ fails.
 Five app-owned files next to `settings.json`, each read and written whole through a pair of
 commands. Every write the core makes to these and to the scrollback and pad files below goes to
 a temp file, is flushed to disk, and is renamed into place, so neither a crash nor a power cut
-leaves half a file (`src-tauri/src/atomic_file.rs`):
+leaves half a file (`src-tauri/src/atomic_file.rs`). On Unix the config folder and its
+`scratch/` and `scrollback/` subfolders are `0700`, and these files, their `.bak` copies, the
+pads, and the scrollback are written `0600`, since scrollback can hold printed secrets:
 
 | File | Commands | Contents |
 | --- | --- | --- |
@@ -281,8 +283,9 @@ section keeps the file's shape with its defaults, and the rules a user does not 
     "image": { "file": "", "folder": "", "fit": "fill", "intervalSeconds": 600, "crossfadeSeconds": 5, "shuffle": true, "includeSubfolders": false }
   },
   "scrollback": 10000,
-  // doneAfterSeconds is 4.8; notifyWhenWaiting is 4.7 and 4.28.
-  "terminal": { "doneAfterSeconds": 30, "notifyWhenWaiting": true },
+  // doneAfterSeconds is 4.8; notifyWhenWaiting is 4.7 and 4.28; announceBb is 3.3, read when a
+  // pane spawns.
+  "terminal": { "doneAfterSeconds": 30, "notifyWhenWaiting": true, "announceBb": true },
   // Section 4.6. When the newer key is absent, an older file's sections.folder (Launch's old
   // name) seeds sections.launch, and its containers.enabled seeds sections.containers.
   "dashboard": {

@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +16,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::lock::LockExt;
+use crate::hook_client;
 use crate::hooks::Hooks;
 use crate::profiles;
 use crate::pty_tail::{OutputTail, TAIL_BYTES};
@@ -57,14 +58,24 @@ pub struct SpawnSpec {
     pub env: Vec<(String, String)>,
 }
 
-/// The hook variables for a new shell; empty when the receiver is not running.
-fn hook_env(url: Option<&str>, token: Option<&str>) -> Vec<(String, String)> {
-    match (url, token) {
-        (Some(url), Some(token)) => {
-            vec![(HOOK_URL_VAR.into(), url.into()), (HOOK_TOKEN_VAR.into(), token.into())]
-        }
-        _ => Vec::new(),
+/// The hook variables for a new shell; empty when the receiver is not running. The owner stamp
+/// lets the hook refuse to post once this process is gone and its port is up for grabs, and
+/// `announce_bb` (`terminal.announceBb`) is read at spawn, so a change reaches new panes only.
+fn hook_env(url: Option<&str>, token: Option<&str>, announce_bb: bool) -> Vec<(String, String)> {
+    static OWNER: OnceLock<String> = OnceLock::new();
+    let (Some(url), Some(token)) = (url, token) else {
+        return Vec::new();
+    };
+    let owner = OWNER.get_or_init(|| hook_client::owner_stamp(std::process::id()));
+    let mut env = vec![
+        (HOOK_URL_VAR.into(), url.into()),
+        (HOOK_TOKEN_VAR.into(), token.into()),
+        (hook_client::OWNER_VAR.into(), owner.clone()),
+    ];
+    if !announce_bb {
+        env.push((hook_client::CONTEXT_VAR.into(), "0".into()));
     }
+    env
 }
 
 /// `dir` followed by the inherited `PATH`; `dir` alone when there is none. Leaves the value
@@ -167,6 +178,11 @@ fn build_command(spec: &SpawnSpec, id: u32) -> CommandBuilder {
     // A Bashboard launched from another Bashboard's pane must not post to that one's receiver.
     cmd.env_remove(HOOK_URL_VAR);
     cmd.env_remove(HOOK_TOKEN_VAR);
+    cmd.env_remove(hook_client::OWNER_VAR);
+    cmd.env_remove(hook_client::CONTEXT_VAR);
+    // `pnpm tauri:debug` sets this to open a DevTools port; any WebView2 app started from a pane
+    // would open an unauthenticated one of its own.
+    cmd.env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
     // Git Bash's login profile rebuilds PATH from ORIGINAL_PATH when it is set, which it is when
     // this app was launched from a Git Bash; the inherited copy would drop the PATH set below.
     cmd.env_remove("ORIGINAL_PATH");
@@ -611,12 +627,13 @@ pub fn pty_spawn(
     on_data: Channel<InvokeResponseBody>,
     on_exit: Channel<u32>,
 ) -> Result<Spawned, String> {
-    let shell = settings.current().shell;
+    let current = settings.current();
+    let shell = current.shell;
     // A command was never asked to be a shell profile, so it reports the default and no fallback.
     let requested = if command.is_some() { None } else { profile.as_deref() };
     let resolved = profiles::resolve(requested, &shell);
     let fallback_from = profiles::fallback_from(requested, &shell.default_profile, &resolved.id);
-    let mut env = hook_env(hooks.url(), hooks.token());
+    let mut env = hook_env(hooks.url(), hooks.token(), current.terminal.announce_bb);
     env.extend(path_env());
     let spec = spawn_spec(command, &resolved, env, resolve_cwd(cwd, &shell.starting_directory))?;
     let cwd = spec.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
@@ -870,7 +887,7 @@ mod tests {
         let ptys = Ptys::default();
         let script = r#"echo "$TERM_PROGRAM:$BASHBOARD_PANE_ID:$BASHBOARD_HOOK_URL:$BASHBOARD_HOOK_TOKEN""#;
         let mut with_hooks = spec(&sh, &["-c", script], None);
-        with_hooks.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"));
+        with_hooks.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"), true);
         let run = start(&ptys, with_hooks);
         assert_eq!(run.wait_exit(), 0);
         let expected = format!("bashboard:{}:http://127.0.0.1:5:tok", run.id);
@@ -882,16 +899,41 @@ mod tests {
     fn hook_env_only_when_receiver_runs() {
         let get = |cmd: &CommandBuilder, var| cmd.get_env(var).and_then(|v| v.to_str()).map(str::to_owned);
         let mut with = spec("bash", &[], None);
-        with.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"));
+        with.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"), true);
         let cmd = build_command(&with, 1);
         assert_eq!(get(&cmd, HOOK_URL_VAR).as_deref(), Some("http://127.0.0.1:5"));
         assert_eq!(get(&cmd, HOOK_TOKEN_VAR).as_deref(), Some("tok"));
+        let owner = get(&cmd, hook_client::OWNER_VAR).expect("an owner stamp");
+        assert!(owner.starts_with(&format!("{}:", std::process::id())), "{owner}");
+        assert_eq!(get(&cmd, hook_client::CONTEXT_VAR), None);
 
-        assert!(hook_env(None, None).is_empty());
-        assert!(hook_env(Some("http://127.0.0.1:5"), None).is_empty());
+        assert!(hook_env(None, None, true).is_empty());
+        assert!(hook_env(Some("http://127.0.0.1:5"), None, false).is_empty());
         let cmd = build_command(&spec("bash", &[], None), 1);
         assert_eq!(get(&cmd, HOOK_URL_VAR), None);
         assert_eq!(get(&cmd, HOOK_TOKEN_VAR), None);
+        assert_eq!(get(&cmd, hook_client::OWNER_VAR), None);
+    }
+
+    #[test]
+    fn agent_context_off_only_when_announce_bb_is_off() {
+        let get = |cmd: &CommandBuilder, var| cmd.get_env(var).and_then(|v| v.to_str()).map(str::to_owned);
+        let mut off = spec("bash", &[], None);
+        off.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"), false);
+        assert_eq!(get(&build_command(&off, 1), hook_client::CONTEXT_VAR).as_deref(), Some("0"));
+        let mut on = spec("bash", &[], None);
+        on.env = hook_env(Some("http://127.0.0.1:5"), Some("tok"), true);
+        assert_eq!(get(&build_command(&on, 1), hook_client::CONTEXT_VAR), None);
+    }
+
+    #[test]
+    fn strips_inherited_hook_and_debug_vars() {
+        // Bites when the tests run in a pane of a `pnpm tauri:debug` window, which has them all.
+        let get = |cmd: &CommandBuilder, var| cmd.get_env(var).and_then(|v| v.to_str()).map(str::to_owned);
+        let cmd = build_command(&spec("bash", &[], None), 1);
+        for var in [hook_client::OWNER_VAR, hook_client::CONTEXT_VAR, "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] {
+            assert_eq!(get(&cmd, var), None, "{var}");
+        }
     }
 
     #[cfg(windows)]

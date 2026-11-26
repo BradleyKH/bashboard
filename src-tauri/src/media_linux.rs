@@ -11,7 +11,8 @@
 //!
 //! Volume and mute act on the default output device through `system_volume`, as on Windows,
 //! since browsers ignore MPRIS volume writes. With that tool the worker also wakes each second
-//! while a player shows, to follow a volume key or the system mixer. Without `wpctl` or `pactl`
+//! while a player shows and the front end watches (`Msg::Watch`: the section enabled and on screen
+//! in a shown window), to follow a volume key or the system mixer. Without `wpctl` or `pactl`
 //! they fall back to the player's own MPRIS `Volume`.
 
 use crate::media::{ART_PX, MediaCommand, MediaSnapshot, Msg, next_repeat};
@@ -62,6 +63,8 @@ struct Worker<E> {
     unmuted: Option<(String, f64)>,
     /// What sets the system volume; None falls back to the player's MPRIS `Volume`.
     volume_tool: Option<Tool>,
+    /// Whether the front end shows the section (`Msg::Watch`), which gates the volume poll.
+    watching: bool,
 }
 
 /// Runs the worker until every sender is gone. `emit` receives each changed snapshot, and
@@ -93,10 +96,11 @@ pub(crate) fn run(
         art: ArtState::default(),
         unmuted: None,
         volume_tool,
+        watching: false,
     };
     w.refresh();
     loop {
-        let polling = w.volume_tool.is_some() && w.snapshot.is_some();
+        let polling = w.watching && w.volume_tool.is_some() && w.snapshot.is_some();
         let first = if polling {
             match rx.recv_timeout(VOLUME_POLL) {
                 Ok(m) => m,
@@ -191,6 +195,14 @@ impl<E: FnMut(&Option<MediaSnapshot>)> Worker<E> {
             Msg::ArtLoaded(url, bytes) => {
                 if self.art.loaded(&url, bytes) {
                     self.refresh();
+                }
+            }
+            Msg::Watch(watching) => {
+                let started = watching && !self.watching;
+                self.watching = watching;
+                // The volume may have moved while nobody watched.
+                if started {
+                    self.refresh_volume();
                 }
             }
         }

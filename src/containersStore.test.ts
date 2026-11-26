@@ -4,12 +4,14 @@ import type { ContainersSnapshot } from './containers';
 const api = vi.hoisted(() => ({
   listContainers: vi.fn(),
   onContainersChanged: vi.fn(),
+  watchContainers: vi.fn(),
 }));
 
 vi.mock('./containers', () => ({
   EMPTY_SNAPSHOT: { engines: [], containers: [] },
   listContainers: api.listContainers,
   onContainersChanged: api.onContainersChanged,
+  watchContainers: api.watchContainers,
 }));
 
 const { ContainersStore } = await import('./containersStore');
@@ -46,5 +48,43 @@ describe('ContainersStore.ready', () => {
     expect(store.ready).toBe(true);
     expect(store.available).toBe(false);
     expect(seen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ContainersStore.setWanted', () => {
+  it('tells the core on each change of "some consumer wants it in a shown window"', () => {
+    let setVisible: (visible: boolean) => void = () => {};
+    const told: boolean[] = [];
+    const store = new ContainersStore(
+      (cb) => {
+        setVisible = cb;
+        cb(true);
+        return () => {};
+      },
+      (w) => told.push(w),
+    );
+    store.setWanted('pane:1', true);
+    store.setWanted('dashboard', true);
+    store.setWanted('pane:1', false);
+    setVisible(false);
+    setVisible(true);
+    store.setWanted('dashboard', false);
+    expect(told).toEqual([true, false, true, false]);
+  });
+});
+
+describe('ContainersStore first report', () => {
+  it('reports an unwatched start too, so a reloaded page clears a core left watching', () => {
+    const told: boolean[] = [];
+    const store = new ContainersStore(
+      (cb) => {
+        cb(true);
+        return () => {};
+      },
+      (w) => told.push(w),
+    );
+    store.setWanted('dashboard', false);
+    store.setWanted('dashboard', false);
+    expect(told).toEqual([false]);
   });
 });

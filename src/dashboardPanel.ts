@@ -485,6 +485,7 @@ export class DashboardPanel {
     this.containersStore = store;
     this.unsubscribeContainers = store.subscribe(() => this.renderContainers());
     this.renderContainers();
+    this.syncTimers();
   }
 
   /** Follows the store; the section polls it only while on screen and expanded (`syncTimers`). */
@@ -639,6 +640,7 @@ export class DashboardPanel {
       'dashboard',
       this.shown.ship && !this.collapsed.includes('ship') && onScreen && this.windowShown,
     );
+    this.containersStore?.setWanted('dashboard', this.shown.containers && onScreen && this.windowShown);
     this.localModelsStore?.setWanted(
       'dashboard',
       this.shown.localModels && !this.collapsed.includes('localModels') && onScreen && this.windowShown,

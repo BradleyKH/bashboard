@@ -293,8 +293,17 @@ On macOS, the first notification asks for permission. On Linux, it goes to the d
 daemon, so a session without one shows nothing. It is the "Notify when something needs you"
 toggle in the Terminal section of the Settings tab.
 
+`terminal.announceBb` (default `true`) tells Claude Code, Codex, and Copilot sessions started in a
+pane that the [`bb` command](user-guide.md#pane-cli) exists and what it does, through a short note
+their `SessionStart` hook adds to the agent's context (see
+[Telling an agent about `bb`](setup.md#telling-an-agent-about-bb)). It needs that agent's
+Bashboard hooks installed. Set it to `false` to keep the note out, for example when your
+`CLAUDE.md` or the `bb` skill already covers it. A pane reads it when it opens, so a change
+reaches panes opened afterward. It is the "Tell agents about bb" toggle in the Terminal section
+of the Settings tab.
+
 ```jsonc
-"terminal": { "doneAfterSeconds": 30, "notifyWhenWaiting": true }
+"terminal": { "doneAfterSeconds": 30, "notifyWhenWaiting": true, "announceBb": true }
 ```
 
 `cloud.badge` (default `false`), set to `true`, shows the cloud context chip on terminal title

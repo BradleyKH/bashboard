@@ -168,7 +168,7 @@ WebKitGTK, and `portable-pty` opens a Unix pty there instead of a ConPTY.
 | Clipboard | `arboard` for text and file lists, with `clipboard-win` for File Explorer's file formats on Windows |
 | File watching | `notify` |
 | Process inspection | `sysinfo` |
-| Hook endpoint | `tiny_http` on a background thread |
+| Hook endpoint | A minimal HTTP/1.1 reader over `std::net::TcpListener`, each connection read on its own thread under a deadline (3.3) |
 | Terminal | `@xterm/xterm` 6 with fit, WebGL, Unicode 11, search, serialize, and web-links addons |
 | Backdrop | Three.js for Swirling Lights (the colony simulation) and Galaxy, Canvas 2D for Matrix, Wave, Image, and Slideshow, or nothing, chosen by `backdrop.style`, in `src/backdrop/` (section 6) |
 | Front end | TypeScript, Vite, no framework |

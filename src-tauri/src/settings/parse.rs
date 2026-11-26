@@ -561,6 +561,13 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
             boolean,
             d.terminal.notify_when_waiting,
         ),
+        announce_bb: pick(
+            &root,
+            &["terminal", "announceBb"],
+            &mut w,
+            boolean,
+            d.terminal.announce_bb,
+        ),
     };
     // containers.enabled predates dashboard.sections.containers and still seeds it.
     let containers_default = get(&root, &["containers", "enabled"])
@@ -1733,7 +1740,7 @@ mod tests {
 
     #[test]
     fn terminal_done_after_seconds_defaults_to_30() {
-        assert_eq!(Settings::default().terminal, Terminal { done_after_seconds: 30, notify_when_waiting: true });
+        assert_eq!(Settings::default().terminal, Terminal { done_after_seconds: 30, notify_when_waiting: true, announce_bb: true });
         let (s, w) = parse_settings("{}");
         assert_eq!(s.terminal.done_after_seconds, 30);
         assert!(w.is_empty());
@@ -1766,6 +1773,16 @@ mod tests {
         let (s, w) = parse_settings(r#"{ "terminal": { "notifyWhenWaiting": "no" } }"#);
         assert!(s.terminal.notify_when_waiting);
         assert!(w.len() == 1 && w[0].starts_with("terminal.notifyWhenWaiting"), "{w:?}");
+    }
+
+    #[test]
+    fn terminal_announce_bb_parses_and_falls_back() {
+        let (s, w) = parse_settings(r#"{ "terminal": { "announceBb": false } }"#);
+        assert!(!s.terminal.announce_bb);
+        assert!(w.is_empty(), "{w:?}");
+        let (s, w) = parse_settings(r#"{ "terminal": { "announceBb": 0 } }"#);
+        assert!(s.terminal.announce_bb);
+        assert!(w.len() == 1 && w[0].starts_with("terminal.announceBb"), "{w:?}");
     }
 
     #[test]

@@ -442,7 +442,13 @@ pub fn parse_podman_stats(text: &str) -> Vec<ContainerStats> {
 
 const ENGINES: [Engine; 2] = [Engine::Docker, Engine::Podman];
 const CHANGE_DEBOUNCE: Duration = Duration::from_millis(300);
+/// How often an engine that is not running is re-probed while the front end watches containers.
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// The longest wait between probes of a stopped engine while nothing watches; the wait doubles
+/// from RETRY_INTERVAL up to this.
+const IDLE_RETRY_MAX: Duration = Duration::from_secs(300);
+/// How often a watched, stopped engine rechecks how it can be started.
+const CONTROL_RECHECK: Duration = Duration::from_secs(60);
 /// Delay before re-listing after a `ps` failure on an engine believed to be running.
 const SNAPSHOT_RETRY: Duration = Duration::from_secs(3);
 /// A CLI whose daemon is starting or wedged can hang on `version`; detection must not stall.
@@ -659,8 +665,8 @@ fn detect_control(engine: Engine, cli: &Path) -> (Control, Option<String>) {
             }
         }
         Engine::Podman => (
-            exec(cli, &["machine", "list", "--format", "json"])
-                .ok()
+            capture(command(cli, &["machine", "list", "--format", "json"]), PROBE_TIMEOUT)
+                .and_then(|(ok, out)| ok.then_some(out))
                 .and_then(|out| podman_machine(&out))
                 .map_or(Control::None, Control::PodmanMachine),
             None,
@@ -931,6 +937,8 @@ struct Inner {
     pending: Mutex<HashMap<Engine, Lifecycle>>,
     /// Engines whose watcher should re-probe now instead of at its next retry.
     pokes: Mutex<HashSet<Engine>>,
+    /// Whether the front end shows container state in a shown window (`containers_watch`).
+    watched: AtomicBool,
 }
 
 /// Detected engines, their running flags, and the live `logs` and `events` children.
@@ -1043,24 +1051,40 @@ impl Inner {
 
     /// Sleeps up to `total`; false once shutdown begins.
     fn sleep(&self, total: Duration) -> bool {
-        self.sleep_unless_poked(None, total)
+        self.sleep_unless_poked(None, total) != Wake::Stopping
     }
 
     /// Like `sleep`, but returns early when `engine` is poked.
-    fn sleep_unless_poked(&self, engine: Option<Engine>, total: Duration) -> bool {
+    fn sleep_unless_poked(&self, engine: Option<Engine>, total: Duration) -> Wake {
         let end = Instant::now() + total;
         loop {
             if self.stopping() {
-                return false;
+                return Wake::Stopping;
             }
             if engine.is_some_and(|e| self.take_poke(e)) {
-                return true;
+                return Wake::Poked;
             }
             let now = Instant::now();
             if now >= end {
-                return true;
+                return Wake::Elapsed;
             }
             thread::sleep((end - now).min(Duration::from_millis(250)));
+        }
+    }
+
+    fn watched(&self) -> bool {
+        self.watched.load(Ordering::SeqCst)
+    }
+
+    /// Records whether anyone watches; on a start, every engine re-probes at once.
+    fn set_watched(&self, watched: bool) {
+        if self.watched.swap(watched, Ordering::SeqCst) || !watched {
+            return;
+        }
+        let engines: Vec<Engine> =
+            self.engines.lock_or_recover().iter().flatten().map(|s| s.engine).collect();
+        for engine in engines {
+            self.poke(engine);
         }
     }
 
@@ -1138,10 +1162,32 @@ fn notify_loop(inner: &Inner, app: &AppHandle, changes: &mpsc::Receiver<()>) {
     }
 }
 
-/// Follows one engine's events while it runs, and re-probes it every RETRY_INTERVAL while it
-/// does not, rechecking how it can be started, since a Podman machine can be created meanwhile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Stopping,
+    Poked,
+    Elapsed,
+}
+
+/// The wait before the next probe of a stopped engine: RETRY_INTERVAL while watched, else
+/// doubling with each unwatched miss up to IDLE_RETRY_MAX, so an installed but stopped engine
+/// costs almost nothing while no one looks.
+fn retry_delay(watched: bool, idle_misses: u32) -> Duration {
+    if watched {
+        return RETRY_INTERVAL;
+    }
+    RETRY_INTERVAL
+        .saturating_mul(1u32 << idle_misses.min(16))
+        .min(IDLE_RETRY_MAX)
+}
+
+/// Follows one engine's events while it runs, and re-probes it while it does not (see
+/// `retry_delay`). A watched or poked probe also rechecks how the engine can be started, at most
+/// every CONTROL_RECHECK, since a Podman machine can be created meanwhile.
 fn watch_engine(inner: &Inner, slot: Slot, changed: &mpsc::Sender<()>) {
     let mut running = slot.running;
+    let mut idle_misses = 0;
+    let mut control_checked = Instant::now();
     loop {
         if running {
             if inner.set_running(slot.engine, true) {
@@ -1153,13 +1199,23 @@ fn watch_engine(inner: &Inner, slot: Slot, changed: &mpsc::Sender<()>) {
             }
             inner.set_running(slot.engine, false);
             let _ = changed.send(());
+            idle_misses = 0;
         }
-        if !inner.sleep_unless_poked(Some(slot.engine), RETRY_INTERVAL) {
+        let watched = inner.watched();
+        let wake = inner.sleep_unless_poked(Some(slot.engine), retry_delay(watched, idle_misses));
+        if wake == Wake::Stopping {
             return;
         }
+        let poked = wake == Wake::Poked;
+        let watched = inner.watched();
+        idle_misses = if poked || watched { 0 } else { idle_misses.saturating_add(1) };
         running = probe(&slot.cli);
-        if !running && inner.set_control(slot.engine, detect_control(slot.engine, &slot.cli)) {
-            let _ = changed.send(());
+        let recheck = poked || (watched && control_checked.elapsed() >= CONTROL_RECHECK);
+        if !running && recheck {
+            control_checked = Instant::now();
+            if inner.set_control(slot.engine, detect_control(slot.engine, &slot.cli)) {
+                let _ = changed.send(());
+            }
         }
     }
 }
@@ -1347,6 +1403,13 @@ pub async fn containers_list(
     blocking(move || Ok(inner.snapshot())).await
 }
 
+/// Whether the front end shows container state (a Containers pane expanded or the dashboard
+/// section on screen) in a shown window; a stopped engine is probed often only while it does.
+#[tauri::command]
+pub fn containers_watch(state: State<'_, ContainersState>, watching: bool) {
+    state.0.set_watched(watching);
+}
+
 #[tauri::command]
 pub async fn containers_action(
     state: State<'_, ContainersState>,
@@ -1424,6 +1487,36 @@ mod tests {
 
     fn by_name<'a>(list: &'a [Container], name: &str) -> &'a Container {
         list.iter().find(|c| c.name == name).expect(name)
+    }
+
+    #[test]
+    fn stopped_engine_probes_back_off_while_unwatched() {
+        assert_eq!(retry_delay(true, 7), RETRY_INTERVAL);
+        assert_eq!(retry_delay(false, 0), Duration::from_secs(10));
+        assert_eq!(retry_delay(false, 1), Duration::from_secs(20));
+        assert_eq!(retry_delay(false, 4), Duration::from_secs(160));
+        assert_eq!(retry_delay(false, 5), IDLE_RETRY_MAX);
+        assert_eq!(retry_delay(false, u32::MAX), IDLE_RETRY_MAX);
+    }
+
+    #[test]
+    fn starting_to_watch_pokes_every_engine_once() {
+        let inner = Inner::default();
+        let slot = |engine| Slot {
+            engine,
+            cli: PathBuf::new(),
+            running: false,
+            control: Control::None,
+            start_command: None,
+        };
+        *inner.engines.lock_or_recover() = Some(vec![slot(Engine::Docker), slot(Engine::Podman)]);
+        inner.set_watched(true);
+        assert!(inner.take_poke(Engine::Docker) && inner.take_poke(Engine::Podman));
+        // Already watched, and stopping watching: no new probe.
+        inner.set_watched(true);
+        inner.set_watched(false);
+        assert!(!inner.take_poke(Engine::Docker));
+        assert_eq!(inner.sleep_unless_poked(Some(Engine::Docker), Duration::ZERO), Wake::Elapsed);
     }
 
     fn tcp(host: u16, container: u16) -> Port {

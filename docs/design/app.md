@@ -76,6 +76,8 @@ from the command; for the other commands the words after it are ordinary argumen
   a pane whose pty is alive but which is mid-close drops the command with a console warning.
 - **Outside the app** (no `BASHBOARD_HOOK_URL`), `bb` prints that it only works inside a
   Bashboard pane and exits 1 (2 for `bb ci wait` and `bb pr size`), except `bb auth` and `bb skill install`.
+  When the app that opened the pane has exited (`BASHBOARD_HOOK_OWNER`, 3.3), `bb` prints that
+  that Bashboard is no longer running and exits 1 before sending anything.
 - **`bb ci`** posts to `/ci` (3.23) instead of `/cli`, with the same token and pane headers and
   the working directory as `cwd`, and waits up to 60 s for each answer, since a code host can be
   slow. It reads the answer by status: on 200 it prints the result (`--json` prints the body as
@@ -174,7 +176,7 @@ which added `PS0`. macOS's bash 3.2 would send the end marker without the start 
 that has seen a marker trusts markers over its process check, so it would read as idle mid-command. zsh's file is
 `.zshrc` in `ZDOTDIR` when set, else in `HOME`, backed up the same way; it has no
 `.bash_profile` counterpart. Off Windows, the front end takes an OSC 7 path as the POSIX path
-it names (`src/osc.ts`).
+it names (`src/osc.ts`), subject to the host and network-root checks in workspace.md section 4.2.
 
 fish reads every `.fish` file in `conf.d` under its config folder (`$XDG_CONFIG_HOME/fish`, else
 `~/.config/fish`), so its lines are a whole file, `conf.d/bashboard.fish`, with no marked block.
@@ -289,7 +291,10 @@ running binary (once, before an update can replace it, and never inside an AppIm
 returns `linux-x86_64-arch`, which `updater.ts` passes to `check()`. Installing then goes through
 `update_install_pacman`, which checks that target from Rust, downloads with the plugin (verifying
 the signature), sends the plugin's own download events over a channel so the banner reads the
-same, writes the package to a temporary folder, and runs `pkexec pacman -U --noconfirm`. Its
+same, writes the package into a new `0700` folder with a random name (under `$XDG_RUNTIME_DIR`
+when that is the user's own private folder, else the temp folder), checking that the folder is
+the user's and owner-only so no other account can swap the package before root reads it, and
+runs `pkexec pacman -U --noconfirm`. Its
 errors use the plugin's wording (pkexec's 126 and 127 become "Authentication failed or was
 cancelled", any other failure "Failed to install package" with pacman's last line).
 

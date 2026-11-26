@@ -84,6 +84,10 @@ pub struct AgentContext {
 /// assistant line, a subagent's turn (it would report the subagent's context), no usage, or a
 /// `<synthetic>` notice Claude Code writes for local errors and interrupts.
 fn qualifying(line: &str) -> Option<ContextReading> {
+    // Most lines are not assistant turns, and some run to megabytes; skip them unparsed.
+    if !line.contains("\"assistant\"") {
+        return None;
+    }
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v.get("type")?.as_str()? != "assistant" {
         return None;
@@ -129,31 +133,99 @@ fn read_tail(file: &mut File) -> io::Result<(String, bool)> {
     Ok((text, start == 0))
 }
 
-/// Reads the last `TAIL` bytes, widening to a streamed pass over the whole file only when the
-/// tail holds no qualifying line.
-fn read_newest(path: &Path) -> io::Result<Option<ContextReading>> {
+/// Where a read of a Claude transcript left off: the end of the last complete line read, and
+/// the newest reading up to there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClaudeCursor {
+    path: PathBuf,
+    offset: u64,
+    reading: Option<ContextReading>,
+}
+
+/// The newest qualifying line in `bytes` (which start at file offset `base`), and the offset just
+/// past their last newline. A trailing line with no newline yet is parsed but not passed, so a
+/// line still being written is read again once complete.
+fn scan(bytes: &[u8], base: u64) -> (Option<ContextReading>, u64) {
+    let offset = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(base, |i| base + i as u64 + 1);
+    (newest_in(&String::from_utf8_lossy(bytes)), offset)
+}
+
+/// The newest reading of a Claude transcript. With a cursor from the last read of the same file,
+/// only the bytes appended since are parsed, and the cursor's reading stands when they hold no
+/// qualifying line; a long session's tail often holds none, and re-reading a multi-megabyte file
+/// every second for it is the cost this avoids. Without one, the last `TAIL` bytes are read,
+/// widening to a streamed pass over the whole file only when the tail holds no qualifying line.
+fn read_claude(path: &Path, prev: Option<&ClaudeCursor>) -> io::Result<ClaudeCursor> {
     let mut file = File::open(path)?;
-    let (text, whole) = read_tail(&mut file)?;
-    if let Some(reading) = newest_in(&text) {
-        return Ok(Some(reading));
+    let len = file.metadata()?.len();
+    if let Some(prev) = prev.filter(|c| c.path == path && c.offset > 0 && c.offset <= len) {
+        file.seek(SeekFrom::Start(prev.offset - 1))?;
+        let mut bytes = Vec::with_capacity((len - prev.offset + 1) as usize);
+        file.read_to_end(&mut bytes)?;
+        // The byte before the offset ended the last line read; anything else means the file was
+        // replaced, so it is read afresh below.
+        if bytes.first() == Some(&b'\n') {
+            let (reading, offset) = scan(&bytes[1..], prev.offset);
+            return Ok(ClaudeCursor {
+                path: path.to_path_buf(),
+                offset,
+                reading: reading.or_else(|| prev.reading.clone()),
+            });
+        }
     }
-    if whole {
-        return Ok(None);
+    let start = len.saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut bytes)?;
+    // The first line is partial when the read starts mid-file.
+    let skip = if start > 0 {
+        bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(bytes.len(), |i| i + 1)
+    } else {
+        0
+    };
+    let (reading, offset) = scan(&bytes[skip..], start + skip as u64);
+    if reading.is_some() || start == 0 {
+        return Ok(ClaudeCursor {
+            path: path.to_path_buf(),
+            offset,
+            reading,
+        });
     }
     file.seek(SeekFrom::Start(0))?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut newest = None;
+    let mut pos = 0u64;
+    let mut offset = 0u64;
     loop {
         line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 {
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
             break;
+        }
+        pos += n as u64;
+        if line.last() == Some(&b'\n') {
+            offset = pos;
         }
         if let Some(reading) = qualifying(&String::from_utf8_lossy(&line)) {
             newest = Some(reading);
         }
     }
-    Ok(newest)
+    Ok(ClaudeCursor {
+        path: path.to_path_buf(),
+        offset,
+        reading: newest,
+    })
+}
+
+fn read_newest(path: &Path) -> io::Result<Option<ContextReading>> {
+    Ok(read_claude(path, None)?.reading)
 }
 
 /// Folds a later batch's reading over an earlier one. Tokens and window travel together, since
@@ -324,6 +396,8 @@ struct Tracked {
     limits: Vec<UsageWindow>,
     /// The context window the session's status line last reported.
     status_window: Option<u64>,
+    /// Where the last read of a Claude transcript left off.
+    cursor: Option<ClaudeCursor>,
 }
 
 #[derive(Default)]
@@ -562,7 +636,7 @@ impl Worker {
                 .filter_map(|t| t.path.clone())
                 .map(|p| (path_key(&p), p))
                 .collect();
-            let to_read: Vec<(String, AgentId, PathBuf)> = inner
+            let to_read: Vec<(String, AgentId, PathBuf, Option<ClaudeCursor>)> = inner
                 .tracked
                 .iter_mut()
                 .filter(|(_, t)| {
@@ -574,7 +648,7 @@ impl Worker {
                     let path = t.path.clone()?;
                     t.dirty = false;
                     t.last_read = Some(now);
-                    Some((id.clone(), t.agent, path))
+                    Some((id.clone(), t.agent, path, t.cursor.take()))
                 })
                 .collect();
             (to_read, wanted)
@@ -584,7 +658,17 @@ impl Worker {
 
         let mut readings: Vec<(String, AgentReading)> = Vec::new();
         let mut limits: Vec<(String, Vec<UsageWindow>)> = Vec::new();
-        for (id, agent, path) in to_read {
+        let mut cursors: Vec<(String, ClaudeCursor)> = Vec::new();
+        for (id, agent, path, cursor) in to_read {
+            if agent == AgentId::Claude {
+                if let Ok(c) = read_claude(&path, cursor.as_ref()) {
+                    if let Some(r) = c.reading.clone() {
+                        readings.push((id.clone(), r.into()));
+                    }
+                    cursors.push((id, c));
+                }
+                continue;
+            }
             if agent == AgentId::Codex {
                 if let Some(w) = read_codex_limits(&path).ok().flatten().filter(|w| !w.is_empty()) {
                     limits.push((id.clone(), w));
@@ -597,6 +681,11 @@ impl Worker {
         // Checked on their own, before the context check below returns on unchanged readings.
         let new_limits: Vec<UsageWindow> = {
             let mut inner = state.inner.lock_or_recover();
+            for (id, c) in cursors {
+                if let Some(t) = inner.tracked.get_mut(&id) {
+                    t.cursor = Some(c);
+                }
+            }
             limits
                 .into_iter()
                 .filter_map(|(id, w)| {
@@ -817,6 +906,69 @@ mod tests {
         drop(f);
         assert!(fs::metadata(&path).unwrap().len() > TAIL * 2);
         assert_eq!(read_newest(&path).unwrap(), reading("early", 5));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cursor_parses_only_appended_lines() {
+        let dir = temp_dir("cursor");
+        let path = dir.join("c.jsonl");
+        let mut f = File::create(&path).unwrap();
+        writeln!(f, "{}", assistant("early", 5, 0, 0)).unwrap();
+        for _ in 0..40 {
+            writeln!(f, "{}", filler(4000)).unwrap();
+        }
+        f.flush().unwrap();
+        let first = read_claude(&path, None).unwrap();
+        assert_eq!(first.reading, reading("early", 5));
+        assert_eq!(first.offset, fs::metadata(&path).unwrap().len());
+
+        // Appended lines with no assistant turn keep the cached reading; a half-written line
+        // is held back until its newline arrives.
+        writeln!(f, "{}", filler(100_000)).unwrap();
+        let partial = assistant("late", 7, 0, 0);
+        write!(f, "{}", &partial[..20]).unwrap();
+        f.flush().unwrap();
+        let second = read_claude(&path, Some(&first)).unwrap();
+        assert_eq!(second.reading, reading("early", 5));
+        let held = fs::metadata(&path).unwrap().len() - 20;
+        assert_eq!(second.offset, held);
+
+        writeln!(f, "{}", &partial[20..]).unwrap();
+        f.flush().unwrap();
+        let third = read_claude(&path, Some(&second)).unwrap();
+        assert_eq!(third.reading, reading("late", 7));
+        assert_eq!(third.offset, fs::metadata(&path).unwrap().len());
+        drop(f);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cursor_rereads_a_replaced_or_shrunk_file() {
+        let dir = temp_dir("cursor-reset");
+        let path = dir.join("r.jsonl");
+        let line = |m: &str, n| format!("{}\n", assistant(m, n, 0, 0));
+        fs::write(&path, line("a", 1) + &line("b", 2)).unwrap();
+        let first = read_claude(&path, None).unwrap();
+        assert_eq!(first.reading, reading("b", 2));
+
+        fs::write(&path, line("c", 3)).unwrap();
+        assert_eq!(
+            read_claude(&path, Some(&first)).unwrap().reading,
+            reading("c", 3)
+        );
+
+        // Same length or longer, but the cursor no longer sits after a newline.
+        fs::write(&path, format!("x{}{}", line("d", 4), line("e", 5))).unwrap();
+        let replaced = read_claude(&path, Some(&first)).unwrap();
+        assert_eq!(replaced.reading, reading("e", 5));
+
+        let other = dir.join("o.jsonl");
+        fs::write(&other, line("f", 6) + &line("g", 7)).unwrap();
+        assert_eq!(
+            read_claude(&other, Some(&first)).unwrap().reading,
+            reading("g", 7)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

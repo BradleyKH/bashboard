@@ -70,23 +70,46 @@ The roster says whether a session is busy; hooks add what it cannot: "waiting fo
 exact transitions as they happen.
 
 - On startup the core binds `127.0.0.1:0` (an OS-assigned port) and generates a random
-  128-bit token. Every pane's environment gets `BASHBOARD_HOOK_URL` and `BASHBOARD_HOOK_TOKEN`.
+  128-bit token. Every pane's environment gets `BASHBOARD_HOOK_URL` and `BASHBOARD_HOOK_TOKEN`,
+  plus `BASHBOARD_HOOK_OWNER`, the app's `<pid>:<start time>` (the start in the OS's own unit: a
+  FILETIME on Windows, boot ticks on Linux, microseconds on macOS; empty where it cannot be read),
+  and `BASHBOARD_AGENT_CONTEXT=0` when `terminal.announceBb` is off. `pty.rs` strips inherited
+  copies of all four, and of `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, which `pnpm tauri:debug`
+  sets to open a DevTools port that any WebView2 app started from a pane would otherwise open too.
+- Each connection is served on its own thread, at most 32 at once (`MAX_CONNECTIONS`); a
+  connection past that gets 503. A request is admitted from its headers before any body is
+  read: a bad token or a `Content-Length` over the route's cap is answered (403, 413) without
+  buffering the body. A client has 10 seconds (`READ_DEADLINE`) to send its whole request, so a
+  stalled connection holds only its own slot.
 - The hook program is `bb hook <agent> [event]` (`src-tauri/src/hook_client.rs`, which `bb`
   includes by path). Agents run it on every hook event. `<agent>` is `claude`, `codex`, or
   `copilot`. The optional `event` is sent as `X-Bashboard-Event`, for an agent whose payload
   lacks `hook_event_name`; the three current agents put it in the payload, so the registered
   commands omit it. Each run:
 
-  1. Exits 0 silently outside a Bashboard pane (`BASHBOARD_HOOK_URL` unset or empty), without
-     reading standard input.
-  2. Prints the agent's expected reply to standard output before any network work, so a failed
-     post cannot cost the agent its reply. For Claude Code, Codex, and Copilot the reply is
-     nothing, because Codex's `PermissionRequest` and Copilot's `permissionRequest` read a
-     hook's stdout as an allow or deny decision, and empty output leaves the normal prompt.
-  3. Reads standard input with bounds: at most 1 MiB (`MAX_BODY` in `hook_client.rs`, which the
+  1. Exits 0 silently, without reading standard input, outside a Bashboard pane
+     (`BASHBOARD_HOOK_URL` unset or empty) and when the process `BASHBOARD_HOOK_OWNER` names is
+     gone, has exited, or started at another time; a missing or malformed stamp counts as gone,
+     and a stamp with an empty start skips the check.
+     The receiver's port is ephemeral, so once its app exits any local process, another user's
+     included, can bind it, and a detached program that kept a pane's environment (an editor
+     first started from a pane, a `nohup` job) would otherwise post prompts and tool output to
+     it. `bb`'s pane commands refuse on the same check, and `bb statusline` skips its post.
+  2. Reads standard input with bounds: at most 1 MiB (`MAX_BODY` in `hook_client.rs`, which the
      receiver shares; Claude Code's `Stop` and `SubagentStop` carry the final message whole), a 2 second
      deadline, and an early stop as soon as the bytes read are one complete JSON object or
      array, which returns promptly when an agent writes its payload and leaves stdin open.
+  3. Prints the agent's reply to standard output before any network work, so a failed post
+     cannot cost the agent its reply. The event is the `event` argument or, failing that, the
+     payload's `hook_event_name`. On `SessionStart` (every `source`: startup, resume, clear,
+     compact, fork, new), unless `BASHBOARD_AGENT_CONTEXT` is `0`, the reply is one JSON object
+     and a newline carrying `SESSION_CONTEXT`, a short ASCII note naming `bb term`, `bb edit`,
+     `bb scratch`, `bb pr size`, `bb ci`, and `bb help`, worded as facts rather than
+     instructions: `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":...}}`
+     for Claude Code and Codex, and `{"additionalContext":...}` for Copilot. Every other event
+     prints nothing, because Codex's `PermissionRequest` and Copilot's `permissionRequest` read
+     a hook's stdout as an allow or deny decision (empty output leaves the normal prompt), and
+     Codex's `Stop` and `Interrupt` reject stray text.
   4. When `BASHBOARD_HOOK_LOG` names a file, appends `--- <UTC ISO time> agent=<agent>`, the
      body, and a newline to it, for bug reports about an agent's payload shape.
   5. Skips the post when the body is empty, since the receiver answers 400 to it.
@@ -96,7 +119,7 @@ exact transitions as they happen.
      is ignored, and the exit code is always 0, because a failing hook would surface as an
      error in the agent, and Bashboard being away is not one.
 
-  `bb hook --version` prints the embedded marker `bashboard-hook-version:5;`.
+  `bb hook --version` prints the embedded marker `bashboard-hook-version:6;`.
 
   `bb statusline <agent> [<command>]` (`src-tauri/src/statusline_client.rs`, included by `bb`
   beside `hook_client.rs`, whose bounded reader and limits it shares) is the program behind a
@@ -541,8 +564,12 @@ modified time changed, and drops entries whose files are gone. A cache written w
 
 **Watcher.** Each agent's transcript root is watched recursively with `notify`, debounced by one
 second and cut off after 5 seconds (`DEBOUNCE_MAX`), since a streaming transcript never goes quiet.
-A root missing at startup (an agent installed later) is retried every 30 seconds. Each change triggers an incremental rebuild on a worker thread, and `history://changed`
-fires only when the rebuilt list differs from the last one sent.
+A root missing at startup (an agent installed later) is retried every 30 seconds. While the
+Sessions dialog is open, each change triggers an incremental rebuild on a worker thread, and
+`history://changed` fires only when the rebuilt list differs from the last one sent. While it is
+closed, a change only marks the list stale, and the next `session_history_list` rebuilds it.
+Watcher rebuilds write `history-cache.json` at most once a minute (`SAVE_EVERY`), and closing
+the dialog writes whatever is pending.
 
 ## 4.7 Attention
 

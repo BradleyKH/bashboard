@@ -3,8 +3,9 @@
 //! data.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -12,7 +13,7 @@ use std::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
-use crate::atomic_file::{with_suffix, write_atomic};
+use crate::atomic_file::{private_dir, with_suffix, write_atomic_private, write_private};
 use crate::lock::LockExt;
 
 const WORKSPACE_FILE: &str = "workspace.json";
@@ -100,15 +101,38 @@ fn save_file(path: &Path, data: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
     if let Ok(current) = std::fs::read(path) {
         if serde_json::from_slice::<serde::de::IgnoredAny>(&current).is_ok() {
-            let _ = std::fs::write(with_suffix(path, ".bak"), current);
+            let _ = write_private(&with_suffix(path, ".bak"), current);
         }
     }
-    write_atomic(path, text)
+    write_atomic_private(path, text)
 }
 
+/// Runs `f` holding a lock for `path`. Saves run off the main thread, so two saves of one file
+/// (a debounced save and the one at close) could otherwise interleave on its `.tmp` and `.bak`.
+fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let lock = LOCKS
+        .get_or_init(Default::default)
+        .lock_or_recover()
+        .entry(path.to_path_buf())
+        .or_default()
+        .clone();
+    let _held = lock.lock_or_recover();
+    f()
+}
+
+/// Saves off the main thread, where a flushed write would stall pty input and other sync
+/// commands.
+async fn save_blocking(path: PathBuf, data: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || with_file_lock(&path, || save_file(&path, &data)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The config folder holds saved scrollback and workspace state, so on Unix it is kept `0700`.
 fn config_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let dir = crate::config_dir::config_dir(app).ok_or("no config directory")?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    private_dir(&dir)?;
     Ok(dir.join(name))
 }
 
@@ -118,8 +142,8 @@ pub fn workspace_load(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-pub fn workspace_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_file(&config_file(&app, WORKSPACE_FILE)?, &data)
+pub async fn workspace_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, WORKSPACE_FILE)?, data).await
 }
 
 #[tauri::command]
@@ -128,8 +152,8 @@ pub fn favorites_load(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-pub fn favorites_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_file(&config_file(&app, FAVORITES_FILE)?, &data)
+pub async fn favorites_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, FAVORITES_FILE)?, data).await
 }
 
 #[tauri::command]
@@ -138,8 +162,8 @@ pub fn layouts_load(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-pub fn layouts_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_file(&config_file(&app, LAYOUTS_FILE)?, &data)
+pub async fn layouts_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, LAYOUTS_FILE)?, data).await
 }
 
 #[tauri::command]
@@ -148,8 +172,8 @@ pub fn repos_load(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-pub fn repos_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_file(&config_file(&app, REPOS_FILE)?, &data)
+pub async fn repos_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, REPOS_FILE)?, data).await
 }
 
 #[tauri::command]
@@ -158,8 +182,8 @@ pub fn pins_load(app: AppHandle) -> Result<Option<Value>, String> {
 }
 
 #[tauri::command]
-pub fn pins_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_file(&config_file(&app, PINS_FILE)?, &data)
+pub async fn pins_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, PINS_FILE)?, data).await
 }
 
 /// The `primaryBranch` repos.json sets for the repo whose main worktree is `main_root`
@@ -206,7 +230,8 @@ fn scratch_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 fn scratch_write(dir: &Path, id: &str, text: &str) -> Result<(), String> {
-    write_atomic(&scratch_path(dir, id)?, text)
+    let path = scratch_path(dir, id)?;
+    with_file_lock(&path, || write_atomic_private(&path, text))
 }
 
 fn scratch_read(dir: &Path, id: &str) -> Result<String, String> {
@@ -238,7 +263,7 @@ fn scrollback_write_all(dir: &Path, entries: &[ScrollbackEntry]) -> Result<(), S
     let mut keep = std::collections::HashSet::new();
     for e in entries {
         let path = id_path(dir, "scrollback", &e.id)?;
-        write_atomic(&path, e.text.as_bytes())?;
+        with_file_lock(&path, || write_atomic_private(&path, e.text.as_bytes()))?;
         keep.insert(path);
     }
     let Ok(listing) = std::fs::read_dir(dir.join("scrollback")) else { return Ok(()) };
@@ -263,9 +288,13 @@ fn config_root(app: &AppHandle) -> Result<PathBuf, String> {
     crate::config_dir::config_dir(app).ok_or_else(|| "no config directory".to_string())
 }
 
+/// Async, with the write on a blocking thread, so the flush stays off the main thread.
 #[tauri::command]
-pub fn scratch_save(app: AppHandle, id: String, text: String) -> Result<(), String> {
-    scratch_write(&config_root(&app)?, &id, &text)
+pub async fn scratch_save(app: AppHandle, id: String, text: String) -> Result<(), String> {
+    let dir = config_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || scratch_write(&dir, &id, &text))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -284,11 +313,16 @@ pub fn scrollback_save_all(app: AppHandle, entries: Vec<ScrollbackEntry>) -> Res
 }
 
 /// Saves one terminal's scrollback between closes (design section 4.9), so a core that dies
-/// without closing still leaves recent output to restore. Async so the flushed write runs off
-/// the main thread.
+/// without closing still leaves recent output to restore. Async, with the write on a blocking
+/// thread, so the flush stays off the main thread.
 #[tauri::command]
 pub async fn scrollback_save(app: AppHandle, id: String, text: String) -> Result<(), String> {
-    write_atomic(&id_path(&config_root(&app)?, "scrollback", &id)?, text)
+    let path = id_path(&config_root(&app)?, "scrollback", &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        with_file_lock(&path, || write_atomic_private(&path, text))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// An empty string when the terminal has no saved scrollback.

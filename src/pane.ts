@@ -17,7 +17,8 @@ import { replayText } from './scrollbackModel';
 import { noteShellFallback } from './shellFallback';
 import type { CellSize } from './layout';
 import type { PaneView } from './paneView';
-import { platformOs } from './platform';
+import { platformHostname, platformOs } from './platform';
+import { sanitizePaste } from './pasteSanitize';
 import { parseProgramStatus, PROGRAM_STATUS_QUERY_REPLY, type ProgramStatusReport } from './programStatus';
 import type { PtyRef } from './savedWorkspace';
 import type { Settings } from './settings';
@@ -235,7 +236,7 @@ export class TerminalPane implements PaneView {
       return true;
     });
     this.term.parser.registerOscHandler(7, (data) => {
-      const path = parseOsc7(data, platformOs());
+      const path = parseOsc7(data, platformOs(), platformHostname());
       if (path !== null) this.setCwd(path);
       return true;
     });
@@ -266,6 +267,18 @@ export class TerminalPane implements PaneView {
       return true;
     });
 
+    // xterm.js pastes a browser paste event (the context menu, middle click) without filtering,
+    // so this capture listener on its parent takes the event first and pastes it sanitized.
+    this.body.addEventListener(
+      'paste',
+      (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const text = e.clipboardData?.getData('text/plain');
+        if (text) this.pasteText(text);
+      },
+      true,
+    );
     this.term.open(this.body);
     this.term.textarea?.addEventListener('focus', () => opts.onFocus());
     if (this.expanded) this.loadRenderer();
@@ -295,7 +308,7 @@ export class TerminalPane implements PaneView {
 
   /** Pastes without Enter; xterm adds bracketed-paste markers when the running program asked for them. */
   pasteText(text: string): void {
-    this.term.paste(text);
+    this.term.paste(sanitizePaste(text));
   }
 
   /** The requested profile id until the spawn resolves it; undefined means the default, not yet known. */

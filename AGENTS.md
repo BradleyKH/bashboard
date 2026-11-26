@@ -22,7 +22,7 @@ instructions, a doc index, and a short feature summary above them.
 ## Commands
 
 ```sh
-pnpm tauri dev                              # run the app (Vite on port 1420 plus the Rust core)
+pnpm tauri dev                              # run the app (Vite on port 1420, [::1] on Windows, plus the Rust core)
 pnpm tauri:debug                            # the same, with WebView2 remote debugging (Windows)
 pnpm dev                                    # front end only, in a plain browser (see below)
 pnpm test                                   # Vitest, all src/**/*.test.ts
@@ -55,7 +55,8 @@ Releases follow "Releasing" in `docs/development.md`. The step that is easy to g
 notes come from an annotated tag made with `git tag -a v<version> --cleanup=whitespace -F notes.md`,
 since the default cleanup strips markdown `#` headings as comments.
 
-**Browser-only runs.** Under `pnpm dev` without Tauri, every `invoke` fails: settings fall back
+**Browser-only runs.** `pnpm dev` serves `http://localhost:1420`, or `http://[::1]:1420` on
+Windows. Without Tauri, every `invoke` fails: settings fall back
 to `DEFAULT_SETTINGS` in `src/settings.ts`, and the pane shows a "could not start the shell"
 notice. That is expected; it is still useful for checking layout, scrims, and the backdrop.
 

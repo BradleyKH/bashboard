@@ -27,11 +27,12 @@ export function parseOsc9(data: string): string | null {
 const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 /**
- * Parses a `file://host/path` URL into a path for `os`; the host is ignored. On Windows only
+ * Parses a `file://host/path` URL into a path for `os`. On Windows the host is ignored, only
  * drive-letter paths map, and anything else (`/home/...`, `/tmp`) returns null. Elsewhere the
- * path is taken as it is, with doubled and trailing slashes dropped.
+ * host must be empty, `localhost`, or this machine (`hostname`), and the path is normalized
+ * (`.`, `..`, doubled and trailing slashes resolved) and refused under a network automount root.
  */
-export function parseOsc7(data: string, os: Os = 'windows'): string | null {
+export function parseOsc7(data: string, os: Os = 'windows', hostname: string | null = null): string | null {
   if (!data.startsWith(FILE_PREFIX)) return null;
 
   const rest = data.slice(FILE_PREFIX.length);
@@ -46,8 +47,16 @@ export function parseOsc7(data: string, os: Os = 'windows'): string | null {
   }
 
   if (os !== 'windows') {
+    if (!localHost(rest.slice(0, slash), hostname)) return null;
     if (!decoded.startsWith('/') || decoded.includes('\0')) return null;
-    return `/${decoded.split('/').filter((s) => s !== '').join('/')}`;
+    const segments: string[] = [];
+    for (const s of decoded.split('/')) {
+      if (s === '' || s === '.') continue;
+      if (s === '..') segments.pop();
+      else segments.push(s);
+    }
+    const path = `/${segments.join('/')}`;
+    return NETWORK_ROOTS.some((re) => re.test(path)) ? null : path;
   }
 
   // Git Bash reports `/c/...`; some emitters report `/C:/...`. Both name a drive.
@@ -69,6 +78,26 @@ export function parseOsc7(data: string, os: Os = 'windows'): string | null {
   if (segments.some((s) => s.includes('\\') || s.includes(':'))) return null;
 
   return `${drive.toUpperCase()}:\\${segments.join('\\')}`;
+}
+
+// Any program's output can send OSC 7, and the folder is probed on disk (and git runs in it) as
+// soon as it lands. Looking up a name under one of these makes the automounter contact the host
+// it names: macOS's default `/net -hosts` map, the same map on Linux autofs, AFS, and GVfs.
+// Case is ignored because macOS volumes usually are.
+const NETWORK_ROOTS: readonly RegExp[] = [
+  /^\/(net|network|afs)(\/|$)/i,
+  /^\/system\/volumes\/data\/(net|network)(\/|$)/i,
+  /^\/run\/user\/\d+\/gvfs(\/|$)/,
+];
+
+// A shell over ssh reports its own host; only this machine's paths name a local folder.
+function localHost(host: string, hostname: string | null): boolean {
+  const h = host.toLowerCase();
+  if (h === '' || h === 'localhost') return true;
+  if (!hostname) return false;
+  const own = hostname.toLowerCase();
+  // macOS shells report `name.local` or the bare name, whichever `$HOST` holds.
+  return h === own || h.split('.')[0] === own.split('.')[0];
 }
 
 /**

@@ -58,6 +58,7 @@ export class PortsPane implements PaneView {
   private readonly body: HTMLElement;
   private readonly filterInput: HTMLInputElement;
   private readonly servicesBox: HTMLInputElement;
+  private readonly servicesLabel: HTMLElement;
   private readonly paneOnlyBox: HTMLInputElement;
   private readonly commandsBox: HTMLInputElement;
   private readonly count: HTMLElement;
@@ -93,15 +94,13 @@ export class PortsPane implements PaneView {
     this.paneOnlyBox = document.createElement('input');
     const paneOnly = this.checkbox(this.paneOnlyBox, 'Started from a pane', 'List only ports started from a Bashboard pane');
     this.servicesBox = document.createElement('input');
-    const services = this.checkbox(this.servicesBox, `${osName()} services`, `Also list ports held by ${osName()}'s own services`);
+    this.servicesLabel = this.checkbox(this.servicesBox, `${osName()} services`, `Also list ports held by ${osName()}'s own services`);
     this.commandsBox = document.createElement('input');
     const commands = this.checkbox(this.commandsBox, 'Command lines', "Show each port's full command line under its folder");
     this.count = document.createElement('span');
     this.count.className = 'ports-count';
     // Left of the checkboxes, so the count's changing width never moves them.
-    bar.append(this.filterInput, this.count, paneOnly);
-    if (supports('systemPorts')) bar.append(services);
-    bar.append(commands);
+    bar.append(this.filterInput, this.count, paneOnly, this.servicesLabel, commands);
 
     this.list = document.createElement('div');
     this.list.className = 'ports-list hide-commands';
@@ -191,6 +190,9 @@ export class PortsPane implements PaneView {
     if (this.disposed) return;
     const store = this.opts.store;
     const all = store.current();
+    // Linux lists a system account's ports only when Bashboard can read its processes (run as
+    // root), so the box shows there only when such a row exists to reveal.
+    this.servicesLabel.hidden = !supports('systemPorts') && !all.some((l) => l.system);
     const rows = paneListeners(
       all,
       { showSystem: this.servicesBox.checked, paneOnly: this.paneOnlyBox.checked, text: this.filterInput.value },

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { Terminal } from '@xterm/xterm';
 import { lookup, type Action, type Keymap } from './keymap';
+import { sanitizePaste } from './pasteSanitize';
 
 export interface KeyContext {
   keymap: () => Keymap;
@@ -76,7 +77,7 @@ function verdictForRest(e: KeyboardEvent, fallback: boolean): boolean {
  */
 function paste(ctx: KeyContext): void {
   void invoke<string | null>('clipboard_read_text').then((text) => {
-    if (text) ctx.term.paste(text);
+    if (text) ctx.term.paste(sanitizePaste(text));
     else ctx.send('\x16');
   });
 }

@@ -18,7 +18,7 @@ use std::{
 use ignore::{Match, gitignore::Gitignore};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::lock::LockExt;
 use crate::files::{display, git_dir, normalize};
@@ -251,7 +251,10 @@ fn start_watcher(
     dirs: GitDirs,
 ) -> Result<RecommendedWatcher, String> {
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let mut watcher = notify::recommended_watcher(tx).map_err(|e| e.to_string())?;
+    // On Linux a recursive watch walks the tree adding one inotify watch per folder; following
+    // links would also walk pnpm's linked packages, which are gitignored anyway.
+    let config = notify::Config::default().with_follow_symlinks(false);
+    let mut watcher = RecommendedWatcher::new(tx, config).map_err(|e| e.to_string())?;
     let refs_dir = dirs.common_dir.join("refs");
     let mut watch = |path: &Path, mode: RecursiveMode| {
         watcher
@@ -285,22 +288,35 @@ fn start_watcher(
     Ok(watcher)
 }
 
+/// Async, with the work on a blocking thread: on Linux the recursive watch walks the whole
+/// worktree before it returns, which would stall the main (GTK) thread. Unwatch runs the same
+/// way, since it takes the lock a walk holds.
 #[tauri::command]
-pub fn git_watch(app: AppHandle, state: State<'_, GitWatches>, root: String) -> Result<(), String> {
-    let normalized = normalize(&root)?;
-    let dirs = resolve_dirs(&normalized)?;
-    let mut map = state.watchers.lock_or_recover();
-    acquire(&mut map, key_for(&normalized), || {
-        start_watcher(app, root, normalized.clone(), dirs)
-            .inspect_err(|e| eprintln!("git watch failed: {e}"))
+pub async fn git_watch(app: AppHandle, root: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized = normalize(&root)?;
+        let dirs = resolve_dirs(&normalized)?;
+        let state = app.state::<GitWatches>();
+        let mut map = state.watchers.lock_or_recover();
+        acquire(&mut map, key_for(&normalized), || {
+            start_watcher(app.clone(), root, normalized.clone(), dirs)
+                .inspect_err(|e| eprintln!("git watch failed: {e}"))
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn git_unwatch(state: State<'_, GitWatches>, root: String) -> Result<(), String> {
-    let normalized = normalize(&root)?;
-    release(&mut state.watchers.lock_or_recover(), &key_for(&normalized));
-    Ok(())
+pub async fn git_unwatch(app: AppHandle, root: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized = normalize(&root)?;
+        let state = app.state::<GitWatches>();
+        release(&mut state.watchers.lock_or_recover(), &key_for(&normalized));
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

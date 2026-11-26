@@ -1015,14 +1015,37 @@ fn opens_safely(path: &Path) -> bool {
     path.is_file() && !runs_on_open(path)
 }
 
-/// Extensions Windows executes, or hands to an installer or script host, on a plain open.
+/// Extensions Windows executes, or hands to an installer, script host, or shell, on a plain open.
+/// Git for Windows associates `sh` with Git Bash and the py launcher `py`/`pyw` with Python; `rdp`,
+/// `theme`, `searchconnector-ms`, and the like reach out to a host named in the file.
 const RUNNABLE: &[&str] = &[
-    "appinstaller", "application", "appref-ms", "appx", "appxbundle", "bat", "chm", "cmd", "com",
-    "cpl", "diagcab", "exe", "gadget", "hta", "inf", "jar", "js", "jse", "library-ms", "lnk",
-    "msc", "msi", "msix", "msixbundle", "msp", "pif", "ps1", "psc1", "reg", "scf", "scr",
-    "search-ms", "settingcontent-ms", "sys", "url", "vb", "vbe", "vbs", "website", "ws", "wsc",
-    "wsf", "wsh", "xll",
+    "a3x", "ahk", "appinstaller", "application", "appref-ms", "appx", "appxbundle", "au3", "bash",
+    "bat", "chm", "cmd", "com", "cpl", "csh", "deskthemepack", "diagcab", "diagcfg", "diagpkg", "exe", "gadget", "hta",
+    "inf", "jar", "jnlp", "js", "jse", "ksh", "library-ms", "lnk", "msc", "msi", "msix",
+    "msixbundle", "msp", "msu", "pif", "pl", "ps1", "psc1", "py", "pyc", "pyo", "pyw", "pyz",
+    "pyzw", "rb", "rbw", "rdp", "reg", "scf", "scr", "search-ms", "searchconnector-ms",
+    "settingcontent-ms", "sh", "sys", "theme", "themepack", "url", "vb", "vbe", "vbs", "website",
+    "ws", "wsb", "wsc", "wsf", "wsh", "xbap", "xll", "zsh",
 ];
+
+/// Programs that run the file they are handed (shells, script hosts, interpreters, and the
+/// loaders that act on one), by lowercase file stem. Versioned and per-architecture stems
+/// (`python3.12`, `AutoHotkey64`, `AutoIt3_x64`) match `RUNNING_HANDLER_PREFIXES`.
+const RUNNING_HANDLERS: &[&str] = &[
+    "bash", "cmd", "cscript", "git-bash", "java", "javaw", "javaws", "mintty", "msiexec", "mshta",
+    "mstsc", "node", "perl", "php", "powershell", "powershell_ise", "pwsh", "py", "pyw", "regedit",
+    "ruby", "rubyw", "rundll32", "sh", "wscript", "wsl", "zsh",
+];
+
+const RUNNING_HANDLER_PREFIXES: &[&str] = &["autohotkey", "autoit3", "python"];
+
+/// Whether the program an extension's default verb launches (a path, as the association reports
+/// it) runs the file rather than showing it.
+fn handler_runs(handler: &str) -> bool {
+    let name = handler.trim().trim_matches('"').rsplit(['\\', '/']).next().unwrap_or_default().to_ascii_lowercase();
+    let stem = name.strip_suffix(".exe").unwrap_or(&name);
+    RUNNING_HANDLERS.contains(&stem) || RUNNING_HANDLER_PREFIXES.iter().any(|p| stem.starts_with(p))
+}
 
 /// Whether opening `path` with its default app would run it: a listed extension or one in
 /// `PATHEXT` (`;`-separated, with dots, as Windows sets it).
@@ -1034,6 +1057,42 @@ fn runs_when_opened(path: &Path, pathext: &str) -> bool {
         || pathext
             .split(';')
             .any(|p| p.trim().trim_start_matches('.').eq_ignore_ascii_case(&ext))
+}
+
+/// The program the default verb of `path`'s extension launches, from the shell's association.
+/// `None` when the extension has no association or it is not a plain program (a COM or DDE
+/// handler).
+#[cfg(windows)]
+fn associated_handler(path: &Path) -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::UI::Shell::{
+        AssocQueryStringW, ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE,
+    };
+    let ext = path.extension()?.to_str()?;
+    let assoc: Vec<u16> = format!(".{ext}").encode_utf16().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: assoc is NUL-terminated, and buf holds len UTF-16 units.
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN | ASSOCF_NOTRUNCATE,
+            ASSOCSTR_EXECUTABLE,
+            PCWSTR(assoc.as_ptr()),
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+#[cfg(not(windows))]
+fn associated_handler(_path: &Path) -> Option<String> {
+    None
 }
 
 /// Extensions macOS launches, installs, or runs in Terminal on a plain open. A bundle (`app`,
@@ -1113,7 +1172,10 @@ fn fs_type(path: &Path) -> Option<String> {
 /// than macOS and Linux count everything as runnable, since nothing is known about them.
 fn runs_on_open(path: &Path) -> bool {
     if cfg!(windows) {
+        // The association catches shells and script hosts the list misses; the list holds when
+        // the association cannot be read.
         runs_when_opened(path, &std::env::var("PATHEXT").unwrap_or_default())
+            || associated_handler(path).is_some_and(|h| handler_runs(&h))
     } else if cfg!(target_os = "macos") {
         runs_when_opened_mac(path) || has_exec_bit(path)
     } else if cfg!(target_os = "linux") {
@@ -1185,10 +1247,54 @@ mod tests {
         for name in ["setup.exe", "run.BAT", "x.cmd", "a.lnk", "b.url", "c.hta", "d.ps1", "e.py"] {
             assert!(runs_when_opened(Path::new(name), pathext), "{name}");
         }
+        // Scripts Git Bash or the py launcher would run, and files that reach out to a host.
+        for name in [
+            "build.sh", "x.bash", "s.zsh", "setup.py", "a.pyw", "b.pyz", "c.pyzw", "d.rb", "e.pl", "f.rdp",
+            "g.theme", "h.themepack", "i.searchConnector-ms", "j.jnlp", "k.ahk", "l.au3",
+        ] {
+            assert!(runs_when_opened(Path::new(name), ""), "{name}");
+        }
         assert!(runs_when_opened(Path::new("x.Lnk"), ""));
         for name in ["README.md", "main.rs", "photo.png", "notes", "report.pdf"] {
             assert!(!runs_when_opened(Path::new(name), pathext), "{name}");
         }
+    }
+
+    #[test]
+    fn shells_and_script_hosts_run_what_they_open() {
+        for handler in [
+            r"C:\Program Files\Git\git-bash.exe",
+            r"C:\Windows\py.exe",
+            r"C:\Python312\python3.12.exe",
+            r"C:\Python312\pythonw.exe",
+            r"C:\Windows\System32\WScript.exe",
+            r"C:\Windows\System32\mshta.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Windows\System32\rundll32.exe",
+            r"C:\Windows\System32\mstsc.exe",
+            r#""C:\Program Files\Java\bin\javaw.exe""#,
+            r"C:\Program Files\AutoHotkey\UX\AutoHotkeyUX.exe",
+            r"C:\Program Files (x86)\AutoIt3\AutoIt3_x64.exe",
+            "/usr/bin/bash",
+        ] {
+            assert!(handler_runs(handler), "{handler}");
+        }
+        for handler in [
+            r"C:\Windows\System32\notepad.exe",
+            r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+            r"C:\Windows\explorer.exe",
+            r"C:\Program Files\Pythonista\viewer.exe",
+            "",
+        ] {
+            assert!(!handler_runs(handler), "{handler}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_association_of_a_text_file_does_not_run_it() {
+        assert!(!associated_handler(Path::new("notes.txt")).is_some_and(|h| handler_runs(&h)));
+        assert!(associated_handler(Path::new("x.no-such-extension-here")).is_none());
     }
 
     #[test]

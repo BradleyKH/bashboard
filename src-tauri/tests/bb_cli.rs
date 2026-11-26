@@ -57,10 +57,17 @@ fn serve_once(status: u16, body: &'static str) -> (String, mpsc::Receiver<Posted
 }
 
 fn bb(url: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    // This test process stands in for the app that issued the pane; an empty start time skips
+    // the start-time comparison, which needs the app's own OS-specific reading.
+    bb_owned(url, args, stdin, &format!("{}:", std::process::id()))
+}
+
+fn bb_owned(url: Option<&str>, args: &[&str], stdin: Option<&str>, owner: &str) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_bb"));
     cmd.args(args)
         .env("BASHBOARD_HOOK_TOKEN", "secret")
         .env("BASHBOARD_PANE_ID", "7")
+        .env("BASHBOARD_HOOK_OWNER", owner)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -179,4 +186,21 @@ fn unreachable_app_fails() {
     let out = bb(Some(&format!("http://127.0.0.1:{port}")), &["git"], None);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).starts_with("bb: could not reach Bashboard: "));
+}
+
+#[test]
+fn exited_app_fails_before_posting() {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let url = format!("http://127.0.0.1:{port}");
+    for owner in ["", "not a stamp", "4294967294:1"] {
+        let out = bb_owned(Some(&url), &["git"], None, owner);
+        assert_eq!(out.status.code(), Some(1), "owner {owner:?}");
+        assert_eq!(
+            text(&out.stderr).trim(),
+            "bb: the Bashboard that opened this pane is no longer running"
+        );
+    }
 }

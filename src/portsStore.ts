@@ -1,11 +1,12 @@
 import { listPorts, type Listener } from './ports';
+import { watchWindowVisibility, type VisibilityWatch } from './windowVisibility';
 
 const POLL_MS = 3000;
 
 /**
  * The latest listener list, shared by the dashboard's Ports section and every Ports pane. It
- * polls only while some consumer wants it (an expanded pane, a section on screen), and the next
- * demand polls at once so nothing shown is older than one interval.
+ * polls only while some consumer wants it (an expanded pane, a section on screen) and the window
+ * is shown, and the next demand polls at once so nothing shown is older than one interval.
  */
 export class PortsStore {
   private list: Listener[] = [];
@@ -14,6 +15,13 @@ export class PortsStore {
   private readonly wanted = new Set<string>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight = false;
+  private windowShown = true;
+  private watching = false;
+
+  constructor(
+    private readonly watchVisibility: VisibilityWatch = watchWindowVisibility,
+    private readonly load: () => Promise<Listener[]> = listPorts,
+  ) {}
 
   current(): Listener[] {
     return this.list;
@@ -32,11 +40,22 @@ export class PortsStore {
 
   /** Each consumer turns its own `key` on and off; polling runs while any key is on. */
   setWanted(key: string, wanted: boolean): void {
-    const was = this.wanted.size > 0;
     if (wanted) this.wanted.add(key);
     else this.wanted.delete(key);
-    const now = this.wanted.size > 0;
-    if (now === was) return;
+    if (!this.watching) {
+      // The store lives for the whole session, so the watch is never released.
+      this.watching = true;
+      this.watchVisibility((visible) => {
+        this.windowShown = visible;
+        this.sync();
+      });
+    }
+    this.sync();
+  }
+
+  private sync(): void {
+    const now = this.wanted.size > 0 && this.windowShown;
+    if (now === (this.timer !== undefined)) return;
     if (now) {
       void this.refresh();
       this.timer = setInterval(() => void this.refresh(), POLL_MS);
@@ -51,7 +70,7 @@ export class PortsStore {
     if (this.inFlight) return;
     this.inFlight = true;
     try {
-      const next = await listPorts();
+      const next = await this.load();
       this.loaded = true;
       this.list = next;
       for (const cb of [...this.subscribers]) cb(next);

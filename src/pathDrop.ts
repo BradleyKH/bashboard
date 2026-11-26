@@ -1,6 +1,6 @@
 import { samePath } from './favorites';
 import { FilesPane } from './filesPane';
-import { pathInsertText, pathProfileFor } from './filesRouting';
+import { nameInsertText, pathInsertText, pathProfileFor, type PathProfile } from './filesRouting';
 import { recentTerminal } from './focusHistory';
 import { TerminalPane } from './pane';
 import { PathDragLayer, sameDropTarget, type PathDrag, type PathDropTarget } from './pathDragLayer';
@@ -85,6 +85,7 @@ export class PathDrop {
       const text = await this.pathTextFor(targetId, paths, baseRoot);
       const term = ctx.terminal(targetId);
       if (!term) return;
+      if (text === null) return unquotable('path');
       term.pasteText(text);
       if (ctx.store.isCollapsed(targetId)) ctx.expandPane(targetId);
       else ctx.focusPane(targetId);
@@ -96,6 +97,7 @@ export class PathDrop {
     const text = await this.pathTextFor(termId ?? null, paths, baseRoot);
     const pad = ctx.scratch(targetId);
     if (!pad) return;
+    if (text === null) return unquotable('path');
     pad.insertAtCaret(text);
     ctx.focusPane(targetId);
   }
@@ -108,8 +110,11 @@ export class PathDrop {
     else void this.insertPaths(targetId, paths, baseRoot);
   }
 
-  /** Insert name from a Git pane's branch row: as typed, into the tab's most recently focused terminal. */
-  insertTextIntoTab(paneId: string, text: string): void {
+  /**
+   * Insert name from a Git pane's branch row: quoted for the shell like a path, into the tab's
+   * most recently focused terminal.
+   */
+  insertTextIntoTab(paneId: string, name: string): void {
     const { ctx } = this;
     const tab = ctx.store.tabOf(paneId);
     const targetId = tab ? this.recentTerminalIn(tab) : null;
@@ -118,6 +123,8 @@ export class PathDrop {
       showToast('No terminal in this tab to insert the name into');
       return;
     }
+    const text = nameInsertText(name, this.profileOf(term));
+    if (text === null) return unquotable('name');
     term.pasteText(text);
     if (ctx.store.isCollapsed(targetId)) ctx.expandPane(targetId);
     else ctx.focusPane(targetId);
@@ -205,7 +212,7 @@ export class PathDrop {
   }
 
   /** Formats paths for a terminal's profile and repo; with no terminal, absolute for the default profile. */
-  private async pathTextFor(terminalId: string | null, paths: string[], baseRoot?: string | null): Promise<string> {
+  private async pathTextFor(terminalId: string | null, paths: string[], baseRoot?: string | null): Promise<string | null> {
     const term = terminalId ? this.ctx.terminal(terminalId) : undefined;
     const fallback = this.ctx.defaultProfile();
     let root: string | null = baseRoot ?? null;
@@ -216,9 +223,15 @@ export class PathDrop {
         root = null;
       }
     }
-    const profile = term
-      ? pathProfileFor(term.profile, fallback, this.ctx.isBound(term.ptyId))
-      : pathProfileFor(undefined, fallback, false);
+    const profile = term ? this.profileOf(term) : pathProfileFor(undefined, fallback, false);
     return pathInsertText(paths, root, profile);
   }
+
+  private profileOf(term: TerminalPane): PathProfile {
+    return pathProfileFor(term.profile, this.ctx.defaultProfile(), this.ctx.isBound(term.ptyId));
+  }
+}
+
+function unquotable(what: 'path' | 'name'): void {
+  showToast(`This ${what} holds a character the terminal's shell cannot quote, so it was not inserted`);
 }

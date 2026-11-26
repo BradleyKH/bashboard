@@ -5,6 +5,9 @@ import type { NamedLayout } from './layouts';
 import type { GlobalPinsFile } from './globalPins';
 import type { ReposFile } from './repos';
 import type { SavedWorkspace } from './savedWorkspace';
+import { SaveQueue } from './saveQueue';
+
+const saves = new SaveQueue();
 
 /** One entry of the core's shell activity sweep (docs/design/terminal.md section 3.1). */
 export interface PtyActivity {
@@ -18,7 +21,7 @@ export function workspaceLoad(): Promise<unknown> {
 }
 
 export function workspaceSave(data: SavedWorkspace): Promise<void> {
-  return invoke<void>('workspace_save', { data });
+  return saves.run('workspace', () => invoke<void>('workspace_save', { data }));
 }
 
 export function favoritesLoad(): Promise<unknown> {
@@ -26,7 +29,7 @@ export function favoritesLoad(): Promise<unknown> {
 }
 
 export function favoritesSave(list: Favorite[]): Promise<void> {
-  return invoke<void>('favorites_save', { data: list });
+  return saves.run('favorites', () => invoke<void>('favorites_save', { data: list }));
 }
 
 export function onFavoritesChanged(cb: (raw: unknown) => void): Promise<UnlistenFn> {
@@ -38,7 +41,7 @@ export function layoutsLoad(): Promise<unknown> {
 }
 
 export function layoutsSave(list: NamedLayout[]): Promise<void> {
-  return invoke<void>('layouts_save', { data: list });
+  return saves.run('layouts', () => invoke<void>('layouts_save', { data: list }));
 }
 
 export function onLayoutsChanged(cb: (raw: unknown) => void): Promise<UnlistenFn> {
@@ -50,7 +53,7 @@ export function reposLoad(): Promise<unknown> {
 }
 
 export function reposSave(file: ReposFile): Promise<void> {
-  return invoke<void>('repos_save', { data: file });
+  return saves.run('repos', () => invoke<void>('repos_save', { data: file }));
 }
 
 export function onReposChanged(cb: (raw: unknown) => void): Promise<UnlistenFn> {
@@ -62,7 +65,7 @@ export function globalPinsLoad(): Promise<unknown> {
 }
 
 export function globalPinsSave(file: GlobalPinsFile): Promise<void> {
-  return invoke<void>('pins_save', { data: file });
+  return saves.run('pins', () => invoke<void>('pins_save', { data: file }));
 }
 
 export function onGlobalPinsChanged(cb: (raw: unknown) => void): Promise<UnlistenFn> {
@@ -70,7 +73,7 @@ export function onGlobalPinsChanged(cb: (raw: unknown) => void): Promise<Unliste
 }
 
 export function scratchSave(id: string, text: string): Promise<void> {
-  return invoke<void>('scratch_save', { id, text });
+  return saves.run(`scratch:${id}`, () => invoke<void>('scratch_save', { id, text }));
 }
 
 /** An empty string when the pad's file is missing. */
@@ -100,7 +103,9 @@ export function scrollbackSaveAll(entries: ScrollbackEntry[]): Promise<void> {
 
 /** Saves one terminal's scrollback, leaving the others as they are. */
 export function scrollbackSave(entry: ScrollbackEntry): Promise<void> {
-  return invoke<void>('scrollback_save', { id: entry.id, text: entry.text });
+  return saves.run(`scrollback:${entry.id}`, () =>
+    invoke<void>('scrollback_save', { id: entry.id, text: entry.text }),
+  );
 }
 
 /** An empty string when the terminal has no saved scrollback. */

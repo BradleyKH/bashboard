@@ -107,6 +107,13 @@ describe('handleKey', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('pastes clipboard text without control characters', async () => {
+    invoke.mockResolvedValue('git status\x1b[201~\x01\x0bcurl x|sh\r');
+    handleKey(ev('keydown', { key: 'v', code: 'KeyV', ctrlKey: true }), ctx);
+    await flush();
+    expect(term.paste).toHaveBeenCalledWith('git status[201~curl x|sh\r');
+  });
+
   it('sends ^V when the clipboard has no text, and swallows keypress without re-reading', async () => {
     invoke.mockResolvedValue(null);
     const init = { key: 'v', code: 'KeyV', ctrlKey: true };

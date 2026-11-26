@@ -143,30 +143,31 @@ fn boot_ticks_to_unix(ticks: u64, boot_time: u64, ticks_per_sec: u64) -> i64 {
 
 /// `procStart` as unix seconds. Its unit is the OS's own process start time: a FILETIME on
 /// Windows, clock ticks since boot on Linux. Elsewhere the unit is unknown, so it goes unused and
-/// liveness rests on the pid alone; misreading it would drop every live session.
+/// liveness rests on the pid alone; misreading it would drop every live session. `boot_time` is
+/// the btime the `System` that built the process table cached (`Scanner::boot_time`).
 #[cfg(windows)]
-fn proc_start_unix(raw: &str) -> Option<i64> {
+fn proc_start_unix(raw: &str, _boot_time: u64) -> Option<i64> {
     raw.trim().parse::<u64>().ok().map(filetime_to_unix)
 }
 
 #[cfg(target_os = "linux")]
-fn proc_start_unix(raw: &str) -> Option<i64> {
+fn proc_start_unix(raw: &str, boot_time: u64) -> Option<i64> {
     let ticks = raw.trim().parse::<u64>().ok()?;
     // SAFETY: sysconf only reads a system constant.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    (hz > 0).then(|| boot_ticks_to_unix(ticks, System::boot_time(), hz as u64))
+    (hz > 0).then(|| boot_ticks_to_unix(ticks, boot_time, hz as u64))
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn proc_start_unix(_raw: &str) -> Option<i64> {
+fn proc_start_unix(_raw: &str, _boot_time: u64) -> Option<i64> {
     None
 }
 
 /// Live when the pid exists and, if `procStart` is usable, the process started at that time;
 /// the start check catches a pid reused after a crash left a stale file behind.
-fn is_live(pid: u32, proc_start: Option<&str>, procs: &ProcTable) -> bool {
+fn is_live(pid: u32, proc_start: Option<&str>, procs: &ProcTable, boot_time: u64) -> bool {
     let Some(info) = procs.get(&pid) else { return false };
-    match proc_start.and_then(proc_start_unix) {
+    match proc_start.and_then(|raw| proc_start_unix(raw, boot_time)) {
         Some(start) => (info.start as i64 - start).abs() <= START_TOLERANCE_SECS,
         None => true,
     }
@@ -437,11 +438,17 @@ struct Scanner {
     /// The last scan's process table and pane shells (shell pid to pty id).
     procs: ProcTable,
     shells: HashMap<u32, u32>,
+    /// On Linux, sysinfo adds the btime it read in `System::new` to every process start and
+    /// never rereads it, while `System::boot_time` rereads /proc/stat, whose btime shifts when
+    /// the wall clock steps. Reading it once here keeps procStart in the same time base.
+    boot_time: u64,
 }
 
 impl Scanner {
     fn new() -> Self {
-        Self { sys: System::new(), failed: HashSet::new(), procs: ProcTable::new(), shells: HashMap::new() }
+        let sys = System::new();
+        let boot_time = System::boot_time();
+        Self { sys, failed: HashSet::new(), procs: ProcTable::new(), shells: HashMap::new(), boot_time }
     }
 
     fn read_dir(&mut self, dir: &Path) -> Vec<RawSession> {
@@ -472,7 +479,7 @@ impl Scanner {
         let raws = self.read_dir(dir);
         self.procs = proc_table(&mut self.sys);
         self.shells = ptys.list().into_iter().map(|p| (p.pid, p.id)).collect();
-        build_list(raws, &self.procs, &self.shells)
+        build_list(raws, &self.procs, &self.shells, self.boot_time)
     }
 
     /// Runs after `scan`, on its process table.
@@ -502,10 +509,15 @@ fn is_session_file(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "json") && path.is_file()
 }
 
-fn build_list(raws: Vec<RawSession>, procs: &ProcTable, shells: &HashMap<u32, u32>) -> Vec<Session> {
+fn build_list(
+    raws: Vec<RawSession>,
+    procs: &ProcTable,
+    shells: &HashMap<u32, u32>,
+    boot_time: u64,
+) -> Vec<Session> {
     let mut list: Vec<Session> = raws
         .into_iter()
-        .filter(|r| r.pid.is_some_and(|pid| is_live(pid, r.proc_start.as_deref(), procs)))
+        .filter(|r| r.pid.is_some_and(|pid| is_live(pid, r.proc_start.as_deref(), procs, boot_time)))
         .filter_map(to_session)
         .map(|mut s| {
             s.pane_id = bind_pane(s.pid, shells, procs);
@@ -800,29 +812,30 @@ mod tests {
     #[test]
     fn liveness_checks_filetime_start() {
         let table = procs(&[(10, None, 1792962680)]);
-        assert!(is_live(10, Some("134374362796412897"), &table));
+        assert!(is_live(10, Some("134374362796412897"), &table, 0));
         // Same pid, but a process started an hour later: the pid was reused.
         let reused = procs(&[(10, None, 1792966279)]);
-        assert!(!is_live(10, Some("134374362796412897"), &reused));
+        assert!(!is_live(10, Some("134374362796412897"), &reused, 0));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn liveness_checks_boot_tick_start() {
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
-        let boot = System::boot_time();
+        // A boot time unlike the current one, as after a clock step: only the cached value counts.
+        let boot = 1_700_000_000;
         let ticks = (3600 * hz).to_string();
-        assert!(is_live(10, Some(&ticks), &procs(&[(10, None, boot + 3600)])));
+        assert!(is_live(10, Some(&ticks), &procs(&[(10, None, boot + 3600)]), boot));
         // Same pid, but a process started an hour later: the pid was reused.
-        assert!(!is_live(10, Some(&ticks), &procs(&[(10, None, boot + 7200)])));
+        assert!(!is_live(10, Some(&ticks), &procs(&[(10, None, boot + 7200)]), boot));
     }
 
     #[test]
     fn liveness() {
         let table = procs(&[(10, None, 1792962680)]);
-        assert!(is_live(10, None, &table));
-        assert!(is_live(10, Some("garbage"), &table));
-        assert!(!is_live(11, None, &table));
+        assert!(is_live(10, None, &table, 0));
+        assert!(is_live(10, Some("garbage"), &table, 0));
+        assert!(!is_live(11, None, &table, 0));
     }
 
     #[test]
@@ -834,7 +847,7 @@ mod tests {
         ];
         let table = procs(&[(1, None, 10), (2, Some(1), 20), (3, None, 30)]);
         let shells = HashMap::from([(1, 5)]);
-        let list = build_list(raws, &table, &shells);
+        let list = build_list(raws, &table, &shells, 0);
         let ids: Vec<_> = list.iter().map(|s| (s.session_id.as_str(), s.pane_id)).collect();
         assert_eq!(ids, [("early", Some(5)), ("late", None)]);
     }

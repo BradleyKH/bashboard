@@ -85,17 +85,41 @@ function backslashesFor(text: string, profile: PathProfile): string {
   return profile.shell === 'cmd' && !profile.claudeCode ? text.replace(/\//g, '\\') : text;
 }
 
-function quoteFor(text: string, shell: string): string {
+function quoteFor(text: string, shell: string): string | null {
   if (SAFE_PATH.test(text.replace(/\\/g, '/'))) return text;
+  if (CONTROL.test(text)) return ANSI_C_SHELLS.has(shell) ? ansiCQuote(text) : null;
   switch (shell) {
     case 'pwsh':
     case 'powershell':
-      return `'${text.replace(/'/g, "''")}'`;
+      // PowerShell also ends a single-quoted string at any of its four typographic single
+      // quotes, and a doubled one stands for itself.
+      return `'${text.replace(/['‘’‚‛]/g, '$&$&')}'`;
     case 'cmd':
-      return `"${text}"`;
+      // Command Prompt has no escape inside double quotes. Windows names never hold one, but a
+      // branch name can.
+      return text.includes('"') ? null : `"${text}"`;
     default:
       return `'${text.replace(/'/g, "'\\''")}'`;
   }
+}
+
+// A control character inside quotes still reaches the shell as a keystroke (ESC, ^A, CR), so a
+// name holding one is spelled out in ANSI-C quoting where the shell has it, and refused elsewhere.
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
+const ANSI_C_SHELLS: ReadonlySet<string> = new Set(['gitBash', 'bash', 'zsh', 'ksh', 'mksh']);
+
+// Three-digit octal UTF-8 byte escapes: macOS's bash 3.2 has no `\u`, and ksh93 reads every hex
+// digit after `\x`, so `\x0bc` would swallow the `c`.
+function ansiCQuote(text: string): string {
+  const encoder = new TextEncoder();
+  let out = '';
+  for (const ch of text) {
+    if (ch === '\\' || ch === "'") out += `\\${ch}`;
+    else if (CONTROL.test(ch)) {
+      for (const b of encoder.encode(ch)) out += `\\${b.toString(8).padStart(3, '0')}`;
+    } else out += ch;
+  }
+  return `$'${out}'`;
 }
 
 /**
@@ -103,18 +127,31 @@ function quoteFor(text: string, shell: string): string {
  * `baseRoot` are relative; the caller picks the base: a drop passes the
  * target terminal's repo, Insert path the source pane's root. Slashes (backslashes for Command
  * Prompt without Claude Code, forward slashes otherwise) and quoting follow `profile`, which is
- * always the target terminal's.
+ * always the target terminal's. Null when a path holds a control character the shell cannot
+ * quote.
  */
 export function pathInsertText(
   paths: readonly string[],
   baseRoot: string | null,
   profile: PathProfile,
-): string {
+): string | null {
   if (paths.length === 0) return '';
-  const parts = paths.map((path) => {
+  const parts: string[] = [];
+  for (const path of paths) {
     const rel = baseRoot === null ? null : relativeWithin(baseRoot, path);
     const text = rel === null ? absoluteText(path, profile) : rel === '' ? '.' : backslashesFor(rel, profile);
-    return quoteFor(text, profile.shell);
-  });
+    const quoted = quoteFor(text, profile.shell);
+    if (quoted === null) return null;
+    parts.push(quoted);
+  }
   return `${parts.join(' ')} `;
+}
+
+/**
+ * A branch name for Insert name, quoted for the target shell as a path is, so a name such as
+ * `fix$(cmd)` cannot run anything. Claude Code reads the line as a prompt rather than shell
+ * syntax, so it gets the name as typed. Null as for `pathInsertText`.
+ */
+export function nameInsertText(name: string, profile: PathProfile): string | null {
+  return profile.claudeCode ? name : quoteFor(name, profile.shell);
 }

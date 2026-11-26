@@ -22,6 +22,9 @@ export class DebouncedSaver<T> {
   async flush(): Promise<void> {
     clearTimeout(this.timer);
     this.timer = undefined;
+    // The core writes saves off its main thread, so two in flight could land out of order and
+    // leave the older snapshot on disk; each save waits for the one before it.
+    while (this.inFlight) await this.inFlight.catch(() => undefined);
     const data = this.snapshot();
     const json = JSON.stringify(data);
     if (json === this.lastJson) return;

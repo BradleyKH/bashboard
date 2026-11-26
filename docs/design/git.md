@@ -9,6 +9,16 @@ argument list, never through a shell, and with paths after `--`. Reads set
 `GIT_OPTIONAL_LOCKS=0`, so a status refresh never takes the index lock while Claude runs its
 own git commands.
 
+The app runs git unprompted in any repo a pane enters, including one extracted from an untrusted
+archive, so no read starts a program the repo's config names. Every run passes
+`-c core.fsmonitor=false`. Reads pass `-c log.showSignature=false`, so `log` and `show` never
+run the repo's `gpg.program`, and disarm the filter drivers defined in local or worktree
+scope: the first read of a `Git` runs `config --show-scope --get-regexp ^filter\.` (skipped when
+`.git/config` mentions neither `filter` nor `include`) and passes `filter.<name>.clean=`,
+`.smudge=`, `.process=`, and `.required=false` for each, leaving global and system drivers such as
+Git LFS alone. Every diff passes `--no-ext-diff --no-textconv`. Writes (stage, commit, fetch, pull,
+push) keep the repo's full config and hooks, since the user starts each one.
+
 | Command | Runs |
 | --- | --- |
 | `git_status(root)` | `status --porcelain=v2 --branch -z`: branch, upstream, ahead and behind, staged, unstaged, and untracked entries, plus the repo's remote names from `remote`, as `remotes` |
@@ -116,7 +126,10 @@ worktree. Metadata is `HEAD` and `index` in the git dir and `packed-refs` and `r
 common dir, never `objects/`. The worktree is watched recursively; a change there counts unless
 its path is inside a `.git` or ignored by the repo's `.gitignore` files, `info/exclude`, or the
 global excludes file, so a build writing to an ignored folder does not refresh the pane. Watchers
-are reference-counted per normalized root, so Git panes on one repo share one. A change emits
+are reference-counted per normalized root, so Git panes on one repo share one. Both commands are
+async and do their work on a blocking thread, because on Linux a recursive watch walks the whole
+worktree adding an inotify watch per folder before it returns; the walk does not follow symbolic
+links. A change emits
 `git://changed` with the root, debounced 300 ms for metadata and 1 second for the worktree, and
 at most 3 seconds after the first change while changes keep arriving. The payload's `metadata`
 flag is true when refs, `HEAD`, the index, or a worktree record changed (or the watcher reported
@@ -137,7 +150,7 @@ The base is `git merge-base HEAD <comparison ref>`, so commits the branch has no
 its comparison ref stay out of the count, and the count covers committed, staged, unstaged, and
 untracked work together:
 
-- Tracked changes come from `git diff --numstat -z -M --no-ext-diff <merge-base>`. A rename counts
+- Tracked changes come from `git diff --numstat -z -M --no-ext-diff --no-textconv <merge-base>`. A rename counts
   once, under its new path. A binary file counts as a file with no lines.
 - Untracked files come from `git ls-files --others --exclude-standard -z`, so ignored files stay
   out, and each counts all its lines as added. One over 1 MiB, or with a NUL byte in its first 8
@@ -221,7 +234,11 @@ path in the new worktree. One literal relative path per line; blank lines and `#
 allowed. A line is skipped with a warning when it contains a glob character (`*`, `?`, `[`),
 starts with `!`, is absolute, or contains `..`, and so is a path that is missing, tracked by git,
 or not ignored (`git check-ignore -q`). A file or a folder is copied; a symlink inside a copied
-folder is skipped with a warning.
+folder is skipped with a warning. The destination is checked too, since the new worktree comes
+from the base commit, which may track a symlink at the listed path: each folder on the way is
+created with `create_dir` and refused if it is a symlink, a file is written with `create_new`
+(which fails on any existing path, a dangling link included), and a path the checkout already
+holds is skipped with a warning rather than replaced.
 
 **Index.** `BB_WORKTREE_INDEX` is a small positive integer, stable per worktree, for offsetting
 ports and database names. It is recorded in a file named `bashboard-index` in the worktree's git
@@ -371,7 +388,10 @@ instead. A failed branch operation shows git's output above the lists in Branche
 commit box when it came from the switcher in Changes, where the next successful branch or remote
 operation clears it.
 
-Insert name sends the name, as typed, to the tab's most recently focused terminal.
+Insert name sends the name to the tab's most recently focused terminal, quoted for its shell the
+way a path is (`nameInsertText`, terminal.md section 4.4), so a name such as `fix$(cmd)` cannot
+run anything. A name that is all `A-Z a-z 0-9 . _ - / : @ +` goes in bare, and with Claude Code
+running in the terminal the name goes in as typed, since the prompt is not shell syntax.
 
 **Worktrees.** Every worktree of the repo (3.9), the main worktree first, then the rest by folder
 name, with the pane's own worktree marked as current. The field filters them by folder name or

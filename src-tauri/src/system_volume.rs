@@ -46,13 +46,10 @@ impl Tool {
 
     /// Sets the volume, 0 to 1, leaving mute alone.
     pub fn set(&self, level: f32) -> Result<(), String> {
-        let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+        let percent = percent_arg(level);
         match self {
-            Tool::Wpctl(exe) => run(exe, &["set-volume", WPCTL_SINK, &format!("{level:.3}")]),
-            Tool::Pactl(exe) => {
-                let percent = format!("{}%", (level * 100.0).round());
-                run(exe, &["set-sink-volume", PACTL_SINK, &percent])
-            }
+            Tool::Wpctl(exe) => run(exe, &["set-volume", WPCTL_SINK, &percent]),
+            Tool::Pactl(exe) => run(exe, &["set-sink-volume", PACTL_SINK, &percent]),
         }
     }
 
@@ -68,7 +65,16 @@ fn command(exe: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(args);
     crate::child_process::prepare(&mut cmd);
+    // pactl translates its labels and yes/no through gettext, and a decimal-comma locale would
+    // change how wpctl prints its volume; the parsers below expect the untranslated C output.
+    cmd.env("LC_ALL", "C");
     cmd
+}
+
+/// A whole percentage, as both tools accept it: no decimal separator for a locale to misread.
+fn percent_arg(level: f32) -> String {
+    let level = if level.is_finite() { level.clamp(0.0, 1.0) } else { 0.0 };
+    format!("{}%", (level * 100.0).round() as u32)
 }
 
 fn output(exe: &Path, args: &[&str]) -> Option<String> {
@@ -141,6 +147,14 @@ mod tests {
         assert_eq!(parse_pactl_volume("Volume: mono: 65536 / 100% / 0.00 dB\n"), Some(1.0));
         assert_eq!(parse_pactl_volume("Volume: mono: 98304 / 150% / 10.57 dB\n"), Some(1.0));
         assert_eq!(parse_pactl_volume("Connection failure\n"), None);
+    }
+
+    #[test]
+    fn set_volume_takes_a_whole_percentage() {
+        assert_eq!(percent_arg(0.454), "45%");
+        assert_eq!(percent_arg(1.5), "100%");
+        assert_eq!(percent_arg(-0.2), "0%");
+        assert_eq!(percent_arg(f32::NAN), "0%");
     }
 
     #[test]

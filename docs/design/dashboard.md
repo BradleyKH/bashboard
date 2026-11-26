@@ -631,8 +631,11 @@ changed. The app name is the player's `Identity`. Volume and mute are the defaul
 device's, as on Windows, and for the same reason; Chromium and Firefox also report a fixed MPRIS
 `Volume` and ignore writes to it. `system_volume.rs` runs `wpctl` on `@DEFAULT_AUDIO_SINK@`
 (PipeWire, with WirePlumber) or else `pactl` on `@DEFAULT_SINK@` (PulseAudio), rather than linking
-either, and the worker rereads it each second while a player shows, since neither tool has a
-change feed both share. Without either tool, volume and mute fall back to the player's MPRIS
+either, with `LC_ALL=C` so the labels it parses stay untranslated and set-volume takes a whole
+percentage. Since neither tool has a change feed both share, the worker rereads the volume each
+second while a player shows and the front end watches: `media_watch` reports the section enabled,
+expanded, and on screen in a shown window (4.6's polling gate), and the worker rereads once more
+when watching starts, so a hidden section spawns no tool. Without either tool, volume and mute fall back to the player's MPRIS
 `Volume`, mute setting it to zero and restoring the previous level.
 Seek calls `SetPosition` with the track id, or a relative `Seek` when the player gives no usable
 track id. Album art comes from `mpris:artUrl`, a file or an

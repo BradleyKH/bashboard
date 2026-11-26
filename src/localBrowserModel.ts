@@ -118,6 +118,9 @@ function normalizeFileInput(t: string, home: string | null): NormalizeResult {
   return { ok: true, file: true, url: fileUrlOf(p), path: `${p.drive}:\\${p.segments.join('\\')}` };
 }
 
+/** Hosts the dev server can be reached on; `[::1]` is never framed, but the debug app is served from it on Windows. */
+const APP_HOSTS = new Set([...LOOPBACK_HOSTS, '[::1]']);
+
 function effectivePort(u: URL): string {
   return u.port || (u.protocol === 'https:' ? '443' : '80');
 }
@@ -136,8 +139,8 @@ export function isAppOrigin(url: string, appOrigin: string | null): boolean {
   } catch {
     return false;
   }
-  if (!LOOPBACK_HOSTS.has(app.hostname)) return u.origin === app.origin;
-  return LOOPBACK_HOSTS.has(u.hostname) && effectivePort(u) === effectivePort(app);
+  if (!APP_HOSTS.has(app.hostname)) return u.origin === app.origin;
+  return APP_HOSTS.has(u.hostname) && effectivePort(u) === effectivePort(app);
 }
 
 /** Whether `url` is an http or https URL on a loopback host with no credentials. */
@@ -149,6 +152,20 @@ export function isLoopbackUrl(url: string): boolean {
     return false;
   }
   return (u.protocol === 'http:' || u.protocol === 'https:') && LOOPBACK_HOSTS.has(u.hostname) && u.username === '' && u.password === '';
+}
+
+/**
+ * Whether an in-page navigation to `url` keeps a file page served under `fileBase` in file mode.
+ * The page's own `history.pushState` reports one, and leaving file mode would let its script open
+ * an address in the system browser with no click (docs/design/browser.md section 4.21), so only a
+ * cross-document navigation, or an address off the mount's origin, leaves.
+ */
+export function inPageKeepsFile(url: string, fileBase: string): boolean {
+  try {
+    return new URL(url).origin === new URL(fileBase).origin;
+  } catch {
+    return false;
+  }
 }
 
 /**

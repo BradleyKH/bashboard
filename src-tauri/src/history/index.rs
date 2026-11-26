@@ -1,13 +1,15 @@
 //! The history index behind the Sessions dialog: walks each agent's transcripts, reads only the
 //! head and tail of a file that changed since the last build, and keeps the parsed rows in
 //! `history-cache.json` keyed by path, size, and mtime so a warm build touches only metadata.
-//! A watcher on each agent's transcript folder rebuilds incrementally and emits
-//! `history://changed` with the full list when it differs.
+//! A watcher on each agent's transcript folder rebuilds incrementally while the Sessions dialog
+//! is open and emits `history://changed` with the full list when it differs; while it is closed,
+//! a change only marks the list stale for the next `session_history_list`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -31,6 +33,9 @@ const DEBOUNCE: Duration = Duration::from_secs(1);
 const DEBOUNCE_MAX: Duration = Duration::from_secs(5);
 /// How often a watch root missing at startup (agent installed later) is retried.
 const RETRY: Duration = Duration::from_secs(30);
+/// The least time between cache writes from watcher rebuilds, which come every few seconds while
+/// an agent streams; closing the dialog writes whatever is left.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 
 /// `(size, mtime_ms)` of a file.
 type Stamp = (u64, u64);
@@ -56,6 +61,11 @@ struct CacheFile {
 struct Index {
     entries: HashMap<String, Entry>,
     list: Option<Vec<PastSession>>,
+    /// A watched file changed while nobody was watching, so `list` needs a rebuild.
+    stale: bool,
+    /// `entries` differ from what was last written to disk.
+    unsaved: bool,
+    saved_at: Option<Instant>,
 }
 
 /// What a build did, for the cache write and the tests.
@@ -128,6 +138,21 @@ fn codex_title(s: &PastSession, names: &HashMap<String, String>) -> String {
 }
 
 impl Index {
+    /// The last list, unless a change since makes it stale.
+    fn current(&self) -> Option<Vec<PastSession>> {
+        self.list.clone().filter(|_| !self.stale)
+    }
+
+    /// Whether the cache should be written now: always when `throttled` is false, otherwise at
+    /// most once per `SAVE_EVERY`.
+    fn save_due(&self, now: Instant, throttled: bool) -> bool {
+        self.unsaved
+            && (!throttled
+                || self
+                    .saved_at
+                    .is_none_or(|at| now.duration_since(at) >= SAVE_EVERY))
+    }
+
     /// Rebuilds the list from `homes`, re-reading only new or changed files and dropping entries
     /// whose files are gone.
     fn build(&mut self, homes: &[(AgentId, PathBuf)]) -> (Vec<PastSession>, BuildStats) {
@@ -269,6 +294,8 @@ pub struct History {
     /// Held across a build, so the command and the watcher thread never build at once.
     index: Mutex<Index>,
     loaded: Mutex<bool>,
+    /// The Sessions dialog is open, so changes rebuild and emit at once.
+    watching: AtomicBool,
     // Held only so the watchers live as long as the app; `None` while a root is missing.
     watchers: Mutex<Vec<Option<RecommendedWatcher>>>,
 }
@@ -278,13 +305,23 @@ impl Default for History {
         Self {
             index: Mutex::new(Index::default()),
             loaded: Mutex::new(false),
+            watching: AtomicBool::new(false),
             watchers: Mutex::new(Vec::new()),
         }
     }
 }
 
+fn save_index(path: Option<&Path>, index: &mut Index, now: Instant) {
+    if let Some(p) = path {
+        save_cache(p, &index.entries);
+    }
+    index.unsaved = false;
+    index.saved_at = Some(now);
+}
+
 /// Builds the list, saving the cache when anything was re-read or dropped, and emits
-/// `history://changed` when the list differs from the last one. Returns the list.
+/// `history://changed` when the list differs from the last one. Returns the list. A watcher
+/// rebuild (`emit`) saves at most once per `SAVE_EVERY`.
 fn rebuild(app: &AppHandle, emit: bool) -> Vec<PastSession> {
     let state = app.state::<History>();
     let cache_path = crate::config_dir::config_dir(app).map(|d| d.join(CACHE_FILE));
@@ -299,10 +336,11 @@ fn rebuild(app: &AppHandle, emit: bool) -> Vec<PastSession> {
         }
     }
     let (list, stats) = index.build(&agent_homes());
-    if stats.changed() {
-        if let Some(p) = &cache_path {
-            save_cache(p, &index.entries);
-        }
+    index.stale = false;
+    index.unsaved |= stats.changed();
+    let now = Instant::now();
+    if index.save_due(now, emit) {
+        save_index(cache_path.as_deref(), &mut index, now);
     }
     if index.list.as_ref() != Some(&list) {
         let first = index.list.is_none();
@@ -314,14 +352,38 @@ fn rebuild(app: &AppHandle, emit: bool) -> Vec<PastSession> {
     list
 }
 
-/// The cached list, built on the first call off the main thread.
+/// The cached list, built off the main thread on the first call and after a change while the
+/// dialog was closed.
 #[tauri::command]
 pub async fn session_history_list(app: AppHandle) -> Result<Vec<PastSession>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(list) = app.state::<History>().index.lock_or_recover().list.clone() {
+        if let Some(list) = app.state::<History>().index.lock_or_recover().current() {
             return list;
         }
         rebuild(&app, false)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The Sessions dialog opened or closed. Closing writes any cache changes the watcher's
+/// throttled saves left behind.
+#[tauri::command]
+pub async fn session_history_watch(app: AppHandle, open: bool) -> Result<(), String> {
+    app.state::<History>()
+        .watching
+        .store(open, Ordering::SeqCst);
+    if open {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_path = crate::config_dir::config_dir(&app).map(|d| d.join(CACHE_FILE));
+        let state = app.state::<History>();
+        let mut index = state.index.lock_or_recover();
+        let now = Instant::now();
+        if index.save_due(now, false) {
+            save_index(cache_path.as_deref(), &mut index, now);
+        }
     })
     .await
     .map_err(|e| e.to_string())
@@ -340,7 +402,8 @@ pub async fn session_history_repo_root(cwd: String) -> Option<String> {
 }
 
 /// Starts the watcher thread. Nothing is built until the first `session_history_list`; after
-/// that each relevant change rebuilds incrementally.
+/// that each relevant change rebuilds incrementally while the dialog is open, and only marks the
+/// list stale while it is closed.
 pub fn init(app: &AppHandle) {
     let targets = watch_targets(&agent_homes());
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
@@ -386,14 +449,17 @@ pub fn init(app: &AppHandle) {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            let built = app
-                .state::<History>()
-                .index
-                .lock_or_recover()
-                .list
-                .is_some();
-            if built {
-                rebuild(&app, true);
+            let state = app.state::<History>();
+            if state.watching.load(Ordering::SeqCst) {
+                let built = state.index.lock_or_recover().list.is_some();
+                if built {
+                    rebuild(&app, true);
+                }
+            } else {
+                let mut index = state.index.lock_or_recover();
+                if index.list.is_some() {
+                    index.stale = true;
+                }
             }
         }
     });
@@ -500,12 +566,36 @@ mod tests {
 
         let mut warm = Index {
             entries: load_cache(&cache),
-            list: None,
+            ..Index::default()
         };
         let (again, stats) = warm.build(&homes);
         assert_eq!(stats.reads, 0);
         assert_eq!(again, list);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn stale_list_is_not_served() {
+        let mut index = Index {
+            list: Some(Vec::new()),
+            ..Index::default()
+        };
+        assert_eq!(index.current(), Some(Vec::new()));
+        index.stale = true;
+        assert_eq!(index.current(), None);
+    }
+
+    #[test]
+    fn watcher_saves_are_throttled() {
+        let now = Instant::now();
+        let mut index = Index::default();
+        assert!(!index.save_due(now, false));
+        index.unsaved = true;
+        assert!(index.save_due(now, true));
+        index.saved_at = Some(now);
+        assert!(!index.save_due(now + Duration::from_secs(5), true));
+        assert!(index.save_due(now + Duration::from_secs(5), false));
+        assert!(index.save_due(now + SAVE_EVERY, true));
     }
 
     #[test]

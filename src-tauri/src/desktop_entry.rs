@@ -23,6 +23,8 @@ pub struct Entry {
     pub try_exec: String,
     /// `Hidden=true`: the entry is deleted, and hides any of the same id in later folders.
     pub hidden: bool,
+    /// `NoDisplay=true`: the entry opens files but stays out of menus, as URL handlers do.
+    pub no_display: bool,
 }
 
 /// Reads the `[Desktop Entry]` group; `None` when it has no `Exec`. Localized keys
@@ -52,6 +54,7 @@ pub fn parse(text: &str) -> Option<Entry> {
             "MimeType" => entry.mime_types = split_list(&value),
             "TryExec" => entry.try_exec = value,
             "Hidden" => entry.hidden = value == "true",
+            "NoDisplay" => entry.no_display = value == "true",
             _ => {}
         }
     }
@@ -281,7 +284,8 @@ mod tests {
         assert_eq!(e.categories, ["Utility", "TextEditor"]);
         assert_eq!(e.mime_types, ["text/plain", "text/x-csrc"]);
         assert_eq!(e.try_exec, "micro");
-        assert!(e.terminal && !e.hidden);
+        assert!(e.terminal && !e.hidden && !e.no_display);
+        assert!(parse("[Desktop Entry]\nExec=code --open-url %U\nNoDisplay=true\n").unwrap().no_display);
         assert_eq!(command_for_file(&e, Path::new("/a"), Path::new("/m.desktop")), None);
         assert_eq!(argv_for_file(&e, Path::new("/a"), Path::new("/m.desktop")), strs(&["micro", "/a"]));
     }

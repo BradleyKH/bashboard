@@ -32,7 +32,7 @@ import { getHomeDir } from './displayPath';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
 import { KEEP_ALIVE_ATTR } from './layoutView';
-import { hostLabel, isBookmarked, normalizeInput, RecentUrls, toggleBookmark, type Bookmark } from './localBrowserModel';
+import { hostLabel, inPageKeepsFile, isBookmarked, normalizeInput, RecentUrls, toggleBookmark, type Bookmark } from './localBrowserModel';
 import { toFontFamily } from './pane';
 import type { PaneView } from './paneView';
 import type { Listener } from './ports';
@@ -397,7 +397,7 @@ export class LocalBrowserPane implements PaneView {
         return;
       }
       case 'navigatedInPage':
-        this.showPage(this.followFile(ev.url));
+        this.showPage(this.followFile(ev.url, true));
         this.opts.onStateChange();
         return;
       case 'title':
@@ -622,12 +622,15 @@ export class LocalBrowserPane implements PaneView {
   /**
    * Brings file mode in line with a document the frame committed at `url`, and returns the URL to
    * show for it. Back or Forward onto an earlier file page re-enters file mode with its remembered
-   * mount, then serves the file again for a current trust badge and file watch.
+   * mount, then serves the file again for a current trust badge and file watch. `inPage` is an
+   * in-page navigation, which the same document's script can make, so it keeps file mode on the
+   * mount's origin even at an address that names no file, and keeps showing the file it serves.
    */
-  private followFile(url: string): string {
+  private followFile(url: string, inPage = false): string {
     const current = this.file && { base: this.file.base, fileUrl: this.url };
     const step = filePageStep(url, current, this.mounts);
     if (step.kind === 'leave') {
+      if (inPage && this.file && this.url && inPageKeepsFile(url, this.file.base)) return this.url;
       this.leaveFile();
       return url;
     }

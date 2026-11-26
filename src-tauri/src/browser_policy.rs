@@ -24,6 +24,12 @@ fn loopback_host(u: &Url) -> bool {
     u.host_str().is_some_and(|h| LOOPBACK_HOSTS.contains(&h))
 }
 
+/// Hosts the dev server can be reached on. `[::1]` is never framed, but the debug app is served
+/// from it on Windows, and the other loopback hosts reach the same server.
+fn app_host(u: &Url) -> bool {
+    loopback_host(u) || u.host_str() == Some("[::1]")
+}
+
 fn has_userinfo(u: &Url) -> bool {
     !u.username().is_empty() || u.password().is_some()
 }
@@ -37,7 +43,7 @@ pub fn is_loopback_url(url: &str) -> bool {
 }
 
 /// True when `url` reaches the app's own dev server. Every loopback host on the app's port
-/// counts, since `localhost` and `127.0.0.1` both reach the same Vite server.
+/// counts, since `localhost`, `127.0.0.1`, and `[::1]` can all reach the same Vite server.
 pub fn is_app_origin(url: &str, app_origin: &str) -> bool {
     let (Some(u), Some(app)) = (parse(url), parse(app_origin)) else {
         return false;
@@ -48,9 +54,7 @@ pub fn is_app_origin(url: &str, app_origin: &str) -> bool {
     {
         return true;
     }
-    loopback_host(&app)
-        && loopback_host(&u)
-        && u.port_or_known_default() == app.port_or_known_default()
+    app_host(&app) && app_host(&u) && u.port_or_known_default() == app.port_or_known_default()
 }
 
 /// Hosts that resolve to this machine but are not on the allowed list; never sent to the
@@ -118,6 +122,21 @@ pub fn is_history_traversal(navigation_type: &str) -> bool {
     )
 }
 
+/// True when `a` and `b` parse and share scheme, host, and port.
+pub fn same_origin(a: &str, b: &str) -> bool {
+    let (Some(a), Some(b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    a.origin() == b.origin() && a.origin().is_tuple()
+}
+
+/// True for a request to Tauri's IPC endpoint. On Windows, WebView2 runs the app's initialization
+/// scripts, invoke key included, in every frame, so a framed page can call it unless the bridge
+/// fails the request (docs/design/security.md section 9.1).
+pub fn is_ipc_url(url: &str) -> bool {
+    parse(url).is_some_and(|u| u.host_str() == Some("ipc.localhost"))
+}
+
 /// Drops the `frame-ancestors` directive from a CSP header value, keeping the rest. A header may
 /// carry several comma-separated policies. Returns `None` when nothing is left.
 pub fn strip_frame_ancestors(value: &str) -> Option<String> {
@@ -183,6 +202,41 @@ mod tests {
     use super::*;
 
     const APP: &str = "http://localhost:1420";
+
+    #[test]
+    fn origins_compare_scheme_host_and_port() {
+        let page = "http://127.0.0.1:5200/";
+        assert!(same_origin(page, "http://127.0.0.1:5200/c#x"));
+        assert!(same_origin("http://localhost/", "http://localhost:80/x"));
+        for other in [
+            "http://127.0.0.1:8000/",
+            "http://localhost:5200/",
+            "https://127.0.0.1:5200/",
+        ] {
+            assert!(!same_origin(page, other), "{other}");
+        }
+        assert!(!same_origin("about:blank", "about:blank"));
+        assert!(!same_origin("not a url", "http://localhost/"));
+    }
+
+    #[test]
+    fn ipc_requests_by_host() {
+        for u in [
+            "http://ipc.localhost/plugin%3A__TAURI_CHANNEL__%7Cfetch",
+            "https://ipc.localhost/pty_write",
+            "http://IPC.localhost/x",
+        ] {
+            assert!(is_ipc_url(u), "{u}");
+        }
+        for u in [
+            "http://localhost:3000/ipc.localhost",
+            "http://ipc.localhost.example.com/",
+            "http://tauri.localhost/",
+            "ipc://localhost/x",
+        ] {
+            assert!(!is_ipc_url(u), "{u}");
+        }
+    }
 
     #[test]
     fn history_traversals_by_navigation_type() {
@@ -271,6 +325,25 @@ mod tests {
             "http://tauri.localhost/x",
             "http://tauri.localhost"
         ));
+    }
+
+    #[test]
+    fn app_origin_on_ipv6_loopback_covers_every_loopback_host() {
+        const V6: &str = "http://[::1]:1420/";
+        for u in [
+            "http://localhost:1420/",
+            "http://127.0.0.1:1420/x",
+            "https://localhost:1420/",
+            "http://[::1]:1420/",
+        ] {
+            assert!(is_app_origin(u, V6), "{u}");
+            assert_eq!(classify(u, Some(V6)), UrlClass::Refused, "{u}");
+        }
+        assert!(is_app_origin("http://[::1]:1420/", APP));
+        for u in ["http://localhost:5173/", "http://127.0.0.1:3000/"] {
+            assert!(!is_app_origin(u, V6), "{u}");
+            assert_eq!(classify(u, Some(V6)), UrlClass::Allowed, "{u}");
+        }
     }
 
     #[test]

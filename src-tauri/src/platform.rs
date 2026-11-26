@@ -38,11 +38,32 @@ pub fn bb_dir() -> Option<PathBuf> {
 pub struct PlatformInfo {
     /// `std::env::consts::OS`: "windows", "macos", "linux".
     pub os: &'static str,
+    /// The machine's host name, which an OSC 7 `file://host/path` report must name (or leave
+    /// empty) for the front end to take the path as local. None on Windows, which ignores it.
+    pub hostname: Option<String>,
 }
 
 #[tauri::command]
 pub fn platform_info() -> PlatformInfo {
-    PlatformInfo { os: std::env::consts::OS }
+    PlatformInfo { os: std::env::consts::OS, hostname: hostname() }
+}
+
+#[cfg(unix)]
+fn hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for its length, and gethostname writes at most that many bytes.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]).into_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(not(unix))]
+fn hostname() -> Option<String> {
+    None
 }
 
 #[cfg(test)]

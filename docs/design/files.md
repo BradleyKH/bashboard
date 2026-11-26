@@ -152,7 +152,8 @@ An editor the table covers is skipped, so it keeps its jump-to-line arguments.
   Flatpak's and Snap's (the same folders as step 4 above), one subfolder deep, the first file for
   each desktop id winning, as the spec resolves ids. An entry counts when its `Categories`
   include `TextEditor` or `IDE`, or `Development` with `text/plain` among its `MimeType`s (the
-  plain-text handlers alone would bring in word processors), it is not `Hidden`, and its
+  plain-text handlers alone would bring in word processors), it is not `Hidden` or `NoDisplay`
+  (URL handlers such as `code-url-handler.desktop`, which take a path as a URL), and its
   `TryExec` and `Exec` programs exist (as a path, or by name on `PATH` and the folders of step
   1). The id is `desktop:<desktop id>` without `.desktop` (`desktop:org.gnome.TextEditor`). It
   runs with its `Exec=` line, the file filling the field code (`desktop_entry.rs`); a
@@ -170,15 +171,19 @@ An editor the table covers is skipped, so it keeps its jump-to-line arguments.
 
 `settings/parse.rs` accepts any well-formed `desktop:` or `app:` id, so a settings file shared
 with a machine that has the editor keeps it; where the editor is missing, the file opens in its
-default app as for any missing editor.
+default app as for any missing editor. A saved id whose entry is `Hidden` or `NoDisplay` counts
+as missing too.
 
 A non-empty `editor.command` replaces the table: it is split into arguments, with `{path}` and
 `{line}` filled in (an absent line fills `1`). When the preferred editor is not found, the file
 opens in its default app and a toast says so.
 
 The default app is never used for a file whose default action runs it: an extension in `PATHEXT`
-or one Windows hands to a script host, installer, or shortcut (`.lnk`, `.url`, `.hta`, `.ps1`,
-`.msi`, `.reg`, and the like; `RUNNABLE` in `editors.rs`). Those open in Notepad instead, so
+or one Windows hands to a script host, shell, installer, or shortcut (`.lnk`, `.url`, `.hta`,
+`.ps1`, `.sh`, `.py`, `.msi`, `.reg`, `.rdp`, `.theme`, and the like; `RUNNABLE` in `editors.rs`),
+or one whose association (`AssocQueryStringW`, the default verb's program) is a shell, script
+host, or interpreter (`git-bash`, `py`, `python*`, `wscript`, `mshta`, `powershell`, `cmd`,
+`java`, `AutoHotkey`, and the like; `RUNNING_HANDLERS`). Those open in Notepad instead, so
 double-clicking a file from a cloned repo never executes it. On macOS the list is `RUNNABLE_MAC`
 (`.app`, `.command`, `.tool`, `.pkg`, `.mpkg`, `.terminal`, `.workflow`, `.action`, `.scpt`,
 `.applescript`), plus any file with an execute bit, since `open` runs an executable in Terminal

@@ -178,7 +178,7 @@ happen. They map to status like this:
 
 | Event | Effect |
 | --- | --- |
-| `SessionStart` | Binds the session to its pane |
+| `SessionStart` | Binds the session to its pane and tells Claude about `bb` |
 | `UserPromptSubmit` | `busy` |
 | `Notification` | `waiting` (permission prompt or idle prompt) |
 | `Stop` | `idle`, shown as `done` until you focus that pane; still `busy` while background agents it started are running |
@@ -195,8 +195,10 @@ dashboard's session details (model, context, and resume) still need hooks.
 Each pane's shell has `BASHBOARD_HOOK_URL`, `BASHBOARD_HOOK_TOKEN`, and `BASHBOARD_PANE_ID` set,
 and the hook program, `bb hook claude`, posts the event to the app with the pane id, which binds
 the session to its pane. It does nothing outside a Bashboard pane, so the same global hooks are
-harmless in Windows Terminal or VS Code. The hooks need no Git Bash: they run a small program,
-not a shell script.
+harmless in Windows Terminal or VS Code. It also does nothing once the Bashboard that opened the
+pane has exited, so a program that kept a pane's environment (an editor first started from a
+pane, say) never sends your prompts to whatever takes over that Bashboard's port. The hooks need
+no Git Bash: they run a small program, not a shell script.
 
 Open the dashboard and click **Install Claude Code hooks**, use the Coding agents step of the
 setup wizard, or click Install beside Claude Code hooks in the Setup list of the Help tab (F1). The
@@ -264,8 +266,16 @@ an API key reports none. Copilot reports no usage limits.
 ## Telling an agent about `bb`
 
 An agent running in a pane can use the [pane CLI](user-guide.md#pane-cli) as any shell can, but
-it only reaches for `bb` when it knows the command exists. Add a few lines to your global
-`~/.claude/CLAUDE.md` (or the `AGENTS.md` another agent reads):
+it only reaches for `bb` when it knows the command exists. With an agent's Bashboard hooks
+installed (Claude Code, Codex, or Copilot), each session started in a pane learns it at session
+start: the `SessionStart` hook adds a short note to the agent's context naming `bb term`,
+`bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`. The hook runs again when a
+session resumes, and for Claude Code and Codex when it clears or compacts, so the note outlasts a
+cleared or compacted context. Sessions outside a pane get nothing. Turn it off with `terminal.announceBb` in [Settings](settings.md#terminal), the "Tell
+agents about bb" toggle.
+
+For more than that note, or without hooks, add a few lines to your global `~/.claude/CLAUDE.md`
+(or the `AGENTS.md` another agent reads):
 
 ```markdown
 ## Bashboard
@@ -306,14 +316,18 @@ When `CODEX_HOME` is set, that folder is used instead of `~/.codex`.
 
 Codex asks you to trust new hooks the next time it starts, and runs them only after you do. Until
 then the Setup list shows "Installed, not yet trusted". An update that changes the hooks' command
-makes Codex ask again.
+makes Codex ask again; one that replaces only the hook program keeps the trust, since Codex trusts
+the entries in `hooks.json`, not the program. The `SessionStart` hook adds the
+[note about `bb`](#telling-an-agent-about-bb) to the session's developer context.
 
 ### Copilot hooks (preview)
 
 The install copies the hook program to `~/.copilot/hooks/bashboard-hook.exe` and writes the whole of
 `~/.copilot/hooks/bashboard.json`, a file Bashboard owns, for the events `SessionStart`,
 `UserPromptSubmit`, `Notification`, `PostToolUse`, `Stop`, and `SessionEnd`. When `COPILOT_HOME` is
-set, that folder is used instead of `~/.copilot`.
+set, that folder is used instead of `~/.copilot`. The `SessionStart` hook adds the
+[note about `bb`](#telling-an-agent-about-bb) to the session's context, which needs Copilot CLI
+1.0.11 or later.
 
 ### Reporting a problem with an agent
 

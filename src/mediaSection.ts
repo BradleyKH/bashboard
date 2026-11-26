@@ -1,5 +1,5 @@
 import './mediaSection.css';
-import { mediaArt, mediaControl, mediaState, onMediaChanged } from './mediaApi';
+import { mediaArt, mediaControl, mediaState, mediaWatch, onMediaChanged } from './mediaApi';
 import { mediaIcon, type MediaIconName } from './mediaIcon';
 import { MediaSlider } from './mediaSlider';
 import {
@@ -46,6 +46,11 @@ export class MediaSection {
   private artId = 0;
   private artUrl: string | null = null;
   private gate: PollGate = { enabled: false, expanded: false, onScreen: false, windowShown: true };
+  /**
+   * The last `shouldPoll(gate)` sent to the core; undefined until the first send, so a reloaded
+   * page corrects a core left watching.
+   */
+  private watching: boolean | undefined;
   private ticker: ReturnType<typeof setInterval> | undefined;
 
   constructor() {
@@ -142,6 +147,11 @@ export class MediaSection {
 
   setGate(partial: Partial<PollGate>): void {
     this.gate = { ...this.gate, ...partial };
+    const watching = shouldPoll(this.gate);
+    if (watching !== this.watching) {
+      this.watching = watching;
+      mediaWatch(watching);
+    }
     this.syncTicker();
   }
 

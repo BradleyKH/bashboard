@@ -192,8 +192,8 @@ impl FileServer {
         let mount = paths::mount_for(file, &self.config.home)?;
         let key = mount.key().to_path_buf();
         let settings = (self.env.settings)();
-        let trust = trust::trust_level(
-            &mount.file,
+        let trust = mount_trust(
+            &mount,
             trust::zone_id(&mount.file),
             &settings.trusted_folders,
         );
@@ -374,32 +374,57 @@ fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
+/// The trust of a mount's documents: Downloaded for a marked file, else the trust of the mount's
+/// key rather than of each file. One Shared origin serves every unmarked file under the root, and a
+/// same-origin page can run script in any document it frames, so a document from a trusted
+/// subfolder must not carry a looser policy than the Local pages beside it.
+fn mount_trust<P: AsRef<Path>>(mount: &Mount, zone: Option<u8>, trusted_folders: &[P]) -> Trust {
+    trust::trust_level(mount.key(), zone, trusted_folders)
+}
+
+/// The policy for replies sent before a token is checked, so there is no listener policy to give.
+/// A sandboxed document has an opaque origin, which no page on the listener can script.
+const UNTOKENED_CSP: &str = "sandbox; default-src 'none'";
+
 fn handle(l: &Listener, env: &Env, mut req: Request) {
+    let locked = || Some(UNTOKENED_CSP.to_string());
     if header(&req, "Host") != Some(format!("127.0.0.1:{}", l.port).as_str()) {
-        return reply(req, 421, None, None);
+        return reply(req, 421, None, locked());
     }
     let target = req.url().to_string();
     let Some((token, path)) = target
         .strip_prefix('/')
         .and_then(|rest| rest.split_once('/'))
     else {
-        return reply(req, 404, None, None);
+        return reply(req, 404, None, locked());
     };
     if !lock(&l.tokens).contains_key(token) {
-        return reply(req, 404, None, None);
+        return reply(req, 404, None, locked());
     }
+    // Every reply carries the listener's policy, whatever its status or type: a same-origin page
+    // can frame a 404, a text file, or an image, and a document with no policy of its own could
+    // reach every host for the page that scripts it.
+    let csp = {
+        let settings = (env.settings)();
+        let level = match l.origin {
+            Origin::Downloaded => Trust::Downloaded,
+            Origin::Shared => mount_trust(&l.mount, None, &settings.trusted_folders),
+        };
+        let allowed = allowed_hosts(&settings, l.mount.key());
+        Some(trust::csp(level, &settings.cdn_hosts, &allowed, token))
+    };
     if path.split('?').next() == Some(REPORT_PATH) {
         if *req.method() != Method::Post {
-            return reply(req, 405, None, None);
+            return reply(req, 405, None, csp);
         }
         let status = report(l, env, token, &mut req);
-        return reply(req, status, None, None);
+        return reply(req, status, None, csp);
     }
     if !matches!(req.method(), Method::Get | Method::Head) {
-        return reply(req, 405, None, None);
+        return reply(req, 405, None, csp);
     }
     let Ok(file) = paths::resolve(&l.mount, path) else {
-        return reply(req, 404, None, None);
+        return reply(req, 404, None, csp);
     };
     let zone = trust::zone_id(&file);
     let marked = matches!(zone, Some(3 | 4));
@@ -415,14 +440,8 @@ fn handle(l: &Listener, env: &Env, mut req: Request) {
     // A service worker's own fetches, and the responses it makes up for navigations in its scope,
     // carry no policy of ours, so one would lift a page's egress limit for good.
     if refused || header(&req, "Sec-Fetch-Dest") == Some("serviceworker") {
-        return reply(req, 404, None, None);
+        return reply(req, 404, None, csp);
     }
-    let csp = carries_csp(content_type).then(|| {
-        let settings = (env.settings)();
-        let level = trust::trust_level(&file, zone, &settings.trusted_folders);
-        let allowed = allowed_hosts(&settings, l.mount.key());
-        trust::csp(level, &settings.cdn_hosts, &allowed, token)
-    });
     let opened = std::fs::File::open(&file).and_then(|f| {
         let len = f.metadata()?.len();
         Ok((f, len))
@@ -434,7 +453,7 @@ fn handle(l: &Listener, env: &Env, mut req: Request) {
             Some((Box::new(f), len as usize, content_type)),
             csp,
         ),
-        Err(_) => reply(req, 404, None, None),
+        Err(_) => reply(req, 404, None, csp),
     }
 }
 
@@ -450,16 +469,6 @@ fn runs_as_document(content_type: &str, dest: Option<&str>) -> bool {
         "image/svg+xml" => dest != Some("image"),
         _ => false,
     }
-}
-
-/// Whether a response of `content_type` needs the trust level's CSP. Chromium takes a document's
-/// policy from its own response, an SVG or XML document's as much as an HTML one's, and a worker's
-/// from its script's, so any of these sent without one could reach every host.
-fn carries_csp(content_type: &str) -> bool {
-    matches!(
-        content_type,
-        "text/html" | "image/svg+xml" | "application/xml" | "text/javascript"
-    )
 }
 
 /// The mount's allowed hosts. Settings keys are what the user or the pane wrote, so each is
@@ -804,7 +813,6 @@ mod tests {
         let css = fetch(&served, "style.css");
         assert_eq!(css.status, 200);
         assert_eq!(css.headers["content-type"], "text/css");
-        assert!(!css.headers.contains_key("content-security-policy"));
         assert_common_headers(&css);
     }
 
@@ -1158,27 +1166,82 @@ mod tests {
     }
 
     #[test]
-    fn script_capable_responses_carry_the_csp() {
+    fn every_response_carries_the_csp() {
         let h = harness("csp-types", None, None);
         let site = h.site();
         fs::write(site.join("pic.svg"), "<svg/>").unwrap();
         fs::write(site.join("data.xml"), "<x/>").unwrap();
         fs::write(site.join("worker.js"), "1").unwrap();
+        fs::write(site.join("notes.txt"), "x").unwrap();
         let served = h.serve("p1", "index.html");
         let cdn = lock(&h.settings).cdn_hosts.clone();
         let policy = trust::csp(Trust::Local, &cdn, &[], &token_of(&served));
-        for name in ["index.html", "pic.svg", "data.xml", "worker.js"] {
+        for (name, status) in [
+            ("index.html", 200),
+            ("pic.svg", 200),
+            ("data.xml", 200),
+            ("worker.js", 200),
+            ("style.css", 200),
+            ("notes.txt", 200),
+            ("missing.html", 404),
+            (".hidden", 404),
+        ] {
             let r = fetch(&served, name);
-            assert_eq!(r.status, 200, "{name}");
+            assert_eq!(r.status, status, "{name}");
             assert_eq!(
                 r.headers.get("content-security-policy"),
                 Some(&policy),
                 "{name}"
             );
         }
-        assert!(!fetch(&served, "style.css")
-            .headers
-            .contains_key("content-security-policy"));
+        // Before the token is known there is no listener policy, so the reply is sandboxed.
+        let port = port_of(&served.base);
+        let host = format!("127.0.0.1:{port}");
+        for r in [
+            get(port, "GET", "/0123456789abcdef/index.html", &host),
+            get(
+                port,
+                "GET",
+                &format!("/{}/index.html", token_of(&served)),
+                "localhost",
+            ),
+        ] {
+            assert_eq!(
+                r.headers.get("content-security-policy").map(String::as_str),
+                Some(UNTOKENED_CSP)
+            );
+        }
+    }
+
+    #[test]
+    fn a_trusted_subfolder_shares_the_mount_root_policy() {
+        let h = harness("csp-subfolder", None, None);
+        let site = h.site();
+        let reports = site.join("reports");
+        fs::create_dir_all(&reports).unwrap();
+        fs::write(reports.join("r.html"), "<p>r</p>").unwrap();
+        fs::write(reports.join("r.svg"), "<svg/>").unwrap();
+        lock(&h.settings).trusted_folders = vec![reports.display().to_string()];
+
+        let local = h.serve("p1", "index.html");
+        assert_eq!(local.trust, Trust::Local);
+        let cdn = lock(&h.settings).cdn_hosts.clone();
+        let policy = trust::csp(Trust::Local, &cdn, &[], &token_of(&local));
+        for name in ["reports/r.html", "reports/r.svg"] {
+            let r = fetch(&local, name);
+            assert_eq!(r.status, 200, "{name}");
+            assert_eq!(r.headers["content-security-policy"], policy, "{name}");
+        }
+
+        // Opened on its own, the subfolder is its own mount and origin, and keeps its trust.
+        let trusted = h.serve("p1", "reports/r.html");
+        assert_eq!(trusted.trust, Trust::Trusted);
+        assert_ne!(port_of(&trusted.base), port_of(&local.base));
+        let r = fetch(&trusted, "r.html");
+        assert_eq!(
+            r.headers["content-security-policy"],
+            trust::csp(Trust::Trusted, &[], &[], &token_of(&trusted))
+        );
     }
 
     #[cfg(windows)]

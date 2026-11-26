@@ -39,3 +39,32 @@ export function bindWindowVisibility(onChange: (visible: boolean) => void): void
     // Plain browser: visibilitychange alone drives it.
   }
 }
+
+export type VisibilityWatch = (onChange: (visible: boolean) => void) => () => void;
+
+/**
+ * One `bind` shared by every watcher, made on the first watch. Each watcher hears the current
+ * value at once and every change after, and can stop listening, which suits objects that come
+ * and go (panes); `bindWindowVisibility` alone would add listeners nothing ever removes.
+ */
+export function createVisibilityWatch(bind: (onChange: (visible: boolean) => void) => void): VisibilityWatch {
+  const watchers = new Set<(visible: boolean) => void>();
+  let visible: boolean | undefined;
+  return (onChange) => {
+    if (visible === undefined) {
+      visible = true;
+      bind((v) => {
+        visible = v;
+        for (const w of [...watchers]) w(v);
+      });
+    }
+    watchers.add(onChange);
+    onChange(visible);
+    return () => {
+      watchers.delete(onChange);
+    };
+  };
+}
+
+/** The window's visibility for panes and stores: see `createVisibilityWatch`. */
+export const watchWindowVisibility: VisibilityWatch = createVisibilityWatch(bindWindowVisibility);

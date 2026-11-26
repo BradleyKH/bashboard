@@ -17,6 +17,13 @@ export function mediaControl(command: MediaCommand): void {
   invoke('media_control', { command }).catch((e) => console.warn('media control failed:', e));
 }
 
+/** Whether the section is shown; the Linux core polls the system volume only while it is. */
+export function mediaWatch(watching: boolean): void {
+  invoke('media_watch', { watching }).catch(() => {
+    // Without the core (a browser-only run) there is nothing to tell.
+  });
+}
+
 export function onMediaChanged(cb: (s: MediaSnapshot | null) => void): Promise<() => void> {
   return listen<MediaSnapshot | null>('media://changed', (e) => cb(e.payload));
 }

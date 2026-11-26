@@ -20,6 +20,7 @@ line with strings), so each engine has its own parser into the shared `Container
 | `containers_action(engine, ids, action)` | `start`, `stop`, or `restart`; ids follow `--` |
 | `containers_logs(engine, id, onData) -> streamId`, `containers_logs_stop(streamId)` | `logs -f --tail 500`, stdout and stderr streamed over a `Channel` as raw bytes |
 | `containers_stats(engine, ids) -> ContainerStats[]` | `stats --no-stream --format json`: CPU and memory |
+| `containers_watch(watching)` | Runs nothing: tells the core whether container state is on screen (below) |
 | `containers_engine_start(engine)`, `containers_engine_stop(engine)` | The engine's own start or stop (below), then a probe every 2 seconds until the engine agrees, for up to 4 minutes. One at a time per engine |
 
 `containers://changed` carries the same `ContainersSnapshot` as `containers_list`, so the front
@@ -33,11 +34,15 @@ For each running engine, an `events --filter type=container --format json` child
 `containers://changed` with a fresh snapshot, debounced 300 ms. Events for exec, attach, and
 resize, which leave the list as it was, do not trigger one. When the events child exits, or the
 engine is not running, the core marks that engine not running, emits a snapshot, and probes it
-again every 10 seconds; on recovery it restarts the events child and emits. The logs and events
-children are killed when the app exits.
+again; on recovery it restarts the events child and emits. The probe runs every 10 seconds while
+the front end watches, which `ContainersStore` reports through `containers_watch` whenever an
+expanded Containers pane or the dashboard's Containers section on screen exists in a shown
+window. Unwatched, the wait doubles after each probe, up to 5 minutes, and a watch that starts
+probes every engine at once. The logs and events children are killed when the app exits.
 
-**Starting and stopping an engine.** At startup, and on each 10-second probe of an engine that
-is not running, the core works out how that engine can be controlled:
+**Starting and stopping an engine.** At startup, on the first probe after a watch starts or a
+start succeeds, and at most once a minute on the probes of a watched engine that is not
+running, the core works out how that engine can be controlled:
 
 - **Docker:** `docker desktop start` and `docker desktop stop` when the `docker desktop` command
   exists (Docker Desktop 4.37 and later). Otherwise, when `Docker Desktop.exe` is in the install
@@ -123,7 +128,7 @@ groups expand to their containers. Each container row shows its state dot,
 service or container name, image, status text ("Up 3 hours"), published ports as links to
 `http://localhost:<port>` (in a Local Browser pane where one can open, 4.21, else through
 `open_url`), and CPU and memory, refreshed every 5 seconds
-while the pane is on screen. Groups and containers have Start, Stop, and Restart; containers also
+while the pane is on screen in a shown window (`watchWindowVisibility` in `src/windowVisibility.ts`). Groups and containers have Start, Stop, and Restart; containers also
 have Logs and Shell. The buttons are always shown at the row's right edge, disabled while the
 state rules one out (Start on a running container, Shell on a stopped one, Start, Stop, and
 Restart while an action on it runs), so they line up down the list; a group heading holds blank space where a
@@ -187,9 +192,10 @@ wildcard reads `0.0.0.0` or `::`. When there is at least one such row, a single 
 `/proc/<pid>/fd/*` matches each `socket:[inode]` link to the processes holding it. A process whose
 fd folder cannot be read, such as another user's, is skipped and its listeners are dropped, so
 like macOS the list is the user's own processes. A row whose process is owned by a uid below 1000
-(root and the system accounts) is still marked `system`, but such a process is readable only when
-Bashboard runs as root, so the services checkbox would always be empty and is hidden on Linux
-(`systemPorts` in `src/platform.ts`), and `system` rows stay out of the list. Stop works
+(root and the system accounts) other than Bashboard's own is marked `system`. Such a process is
+readable only when Bashboard runs as root, so on Linux (`systemPorts` in `src/platform.ts`) the
+services checkbox shows only while a `system` row is in the list, and run as root, the servers
+Bashboard's own panes start are not `system`. Stop works
 as on macOS, and `ptyId` attribution is as on macOS (the pane's session id stands in for the
 console host).
 
@@ -210,8 +216,8 @@ the pane closes.
 
 **Polling.** `PortsStore` holds the latest list for the dashboard section and every Ports pane.
 It polls every 3 s while any of them wants it (the section shown and expanded on screen, or an
-expanded Ports pane), polls at once when the first one starts, and polls again right after a
-stop.
+expanded Ports pane) and the window is shown, polls at once when polling starts again, and polls
+again right after a stop.
 
 **Stop.** A row's context menu offers Stop, and so does the Ports pane's Stop button; the
 dashboard section has no button for it. It asks first, naming the program,
@@ -228,8 +234,8 @@ for. A Ports pane is also in the kind menu (4.11).
 owning pane's title; Escape clears it), a count of the rows shown and hidden, a Started from a
 pane checkbox, unchecked when the pane opens, that keeps only rows whose owning pane is still open
 (Show in Ports on a row no pane started, and the "+ N other programs" row, clear it so the rows
-they point at show), a Windows services (macOS services; none on Linux)
-checkbox that also lists `system` rows, dimmed, and a Command lines checkbox, unchecked when the
+they point at show), a Windows services (macOS services; Linux services, shown only while a
+`system` row exists) checkbox that also lists `system` rows, dimmed, and a Command lines checkbox, unchecked when the
 pane opens, that shows each row's command line. The count sits left of the checkboxes so its
 changing width never moves them. The list is a grid under a sticky header, with the columns
 dot, Port, Program, Pane (the owning pane's title, in the accent color), Address ("localhost",

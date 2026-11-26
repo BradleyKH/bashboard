@@ -672,9 +672,16 @@ mod os {
     }
 
     /// Owned by root or a system account (uid below 1000), such as a database or web server
-    /// daemon, as opposed to a dev server the user started.
+    /// daemon, as opposed to a dev server the user started. Bashboard's own uid never counts:
+    /// run as root, the servers its panes start are root's too.
     pub fn is_system(pid: u32, _exe: Option<&std::path::Path>) -> bool {
-        std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() < FIRST_USER_UID)
+        // SAFETY: getuid cannot fail and only reads the process's credentials.
+        let me = unsafe { libc::getuid() };
+        std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| is_system_uid(m.uid(), me))
+    }
+
+    pub(super) fn is_system_uid(owner: u32, me: u32) -> bool {
+        owner < FIRST_USER_UID && owner != me
     }
 }
 
@@ -946,16 +953,21 @@ mod tests {
         assert_eq!(row.pid, me);
         assert!(row.own && row.started_at > 0);
         assert_eq!(row.addresses, vec!["127.0.0.1".to_string()]);
-        // CI containers often run as root, which is a system uid.
-        if unsafe { libc::getuid() } >= 1000 {
-            assert!(!row.system && !os::is_system(me, None));
-        }
+        // Bashboard's own uid is never a system one, even as root.
+        assert!(!row.system && !os::is_system(me, None));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn pid_one_is_a_system_process() {
-        assert!(os::is_system(1, None));
+    fn pid_one_is_a_system_process_unless_it_is_ours() {
+        if unsafe { libc::getuid() } != 0 {
+            assert!(os::is_system(1, None));
+        }
+        assert!(os::is_system_uid(0, 1000));
+        assert!(os::is_system_uid(110, 0));
+        assert!(!os::is_system_uid(0, 0));
+        assert!(!os::is_system_uid(1000, 1000));
+        assert!(!os::is_system_uid(1001, 1000));
     }
 
     /// Starts a real server, finds it in the list, stops its tree, and confirms it is gone.

@@ -189,6 +189,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     title: 'Terminal',
     fields: [
       { path: ['terminal', 'notifyWhenWaiting'], label: 'Notify when something needs you', kind: 'toggle', hint: 'Only while Bashboard is in the background', applies: 'live' },
+      { path: ['terminal', 'announceBb'], label: 'Tell agents about bb', kind: 'toggle', hint: 'Claude Code, Codex, and Copilot learn the bb command at session start; needs their hooks', applies: 'newPanes' },
       {
         path: ['shell', 'defaultProfile'],
         label: 'Default shell',

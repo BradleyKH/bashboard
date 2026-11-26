@@ -91,21 +91,30 @@ Every response carries:
 | `Cross-Origin-Resource-Policy` | `same-origin`, so no other origin can embed a mount's files |
 | `Referrer-Policy` | `no-referrer` |
 | `Cache-Control` | `no-store`, so a reload after a change always reads the disk |
-| `Content-Security-Policy` | On HTML, SVG, XML, and JavaScript, by trust level (below) |
+| `Content-Security-Policy` | The listener's policy, by trust level (below); before the token is checked, `sandbox; default-src 'none'` |
 
 No response carries `Access-Control-Allow-Origin`, so no other origin can read one.
 
-Chromium takes a document's policy from its own response, an SVG or XML document's as much as an
-HTML one's, and a worker's from its script's, so each of those carries the CSP; a page that framed
-an SVG file or started a worker from a script without one would reach every host. A service
+Chromium takes a document's policy from its own response, whatever its type or status, and a
+worker's from its script's. A page can frame any response from its own listener (an SVG or text
+file, an image, a 404) and script the same-origin document it gets, so every response carries the
+CSP; one without it would reach every host. A reply sent before the token is checked (a wrong
+`Host`, an unknown token) has no listener policy to give, so it is sandboxed into an opaque origin
+no page can script. A service
 worker script (`Sec-Fetch-Dest: serviceworker`) answers 404 on both listeners: a service worker
 could answer navigations in its scope with documents it makes up, which carry no policy of ours.
 
 ### Trust levels
 
 A file page's trust level decides where it may send requests. The browser enforces it through the
-CSP header the core puts on each document and script response; nothing is injected into the page. The level is
+CSP header the core puts on each response; nothing is injected into the page. The level is
 fixed when the document loads, and changing it reloads the page.
+
+The level belongs to the listener, not to each file, since one origin serves every file under the
+mount's root and a page can script any same-origin document it frames. The shared listener takes
+the level of the mount's key (the root folder, or the file on a single-file mount), so when a
+trusted folder lies under the root, its files served there get the Local policy; opened on its
+own, such a file mounts its own folder, which is Trusted, on a listener of its own.
 
 | Level | Applies to | Can reach |
 | --- | --- | --- |
@@ -188,8 +197,9 @@ every measure that contains a framed page are collected in [security.md](securit
 
 The page renders in a sandboxed `<iframe>`. A native child webview would draw over the app's
 menus, dialogs, and scrim, and an iframe takes part in the layout like any other element. A page
-on another origin is opaque to the app, so the app never reads the frame; nothing is injected
-into the page, and no `message` listener exists on the app side. Instead the Rust core drives the
+on another origin is opaque to the app, so the app never reads the frame; the app injects nothing
+into the page (but see App IPC below), and no `message` listener exists on the app side. Instead
+the Rust core drives the
 frame over the WebView2 DevTools Protocol (CDP) through the host API
 (`CallDevToolsProtocolMethod`, `CallDevToolsProtocolMethodForSession`, and the event receivers),
 which works in release builds, where WebView2's DevTools are off. The core learns the page's URL,
@@ -205,6 +215,20 @@ through it), and releases it with `Runtime.runIfWaitingForDebugger`. The pane's 
 exist before the frame's first document is requested, so `LocalBrowserPane` calls `browser_attach`
 before it sets the frame's `src`. On non-Windows builds the commands return an error.
 
+**App IPC.** WebView2 runs a webview's initialization scripts in every frame, whatever Tauri asks,
+so a framed page gets `window.__TAURI_INTERNALS__` with the app's invoke key, and its requests to
+`http://ipc.localhost` reach Tauri. Tauri refuses most commands from a remote origin, but not
+`plugin:__TAURI_CHANNEL__|fetch`, which hands over the app's queued `Channel` payloads (terminal
+output among them) by sequential id. So every session the core attaches intercepts
+`*://ipc.localhost/*` at the Request stage, of every resource type, and fails each such request
+with `BlockedByClient`: a pane's session and its nested sessions, an out-of-process frame no pane
+owns (which also auto-attaches its own frames), and every worker, shared worker, and service
+worker. Only the app's own document, on the main session's main frame, is continued. Tauri's
+script then retries over `window.ipc.postMessage`, which WebView2 does not deliver from a
+subframe, so the call never completes. The main session also intercepts IPC in a debug build, where a
+frame on the dev server's site would share the app's process and session; in a release build
+every framed page is out of process, and the main session leaves IPC alone.
+
 **Off-screen panes.** An iframe that leaves the document reloads its original `src` when it
 returns, losing the page's state. The pane marks its host `data-keep-alive`, and `LayoutView`
 (`src/layoutView.ts`) never detaches such a host: when a render leaves it out (another tab, a zoom
@@ -212,10 +236,12 @@ on another pane, the pane collapsed), it moves to a hidden park element under `<
 move in or out uses `moveBefore`, Chromium's state-preserving move. A pane opened off screen is
 placed in the park at once, so its page loads before it is shown.
 
-**Debug builds.** The app itself is served from `localhost:1420`, so a `localhost:*` frame is
-same-site with it and may stay in the app's process; no session attaches and no events arrive,
-though blocking and header rewriting still work. Use `127.0.0.1` to test in a debug build.
-Release builds (`http://tauri.localhost`) are unaffected.
+**Debug builds.** On Windows the debug app is served from `http://[::1]:1420` (`devUrl` in
+`src-tauri/tauri.windows.conf.json`, with Vite listening on `::1`), so `localhost:*` and
+`127.0.0.1:*` frames are cross-site with it, run out of process, and get their own sessions, as
+in a release build (`http://tauri.localhost`). The app-origin checks (`is_app_origin` in
+`browser_policy.rs`, `isAppOrigin` in `localBrowserModel.ts`) treat the dev port on `localhost`,
+`127.0.0.1`, and `[::1]` alike, so a pane cannot load the app itself.
 
 ### Frame to pane correlation
 
@@ -223,7 +249,8 @@ Every frame carries `data-browser-pane="<paneId>"`. When a session attaches, the
 main session for the frame's owner (`DOM.getFrameOwner`), describes that node (`DOM.describeNode`),
 and reads the attribute from an `iframe` element. That reads the app's own DOM, which the framed
 page cannot forge (`window.name` could be). A session whose frame has no such owner is left
-unmonitored, and its documents pass through untouched. A frame that attaches through a pane's
+unmonitored, and its documents pass through untouched; only its IPC requests are failed (App
+IPC). A frame that attaches through a pane's
 session sits inside the framed page; it is bound to the same pane as a nested session, which is
 policed but sends the pane no events. The registry maps sessions to panes and panes to their event
 channels behind one mutex; a detached or destroyed target removes its entry, and `browser_detach`
@@ -275,7 +302,9 @@ sends a `popup` event for an address policy would allow or open externally (othe
 "Opened example.com in your browser.", as for a same-tab link. Anything else, a loopback address,
 a script's own `window.open`, or any popup from a file page, gets a notice with an Open button:
 Open here loads a loopback address in the pane, and Open hands an external one to the system
-browser.
+browser. Open here is the pane's own navigation, beyond the Downloaded rule below, so a Downloaded
+page's popup to a loopback address outside its scope is not offered: the core sends `blocked` with
+`downloaded` in its place, as for the same address as a navigation.
 
 **File pages.** A page served from a local file (3.21) follows the same classes, with one
 difference: an external navigation it makes is never opened in the system browser on its own. A
@@ -294,10 +323,19 @@ the address field, Home, a bookmark, or Retry set the iframe's `src` from the ap
 history traversal raises no such event, so the rule also reads `Page.frameStartedNavigating`, whose
 `navigationType` of `historyDifferentDocument` or `historySameDocument` marks one, and refuses the
 page's own `history.back()` or `history.go(n)` onto an earlier loopback entry of its frame. The
-pane's Back and Forward are told apart by a mark: `browser_history` records it on the pane's frame
-just before running `history.go`, the first traversal that starts spends it, and it lapses after
-two seconds, so the user can always leave the page. The core's own `history.back()` that undoes an
-error page carries the same mark. A refused address that `classify` would allow is remembered, and
+pane's Back and Forward are told apart by a mark that names where they land. `browser_history`
+works in a fresh isolated world of the frame (`Page.createIsolatedWorld`), whose `history` and
+prototypes the page's script cannot have replaced: it first reads the target entry from the
+Navigation API, which lists the frame's contiguous same-origin entries, then records the mark and
+runs `history.go`. A target the API names excuses only a traversal to that address, and a
+traversal elsewhere leaves the mark for the pane's own; a target it hides is of another origin, so
+the first traversal that starts spends the mark, and is excused only off the page's origin and only
+when the page has not had a traversal of its own refused in the last two seconds, since such a page
+may be racing the pane's Back. `history.go` walks the tab's joint history, so the pane's Back can
+move a frame inside the page instead; that traversal spends a mark of unknown target too. The mark lapses after two seconds, so the user can always leave the
+page. The core's own `history.back()` that undoes an error page carries a mark with no target,
+since it runs in the error page's document. A refused address that `classify` would allow is
+remembered, and
 the Fetch Request stage fails it with `Aborted`, so no request reaches the service and a refused
 traversal leaves the frame on its page and its history index where it was; `location.replace`
 from `browser_replace` is the core's own navigation and is exempt. The pane gets a `blocked` event with `downloaded` and shows "Blocked
@@ -320,7 +358,11 @@ changed since), the pane loads the file from the address the core returns with
 behind it, and Back onto that would serve the file forward again, so Back could never reach the
 page before it. A document under no
 known base leaves file mode: the badge, egress bar, and notices clear, and the file watch stops,
-while the bases and their tokens stay.
+while the bases and their tokens stay. Only a cross-document navigation leaves. An in-page one
+(a hash or `history.pushState` change, which the page's own script can make) to an address on the
+file page's origin that names no file keeps file mode and the shown path, since the same document
+is still running: leaving would let its script open an external address in the system browser
+without the click a file page's navigation waits for.
 
 The pane takes an error page or failed document request that follows a `blocked` event within a
 few seconds as that navigation's, not as an unreachable server. Any other document that fails to
@@ -372,8 +414,8 @@ headers, so `Fetch.continueResponse` with edited headers has no effect. The core
 `Fetch.getResponseBody`, then `Fetch.fulfillRequest` with the same status, the filtered headers,
 and the body. The main session intercepts the frame's first document, because the frame's own
 session does not exist yet; the frame's session intercepts every later document navigation. Both
-enable `Fetch` for `Document` resources only. Anything that is not a Local Browser frame is
-continued immediately, so the app's own documents are never touched, and a paused request is
+enable `Fetch` for `Document` resources, plus IPC requests (App IPC). Anything that is not a
+Local Browser frame is continued immediately, so the app's own documents are never touched, and a paused request is
 never left unanswered (a failed fulfill falls back to continuing).
 
 ### Events
@@ -415,8 +457,10 @@ The commands are `browser_attach(paneId, onEvent)`, `browser_detach(paneId)`,
 `browser_unwatch_file(paneId)` (3.21), and `browser_prefer_tls(url)` and `browser_probe_tls(url)`
 (Scheme, https failures), wrapped by `src/browserApi.ts`. A frame target has no navigation
 history to query, so Back, Forward, and Reload run `history.go(delta)` and `location.reload()` in
-the frame's session; a hard reload also turns the cache off for that session. `browser_replace`
-runs `location.replace(to)` there, only while the frame still shows `from` (File pages).
+the frame's session; a hard reload also turns the cache off for that session. `history.go` runs in
+an isolated world, after the Navigation API names its target (File pages). `browser_replace` runs
+`location.replace(to)` in an isolated world too, only while the frame still shows `from` (File
+pages).
 
 ### Chrome
 

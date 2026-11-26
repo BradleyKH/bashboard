@@ -9,9 +9,9 @@ export type Os = string;
  * - localBrowser: drives its frames through the WebView2 DevTools Protocol.
  * - media: the dashboard's Media section reads system media sessions (Windows) or MPRIS players
  *   (Linux); macOS has no backend.
- * - systemPorts: the Ports pane's OS services filter. Linux ties a socket to its process through
- *   `/proc/<pid>/fd`, which a user cannot read for root's or a system account's processes, so
- *   their ports never reach the list and the filter would always be empty.
+ * - systemPorts: the Ports pane's OS services filter, always shown. Linux ties a socket to its
+ *   process through `/proc/<pid>/fd`, which a user cannot read for root's or a system account's
+ *   processes, so the pane shows the filter there only when a system row reaches the list.
  */
 export type Feature = 'localBrowser' | 'media' | 'systemPorts';
 
@@ -22,16 +22,23 @@ const UNSUPPORTED: Readonly<Record<Os, readonly Feature[]>> = {
 
 // Browser-only runs have no core to ask; they keep the Windows feature set.
 let current: Os = 'windows';
+let host: string | null = null;
 
-/** Reads the OS once at startup, before anything asks `supports`. */
+/** Reads the OS and host name once at startup, before anything asks `supports`. */
 export async function loadPlatform(): Promise<void> {
-  current = await invoke<{ os: Os }>('platform_info')
-    .then((info) => info.os)
-    .catch(() => current);
+  const info = await invoke<{ os: Os; hostname?: string | null }>('platform_info').catch(() => null);
+  if (!info) return;
+  current = info.os;
+  host = info.hostname ?? null;
 }
 
 export function platformOs(): Os {
   return current;
+}
+
+/** The machine's host name off Windows; null on Windows or when the core could not read it. */
+export function platformHostname(): string | null {
+  return host;
 }
 
 export function supports(feature: Feature, os: Os = current): boolean {

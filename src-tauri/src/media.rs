@@ -71,6 +71,10 @@ pub(crate) enum Msg {
     /// A remote art fetch finished: its URL and the scaled JPEG, empty when it failed.
     #[cfg(target_os = "linux")]
     ArtLoaded(String, Vec<u8>),
+    /// Whether the Media section is on screen in a shown window; the Linux worker rereads the
+    /// system volume each second only while it is, since each read spawns a process.
+    #[cfg(target_os = "linux")]
+    Watch(bool),
 }
 
 #[derive(Default)]
@@ -83,6 +87,14 @@ impl Media {
         let (reply, answer) = std::sync::mpsc::channel();
         tx.send(make(reply)).ok()?;
         answer.recv_timeout(std::time::Duration::from_secs(5)).ok()
+    }
+
+    /// Sends a message that needs no answer; a no-op without a worker.
+    #[cfg(target_os = "linux")]
+    fn tell(&self, msg: Msg) {
+        if let Some(tx) = self.0.lock().ok().and_then(|slot| slot.clone()) {
+            let _ = tx.send(msg);
+        }
     }
 }
 
@@ -166,6 +178,16 @@ pub fn media_state(state: State<'_, Media>) -> Option<MediaSnapshot> {
 #[tauri::command(async)]
 pub fn media_art(state: State<'_, Media>) -> tauri::ipc::Response {
     tauri::ipc::Response::new(state.ask(Msg::Art).unwrap_or_default())
+}
+
+/// Tells the worker whether anyone can see the section. Only the Linux worker acts on it; the
+/// Windows one reads the volume in process, which costs too little to gate.
+#[tauri::command]
+pub fn media_watch(state: State<'_, Media>, watching: bool) {
+    #[cfg(target_os = "linux")]
+    state.tell(Msg::Watch(watching));
+    #[cfg(not(target_os = "linux"))]
+    let _ = (state, watching);
 }
 
 #[tauri::command(async)]

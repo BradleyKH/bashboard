@@ -1,6 +1,7 @@
 //! `bb hook <agent> [event]`, the agent side of the hook receiver (docs/design/sessions.md
 //! section 3.3). Agents run it on every hook event: it forwards the event's JSON from standard
-//! input to `POST /hook` and prints the agent's expected reply. Shared by the app (which reads
+//! input to `POST /hook` and, on `SessionStart`, prints a short note about `bb` for the agent's
+//! context. Shared by the app (which reads
 //! the version marker of an installed copy) and `bb` (which includes this file by path), so it
 //! depends on nothing in the crate. The version stamps the whole `bb` binary, so a change to
 //! `bb statusline` (statusline_client.rs) bumps it too.
@@ -11,13 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Bump on every change to the hook's behavior: the app only replaces an installed copy whose
 /// version is lower than its own.
-pub const HOOK_VERSION: u32 = 5;
+pub const HOOK_VERSION: u32 = 6;
 pub const VERSION_PREFIX: &str = "bashboard-hook-version:";
 
 /// The installer finds the version by scanning an installed binary's bytes for this marker, so
 /// it must survive linking; `#[used]` and `--version` reading it both keep it.
 #[used]
-static VERSION_MARKER: [u8; 25] = *b"bashboard-hook-version:5;";
+static VERSION_MARKER: [u8; 25] = *b"bashboard-hook-version:6;";
 
 /// The receiver's `MAX_BODY` too, so it rejects anything larger. Claude Code's `Stop` and
 /// `SubagentStop` carry the final message whole, which can run well past 64 KiB, and a cut body is
@@ -68,17 +69,19 @@ pub fn run(args: &[String], post: Post) -> u8 {
             return 0;
         }
     };
+    let url = std::env::var("BASHBOARD_HOOK_URL").unwrap_or_default();
+    if url.is_empty() || !issuer_alive() {
+        return 0;
+    }
+    let body = read_bounded(io::stdin(), READ_DEADLINE, MAX_BODY);
     // Before any network work, so a failed POST can never cost the agent its reply.
-    if let Some(text) = reply(agent, event) {
+    let enabled = std::env::var(CONTEXT_VAR).map_or(true, |v| v != "0");
+    let name = event.map(str::to_owned).or_else(|| event_name(&body));
+    if let Some(text) = reply(agent, name.as_deref(), enabled) {
         let mut out = io::stdout();
         let _ = out.write_all(text.as_bytes());
         let _ = out.flush();
     }
-    let url = std::env::var("BASHBOARD_HOOK_URL").unwrap_or_default();
-    if url.is_empty() {
-        return 0;
-    }
-    let body = read_bounded(io::stdin(), READ_DEADLINE, MAX_BODY);
     if let Some(path) = std::env::var_os("BASHBOARD_HOOK_LOG").filter(|p| !p.is_empty()) {
         log(&path, agent, &body);
     }
@@ -100,14 +103,143 @@ pub fn run(args: &[String], post: Post) -> u8 {
     0
 }
 
-/// What the agent reads from the hook's standard output. Codex's PermissionRequest and
-/// Copilot's permissionRequest read stdout as an allow or deny decision, and empty output
-/// leaves the normal prompt, so None must print nothing at all.
-fn reply(agent: &str, _event: Option<&str>) -> Option<&'static str> {
-    match agent {
-        "claude" | "codex" | "copilot" => None,
-        _ => None,
+/// Added to an agent's context at `SessionStart`. ASCII only, since PowerShell may re-encode
+/// Copilot's stdout, and worded as facts: agents treat orders arriving through a hook as a
+/// possible prompt injection.
+pub const SESSION_CONTEXT: &str = "This session is running in a Bashboard terminal pane, so the \
+`bb` command can drive the Bashboard app: `bb term --tab -- <command>` runs a long-lived command \
+(dev server, test watcher) in its own tab, `bb edit <path>:<line>` opens a file in the editor, \
+`<command> | bb scratch` shows output in a scratch pad, `bb pr size` checks the branch size before \
+committing, and `bb ci wait` / `bb ci log` follow CI after a push. Run `bb help` for every command.";
+
+/// `0` in a pane's environment turns the `SessionStart` context off (`terminal.announceBb`).
+pub const CONTEXT_VAR: &str = "BASHBOARD_AGENT_CONTEXT";
+
+/// `<pid>:<start>` of the app process that issued the pane's hook URL and token.
+pub const OWNER_VAR: &str = "BASHBOARD_HOOK_OWNER";
+
+/// What the agent reads from the hook's standard output: the `SessionStart` context, in each
+/// agent's shape, and nothing on every other event. Codex's PermissionRequest and Copilot's
+/// permissionRequest read stdout as an allow or deny decision, and Codex's Stop rejects plain
+/// text, so None must print nothing at all.
+fn reply(agent: &str, event: Option<&str>, enabled: bool) -> Option<String> {
+    if !enabled || event != Some("SessionStart") {
+        return None;
     }
+    let value = match agent {
+        "claude" | "codex" => serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": SESSION_CONTEXT,
+            }
+        }),
+        "copilot" => serde_json::json!({ "additionalContext": SESSION_CONTEXT }),
+        _ => return None,
+    };
+    Some(format!("{value}\n"))
+}
+
+/// The payload's `hook_event_name`, which all three agents send; the installed commands pass no
+/// event argument.
+fn event_name(body: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body.trim_ascii()).ok()?;
+    Some(value.get("hook_event_name")?.as_str()?.to_owned())
+}
+
+/// `<pid>:<start>` for `pid`, with an empty start where the OS's start time cannot be read.
+pub fn owner_stamp(pid: u32) -> String {
+    match process_start(pid) {
+        Some(start) => format!("{pid}:{start}"),
+        None => format!("{pid}:"),
+    }
+}
+
+/// Whether the app that issued this pane's hook URL is still running. The receiver's port is
+/// ephemeral, so once that app exits, any local process (another user's included) can bind it,
+/// and a detached child that kept the pane's environment (an editor first launched from a pane,
+/// a nohup job) would post prompts and tool output to it.
+pub fn issuer_alive() -> bool {
+    owner_alive(&std::env::var(OWNER_VAR).unwrap_or_default())
+}
+
+/// A missing or malformed stamp counts as stale, so environments from a Bashboard that predates
+/// the stamp are refused too.
+fn owner_alive(stamp: &str) -> bool {
+    let Some((pid, start)) = stamp.split_once(':') else {
+        return false;
+    };
+    let Ok(pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    if start.is_empty() {
+        return true;
+    }
+    start.parse::<u64>().is_ok_and(|start| process_start(pid) == Some(start))
+}
+
+/// A running process's start time in an OS-specific unit that only has to match itself; None
+/// when the process is gone, a zombie, or unreadable.
+#[cfg(windows)]
+fn process_start(pid: u32) -> Option<u64> {
+    // isize, as pty.rs declares the same imports; differing signatures draw a lint.
+    type Handle = isize;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn GetProcessTimes(h: Handle, create: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
+        fn CloseHandle(h: Handle) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    // SAFETY: plain Win32 calls on a handle this function owns and closes; FILETIME is two
+    // little-endian u32s, which a u64 out-parameter holds exactly.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h == 0 {
+            return None;
+        }
+        let (mut create, mut exit, mut kernel, mut user, mut code) = (0u64, 0u64, 0u64, 0u64, 0u32);
+        // An exited process stays openable while anyone holds a handle to it.
+        let ok = GetProcessTimes(h, &mut create, &mut exit, &mut kernel, &mut user) != 0
+            && GetExitCodeProcess(h, &mut code) != 0
+            && code == STILL_ACTIVE;
+        CloseHandle(h);
+        ok.then_some(create)
+    }
+}
+
+/// Boot-relative clock ticks, field 22 of `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn process_start(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name in field 2 may hold spaces and parentheses, so count from its last `)`.
+    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    if fields.next()? == "Z" {
+        return None;
+    }
+    fields.nth(18)?.parse().ok()
+}
+
+/// Microseconds since the epoch, from `proc_pidinfo`.
+#[cfg(target_os = "macos")]
+fn process_start(pid: u32) -> Option<u64> {
+    const SZOMB: u32 = 5;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a properly sized, writable proc_bsdinfo.
+    let n = unsafe {
+        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size)
+    };
+    if n != size || info.pbi_status == SZOMB {
+        return None;
+    }
+    Some(info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn process_start(_pid: u32) -> Option<u64> {
+    None
 }
 
 /// Reads up to `max` bytes, stopping at EOF, at the deadline, or once the bytes so far are one
@@ -283,12 +415,86 @@ mod tests {
         assert!(!is_complete_json(b""));
     }
 
+    fn parsed(agent: &str) -> serde_json::Value {
+        let text = reply(agent, Some("SessionStart"), true).expect("a SessionStart reply");
+        assert!(text.ends_with('\n') && text.trim_end().lines().count() == 1, "{text:?}");
+        serde_json::from_str(&text).expect("one JSON object")
+    }
+
     #[test]
-    fn agents_get_no_reply() {
-        for agent in ["claude", "codex", "copilot"] {
-            assert_eq!(reply(agent, None), None);
-            assert_eq!(reply(agent, Some("PermissionRequest")), None);
+    fn session_start_reply_shapes() {
+        for agent in ["claude", "codex"] {
+            let value = parsed(agent);
+            let out = &value["hookSpecificOutput"];
+            assert_eq!(out["hookEventName"], "SessionStart", "{agent}");
+            assert_eq!(out["additionalContext"], SESSION_CONTEXT, "{agent}");
+            assert_eq!(value.as_object().map(|o| o.len()), Some(1), "{agent}");
         }
+        let value = parsed("copilot");
+        assert_eq!(value["additionalContext"], SESSION_CONTEXT);
+        assert_eq!(value.as_object().map(|o| o.len()), Some(1));
+    }
+
+    #[test]
+    fn other_events_and_off_get_no_reply() {
+        for agent in ["claude", "codex", "copilot"] {
+            for event in [None, Some("Stop"), Some("PermissionRequest"), Some("Notification"), Some("Interrupt"), Some("sessionStart")] {
+                assert_eq!(reply(agent, event, true), None, "{agent} {event:?}");
+            }
+            assert_eq!(reply(agent, Some("SessionStart"), false), None, "{agent}");
+        }
+        assert_eq!(reply("gemini", Some("SessionStart"), true), None);
+    }
+
+    #[test]
+    fn event_name_from_payload() {
+        assert_eq!(event_name(b" {\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n").as_deref(), Some("SessionStart"));
+        assert_eq!(event_name(b"not json"), None);
+        assert_eq!(event_name(b"[\"hook_event_name\"]"), None);
+        assert_eq!(event_name(b"{\"session_id\":\"x\"}"), None);
+        assert_eq!(event_name(b"{\"hook_event_name\":3}"), None);
+        assert_eq!(event_name(b""), None);
+    }
+
+    #[test]
+    fn context_is_short_ascii() {
+        assert!(SESSION_CONTEXT.is_ascii());
+        assert!(SESSION_CONTEXT.len() < 1000);
+    }
+
+    #[test]
+    fn this_process_is_its_own_live_owner() {
+        let stamp = owner_stamp(std::process::id());
+        let (_, start) = stamp.split_once(':').unwrap();
+        assert_eq!(start.is_empty(), !cfg!(any(windows, target_os = "linux", target_os = "macos")));
+        assert!(owner_alive(&stamp));
+    }
+
+    #[test]
+    fn stale_or_malformed_owners_are_refused() {
+        let pid = std::process::id();
+        let start: u64 = owner_stamp(pid).split_once(':').unwrap().1.parse().unwrap_or(0);
+        assert!(!owner_alive(&format!("{pid}:{}", start + 1)));
+        assert!(!owner_alive(""));
+        assert!(!owner_alive("12"));
+        assert!(!owner_alive("x:1"));
+        assert!(!owner_alive(&format!("{pid}:soon")));
+        // No process has this id on any of the supported systems.
+        assert!(!owner_alive(&format!("{}:1", u32::MAX - 1)));
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exited_process_is_not_alive() {
+        let program = if cfg!(windows) { "cmd" } else { "true" };
+        let args: &[&str] = if cfg!(windows) { &["/C", "exit"] } else { &[] };
+        let mut child = std::process::Command::new(program).args(args).spawn().unwrap();
+        let pid = child.id();
+        let stamp = owner_stamp(pid);
+        // The Child keeps a handle open on Windows, and on Unix the zombie stays until reaped.
+        child.wait().unwrap();
+        assert!(!owner_alive(&stamp) || owner_stamp(pid) != stamp);
+        assert_eq!(process_start(pid), None);
     }
 
     #[test]

@@ -28,6 +28,14 @@ export function listSessionHistory(): Promise<PastSession[]> {
   return invoke<PastSession[]>('session_history_list');
 }
 
+/**
+ * Tells the index whether the Sessions dialog is open: while it is, changes rebuild the list and
+ * emit `history://changed`; while it is closed, they only mark the list stale.
+ */
+export function watchSessionHistory(open: boolean): Promise<void> {
+  return invoke<void>('session_history_watch', { open });
+}
+
 /** The event carries the full list, not a delta. */
 export function onSessionHistoryChanged(cb: (sessions: PastSession[]) => void): Promise<UnlistenFn> {
   return listen<PastSession[]>('history://changed', (e) => cb(e.payload));

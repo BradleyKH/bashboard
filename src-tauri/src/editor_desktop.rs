@@ -96,7 +96,7 @@ pub fn discover(dirs: &[PathBuf], skip: impl Fn(&str) -> bool, runnable: impl Fn
         .filter(|(id, _)| !skip(id))
         .filter_map(|(id, path)| {
             let e = desktop_entry::parse(&std::fs::read_to_string(&path).ok()?)?;
-            if e.hidden || !is_editor(&e) || !runnable(&e) {
+            if e.hidden || e.no_display || !is_editor(&e) || !runnable(&e) {
                 return None;
             }
             let stem = id.trim_end_matches(".desktop").to_string();
@@ -109,7 +109,9 @@ pub fn discover(dirs: &[PathBuf], skip: impl Fn(&str) -> bool, runnable: impl Fn
     found
 }
 
-/// The entry and its file for discovered editor `id`; `None` when it is gone or hidden.
+/// The entry and its file for discovered editor `id`; `None` when it is gone, hidden, or
+/// `NoDisplay`. A `NoDisplay` editor is a URL handler such as `code-url-handler` (`--open-url %U`),
+/// which takes a plain path as a URL and opens nothing, so a saved one falls back instead.
 pub fn find(id: &str, dirs: &[PathBuf]) -> Option<(Entry, PathBuf)> {
     if !is_id(id) {
         return None;
@@ -117,7 +119,7 @@ pub fn find(id: &str, dirs: &[PathBuf]) -> Option<(Entry, PathBuf)> {
     let desktop_id = format!("{}.desktop", id.strip_prefix(ID_PREFIX)?);
     let path = desktop_entry::find_in(&desktop_id, dirs, Path::is_file)?;
     let entry = desktop_entry::parse(&std::fs::read_to_string(&path).ok()?)?;
-    (!entry.hidden).then_some((entry, path))
+    (!entry.hidden && !entry.no_display).then_some((entry, path))
 }
 
 #[cfg(test)]
@@ -172,6 +174,14 @@ mod tests {
         write(&system.join("code.desktop"), &desktop("Visual Studio Code", "/usr/bin/code %F", "Categories=TextEditor;IDE;\n"));
         write(&system.join("missing.desktop"), &desktop("Missing", "nothere %F", "Categories=TextEditor;\n"));
         write(&system.join("firefox.desktop"), &desktop("Firefox", "firefox %u", "Categories=Network;WebBrowser;\n"));
+        write(
+            &system.join("code-url-handler.desktop"),
+            &desktop(
+                "Visual Studio Code - URL Handler",
+                "/usr/share/code/code --open-url %U",
+                "NoDisplay=true\nCategories=Utility;TextEditor;Development;IDE;\n",
+            ),
+        );
         write(&system.join("kde/kate.desktop"), &desktop("Kate", "kate -b %U", "Categories=Qt;KDE;Utility;TextEditor;\n"));
 
         let dirs = [user.clone(), system.clone()];
@@ -187,6 +197,7 @@ mod tests {
         assert_eq!(path, system.join("kde/kate.desktop"));
         assert!(find("desktop:gedit", &dirs).is_none(), "hidden by the user entry");
         assert!(find("desktop:../x", &dirs).is_none());
+        assert!(find("desktop:code-url-handler", &dirs).is_none(), "NoDisplay");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -92,17 +92,30 @@ async fn install(app: tauri::AppHandle, on_event: Channel<DownloadEvent>) -> Res
 /// Writes the package where root can read it and runs pacman through polkit.
 #[cfg(target_os = "linux")]
 fn install_bytes(bytes: &[u8], version: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     use std::process::Command;
 
-    let dir = std::env::temp_dir().join(format!("bashboard-update-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not stage the update: {e}"))?;
+    let stage_err = |e: String| format!("could not stage the update: {e}");
+    let dir = make_staging_dir().map_err(stage_err)?;
     // pacman -U reads the compression from the file name.
     let pkg = dir.join(format!(
         "bashboard-{}-1-x86_64.pkg.tar.zst",
         version.replace('-', "_")
     ));
     let result = (|| {
-        std::fs::write(&pkg, bytes).map_err(|e| format!("could not stage the update: {e}"))?;
+        // create_new never follows or reuses a path; the folder is ours alone, so the file root
+        // installs is the one written here from the signature-checked bytes.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&pkg)
+            .map_err(|e| stage_err(e.to_string()))?;
+        f.write_all(bytes)
+            .and_then(|()| f.sync_all())
+            .map_err(|e| stage_err(e.to_string()))?;
+        drop(f);
         let mut cmd = Command::new("pkexec");
         cmd.args(["pacman", "-U", "--noconfirm"]).arg(&pkg);
         let out = crate::child_process::prepare(&mut cmd)
@@ -114,6 +127,53 @@ fn install_bytes(bytes: &[u8], version: &str) -> Result<(), String> {
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+/// A fresh `0700` folder with an unguessable name, under `$XDG_RUNTIME_DIR` when that is the
+/// user's own private folder, else the temp folder. In a shared `/tmp`, a folder another user
+/// made first would let them swap the package before root reads it, so the folder must be new
+/// (plain `mkdir`, never reused) and is checked to be ours and owner-only before use. Root reads
+/// it regardless of the mode.
+#[cfg(target_os = "linux")]
+fn make_staging_dir() -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let owned_private = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| {
+            is_private_dir(m.file_type().is_dir(), m.uid(), m.mode(), uid)
+        })
+    };
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute() && owned_private(p.as_path()))
+        .unwrap_or_else(std::env::temp_dir);
+    let mut last = String::new();
+    for _ in 0..8 {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+        let dir = base.join(staging_name(&nonce));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) if owned_private(dir.as_path()) => return Ok(dir),
+            Ok(()) => {
+                let _ = std::fs::remove_dir(&dir);
+                return Err(format!("{} is not private", dir.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e.to_string(),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(last)
+}
+
+fn staging_name(nonce: &[u8]) -> String {
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    format!("bashboard-update-{hex}")
+}
+
+/// A real folder (not a symlink to one), owned by `uid`, with no group or other access.
+fn is_private_dir(is_dir: bool, owner: u32, mode: u32, uid: u32) -> bool {
+    is_dir && owner == uid && mode & 0o077 == 0
 }
 
 /// pkexec exits 126 when the prompt is dismissed and 127 when authentication fails. The wording
@@ -189,6 +249,24 @@ mod tests {
             "Failed to install package: error: failed to commit transaction"
         );
         assert_eq!(pacman_result(Some(0), "warning"), Ok(()));
+    }
+
+    #[test]
+    fn staging_folder_must_be_ours_and_owner_only() {
+        assert!(is_private_dir(true, 1000, 0o40700, 1000));
+        assert!(!is_private_dir(true, 1001, 0o40700, 1000));
+        assert!(!is_private_dir(true, 1000, 0o40777, 1000));
+        assert!(!is_private_dir(true, 1000, 0o40750, 1000));
+        assert!(!is_private_dir(false, 1000, 0o120700, 1000));
+    }
+
+    #[test]
+    fn staging_names_encode_the_nonce_as_hex() {
+        assert_eq!(
+            staging_name(&[0x00, 0xab, 0x10]),
+            "bashboard-update-00ab10"
+        );
+        assert_ne!(staging_name(&[1; 16]), staging_name(&[2; 16]));
     }
 
     #[test]

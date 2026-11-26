@@ -14,7 +14,9 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
+    // On Windows the debug app is served from [::1] (tauri.windows.conf.json), so Local Browser
+    // frames on localhost and 127.0.0.1 are cross-site with it and get their own CDP targets.
+    host: host || (process.platform === "win32" ? "::1" : false),
     hmr: host
       ? {
           protocol: "ws",

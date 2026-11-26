@@ -226,6 +226,15 @@ fn network_error(url: &str, e: &ureq::Error) -> ForgeError {
     )
 }
 
+/// Whether a redirect from `from` to `to` may carry the caller's credentials: the host must
+/// match, and an https request must not drop to http, which would send the token in cleartext.
+fn may_follow_with_auth(from: &str, to: &str) -> bool {
+    let scheme = |u: &str| u.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+    let downgrade =
+        scheme(from).as_deref() == Some("https") && scheme(to).as_deref() != Some("https");
+    host_of(to).eq_ignore_ascii_case(host_of(from)) && !downgrade
+}
+
 fn is_redirect(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
@@ -276,7 +285,8 @@ impl Http {
     }
 
     /// Sends a request, following one same-host redirect with the same credentials (GitHub
-    /// answers a renamed repo's API URL with a 301).
+    /// answers a renamed repo's API URL with a 301). A redirect elsewhere, or from https to
+    /// http, comes back unfollowed and fails as a status error.
     fn send_following(
         &self,
         method: &str,
@@ -289,7 +299,7 @@ impl Http {
         if is_redirect(reply.status) {
             if let Some(loc) = header(&reply.headers, "location") {
                 let next = resolve_location(url, loc);
-                if host_of(&next).eq_ignore_ascii_case(host_of(url)) {
+                if may_follow_with_auth(url, &next) {
                     return self.send(method, &next, auth, headers, body);
                 }
             }
@@ -631,6 +641,18 @@ mod tests {
         assert_eq!(c.entries.len(), ETAG_CAP);
         assert!(c.get("k0").is_none());
         assert!(c.get(&format!("k{}", ETAG_CAP + 9)).is_some());
+    }
+
+    #[test]
+    fn credentials_follow_only_same_host_without_downgrade() {
+        let ok = may_follow_with_auth;
+        assert!(ok("https://ghe.corp/api/v3/a", "https://GHE.corp/api/v3/b"));
+        assert!(!ok("https://ghe.corp/a", "http://ghe.corp/b"));
+        assert!(!ok("https://ghe.corp/a", "https://evil.com/b"));
+        assert!(ok("http://gitlab.lan/a", "http://gitlab.lan/b"));
+        assert!(ok("http://gitlab.lan/a", "https://gitlab.lan/b"));
+        let next = resolve_location("https://ghe.corp/a/b", "/c");
+        assert!(ok("https://ghe.corp/a/b", &next));
     }
 
     #[test]

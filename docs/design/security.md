@@ -59,12 +59,22 @@ These come from Chromium, WebView2, or Windows, and hold whatever our code does.
 
 Each rule lives in one place, with tests beside it.
 
-**No channel to the app.** Nothing is injected into a framed page, and the app has no `message`
-listener, so a page has nothing to call. The core reads the frame from outside over the DevTools
-Protocol (4.21 Design). The scripts it runs in the frame (`history.go`, `location.reload`, and
-`location.replace` for a move between listeners) are one-shot evaluations that define nothing a
-page could later call. The frame's owner is read from the app's own DOM (`data-browser-pane`),
-which the page cannot forge.
+**No channel to the app.** The app injects nothing into a framed page and has no `message`
+listener. On Windows, though, WebView2 runs the app's initialization scripts in every frame, so a
+framed page does get Tauri's IPC bootstrap with the app's invoke key, and Tauri would answer it:
+most commands are refused to a remote origin, but its channel fetch command is not, and it hands
+over the app's queued channel payloads, terminal output among them. The guarantee is therefore
+that no request from a frame reaches Tauri: every DevTools session the core attaches (each Local
+Browser frame, each frame nested in one, any other out-of-process frame, and every worker) fails
+requests to `ipc.localhost` at Fetch's Request stage, and only the app's own document passes; in a
+debug build the main session does the same for frames that share the app's process. Tauri's
+`postMessage` fallback is not delivered from a subframe. A path into Tauri that does not go
+through those requests would bypass this, so a Tauri or WebView2 upgrade should be checked
+against it (4.21 App IPC). The core reads the frame from outside over the DevTools Protocol (4.21
+Design). The scripts it runs in the frame (`history.go` and `location.replace` for a move between
+listeners, both in an isolated world the page's script cannot reach, and `location.reload`) are
+one-shot evaluations that define nothing a page could later call. The frame's owner is read from
+the app's own DOM (`data-browser-pane`), which the page cannot forge.
 
 **No route to the app's origin.** `browser_policy::classify` refuses the app's origin, and the dev
 server's port on every loopback host and scheme, for typed addresses, in-frame navigations,
@@ -89,9 +99,14 @@ in the address (4.21 Navigation policy).
 the frame's current document is on a Downloaded listener, and fails any navigation that page
 starts toward a loopback host outside its own listener and token before a request is sent,
 including a history traversal (`history.back()`, `history.go(n)`) onto an earlier loopback entry
-of its frame. The pane's own navigations (the address field, Home, a bookmark, Back and Forward,
-which the core marks as the pane's for one traversal) are not the page's and still leave it (4.21
-Navigation policy, File pages).
+of its frame, and a popup it asks for there, which the pane would otherwise offer to open. The
+pane's own navigations (the address field, Home, a bookmark, Back and Forward) are not the page's
+and still leave it. The core marks Back and Forward as the pane's for one traversal to the entry
+it read from the frame's history in an isolated world, so replacing `history.go` gains a page
+nothing. A traversal the page starts itself passes for the pane's only if it lands on that entry,
+or, when the entry is of another origin, if it is the first traversal of any frame in the page to start after the mark and the page
+had no traversal of its own refused in the two seconds before (4.21 Navigation policy, File
+pages).
 
 **Header rewriting is narrow.** The core removes `X-Frame-Options` and the `frame-ancestors`
 directive, and nothing else, only from loopback documents inside a Local Browser frame (4.21

@@ -104,7 +104,9 @@ processes with different browser arguments.
 `--remote-debugging-port=<port>` for the run, so Chrome DevTools (`chrome://inspect`, configured
 for `localhost:<port>`) or Playwright's `chromium.connectOverCDP('http://127.0.0.1:<port>')` can
 attach to the window, read the console, and drive the real app with the real core behind it.
-It works beside the installed app. Like `pnpm tauri dev`, it starts Vite on port 1420; when
+It works beside the installed app. Like `pnpm tauri dev`, it starts Vite on port 1420 (on
+Windows the window loads `http://[::1]:1420`, set in `src-tauri/tauri.windows.conf.json`, so
+Local Browser frames on `localhost` and `127.0.0.1` are cross-site with the app); when
 another server already holds that port, it exits without starting anything and prints the command
 to run instead: `src-tauri\target\debug\bashboard.exe` with the same variable set, which loads
 from whatever is serving port 1420. The variable only affects WebView2, so this is Windows only;

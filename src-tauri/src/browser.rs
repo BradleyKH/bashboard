@@ -1,5 +1,5 @@
 //! Local Browser bridge (docs/design/browser.md section 4.21): drives each Local Browser iframe
-//! over the WebView2 DevTools Protocol through the host API, so nothing is injected into the
+//! over the WebView2 DevTools Protocol through the host API, so the bridge injects nothing into the
 //! framed page. The main session auto-attaches every out-of-process iframe as its own session;
 //! a session whose frame is owned by a `data-browser-pane` iframe is bound to that pane and its
 //! events are translated into `BrowserEvent`s on the pane's channel.
@@ -28,6 +28,23 @@ const MAX_REFUSED: usize = 16;
 /// How long the pane's own Back or Forward stays expected. `history.go` starts its navigation
 /// within a task, so a mark older than this is stale and must not excuse the page's own traversal.
 const TRAVERSAL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where the pane's own traversal is expected to land, learned before it starts.
+#[derive(Debug, Clone, PartialEq)]
+enum TraversalTarget {
+    /// The core undoing an error page, which runs in the error page's document.
+    Any,
+    /// A same-origin entry, whose address the Navigation API names.
+    Url(String),
+    /// An entry the Navigation API hides, so one of another origin than the frame's page.
+    OtherOrigin,
+}
+
+#[derive(Debug, Clone)]
+struct PaneTraversal {
+    until: std::time::Instant,
+    target: TraversalTarget,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(
@@ -160,9 +177,12 @@ struct Binding {
     /// The address `browser_replace` sends the frame to: the core's own navigation, which the
     /// frame reports as one it asked for.
     replacing: Option<String>,
-    /// Until when a history traversal is the pane's own (`browser_history`, or the core undoing
-    /// an error page) rather than the page's. Consumed by the first traversal that starts.
-    pane_traversal: Option<std::time::Instant>,
+    /// A history traversal the pane started (`browser_history`, or the core undoing an error
+    /// page), until when it is expected, and where it lands.
+    pane_traversal: Option<PaneTraversal>,
+    /// When the page's own traversal out of its Downloaded scope was last refused. A page that
+    /// tries one may be racing the pane's Back, so it voids a mark whose target is unknown.
+    page_traversal_refused: Option<std::time::Instant>,
 }
 
 impl Binding {
@@ -182,16 +202,49 @@ impl Binding {
             refused: Vec::new(),
             replacing: None,
             pane_traversal: None,
+            page_traversal_refused: None,
         }
     }
 
-    fn expect_traversal(&mut self, now: std::time::Instant) {
-        self.pane_traversal = Some(now + TRAVERSAL_GRACE);
+    fn expect_traversal(&mut self, now: std::time::Instant, target: TraversalTarget) {
+        self.pane_traversal = Some(PaneTraversal {
+            until: now + TRAVERSAL_GRACE,
+            target,
+        });
     }
 
-    /// True when the pane started the traversal now starting; the mark is spent either way.
-    fn take_traversal(&mut self, now: std::time::Instant) -> bool {
-        self.pane_traversal.take().is_some_and(|until| now <= until)
+    /// True when the traversal now starting toward `url` is the one the pane started. Page script
+    /// can start its own traversal inside the grace period, so the target must match: a known
+    /// address exactly, which leaves the mark in place for the pane's own traversal when it does
+    /// not; an unknown one only off the page's origin, and only when the page has not just been
+    /// refused a traversal of its own. Any other traversal spends the mark.
+    fn take_traversal(&mut self, now: std::time::Instant, url: &str) -> bool {
+        let Some(mark) = self.pane_traversal.take() else {
+            return false;
+        };
+        if now > mark.until {
+            return false;
+        }
+        match &mark.target {
+            TraversalTarget::Any => true,
+            TraversalTarget::Url(to) => {
+                let hit = without_fragment(to) == without_fragment(url);
+                if !hit {
+                    self.pane_traversal = Some(mark);
+                }
+                hit
+            }
+            TraversalTarget::OtherOrigin => {
+                let racing = self
+                    .page_traversal_refused
+                    .is_some_and(|at| now.saturating_duration_since(at) <= TRAVERSAL_GRACE);
+                !racing
+                    && !self
+                        .page_url
+                        .as_deref()
+                        .is_some_and(|page| browser_policy::same_origin(page, url))
+            }
+        }
     }
 }
 
@@ -451,7 +504,8 @@ fn police(
                 ) =>
         {
             let url = str_of(&p["url"]);
-            let own = binding.take_traversal(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            let own = binding.take_traversal(now, &url);
             // Only an address `classify` allows has a request for Fetch to fail; any other one
             // commits an error page, which the frameNavigated arm undoes.
             if own
@@ -464,11 +518,29 @@ fn police(
                 binding.refused.remove(0);
             }
             binding.refused.push(url.clone());
+            binding.page_traversal_refused = Some(now);
             Police::Block {
                 url,
                 external: false,
                 downloaded: true,
             }
+        }
+        // `history.go` walks the tab's joint history, so the pane's Back may move a frame inside
+        // the page instead of the pane's frame. A mark of unknown target left behind would then
+        // excuse the page's next traversal, which the page can time from its own frame's change.
+        "Page.frameStartedNavigating"
+            if browser_policy::is_history_traversal(
+                p["navigationType"].as_str().unwrap_or_default(),
+            ) =>
+        {
+            if binding
+                .pane_traversal
+                .as_ref()
+                .is_some_and(|m| m.target == TraversalTarget::OtherOrigin)
+            {
+                binding.pane_traversal = None;
+            }
+            Police::Pass
         }
         "Page.frameNavigated" if root(&p["frame"]["id"]) => {
             let url = str_of(&p["frame"]["url"]);
@@ -476,7 +548,7 @@ fn police(
             if url.starts_with("chrome-error:") {
                 if binding.blocked.take().is_some() {
                     binding.restoring = true;
-                    binding.expect_traversal(std::time::Instant::now());
+                    binding.expect_traversal(std::time::Instant::now(), TraversalTarget::Any);
                     return Police::Restore {
                         report: None,
                         back: true,
@@ -494,7 +566,8 @@ fn police(
                             downloaded: false,
                         };
                         if binding.has_page {
-                            binding.expect_traversal(std::time::Instant::now());
+                            binding
+                                .expect_traversal(std::time::Instant::now(), TraversalTarget::Any);
                         }
                         // Back from a frame's first entry would leave the frame's own history.
                         return Police::Restore {
@@ -526,10 +599,21 @@ fn headers_object(v: &Value) -> Value {
 }
 
 /// A `Page.windowOpen`, which Chromium raises even when the sandbox blocks the window. Only an
-/// address the pane could load or hand to the system browser is reported.
-fn popup(p: &Value, app_origin: Option<&str>) -> Option<BrowserEvent> {
+/// address the pane could load or hand to the system browser is reported. `scope` is the
+/// Downloaded scope of the frame's page: a loopback address outside it is refused as a navigation
+/// would be, since Open here loads the address as the pane's own navigation, beyond policing.
+fn popup(p: &Value, app_origin: Option<&str>, scope: Option<&str>) -> Option<BrowserEvent> {
     let url = str_of(&p["url"]);
     let external = match browser_policy::classify(&url, app_origin) {
+        UrlClass::Allowed
+            if scope.is_some_and(|s| browser_policy::leaves_downloaded_scope(&url, s)) =>
+        {
+            return Some(BrowserEvent::Blocked {
+                url,
+                external: false,
+                downloaded: true,
+            });
+        }
         UrlClass::Allowed => false,
         UrlClass::External => true,
         UrlClass::Refused => return None,
@@ -739,7 +823,40 @@ mod win {
     const MAIN: &str = "";
 
     /// Request stage enforces the navigation policy; response stage unframes loopback documents.
-    const FETCH_PATTERNS: &str = r#"{"patterns":[{"urlPattern":"*","requestStage":"Request","resourceType":"Document"},{"urlPattern":"*","requestStage":"Response","resourceType":"Document"}]}"#;
+    /// The last pattern catches a frame's calls to Tauri's IPC, of every resource type.
+    const FETCH_PATTERNS: &str = r#"{"patterns":[{"urlPattern":"*","requestStage":"Request","resourceType":"Document"},{"urlPattern":"*","requestStage":"Response","resourceType":"Document"},{"urlPattern":"*://ipc.localhost/*","requestStage":"Request"}]}"#;
+
+    /// For a frame or worker no pane owns: only its calls to Tauri's IPC are stopped.
+    const IPC_PATTERNS: &str =
+        r#"{"patterns":[{"urlPattern":"*://ipc.localhost/*","requestStage":"Request"}]}"#;
+
+    /// The main session's patterns. The app's own IPC passes through it too, at about 2 ms a call,
+    /// so only a debug build, served from loopback where a same-site frame would share the app's
+    /// process and session, has it look at IPC; in a release build every framed page is out of
+    /// process (4.21 Design).
+    fn main_patterns() -> Value {
+        let mut v: Value = serde_json::from_str(FETCH_PATTERNS).unwrap();
+        if !cfg!(debug_assertions) {
+            if let Some(p) = v["patterns"].as_array_mut() {
+                p.retain(|p| p["urlPattern"] != "*://ipc.localhost/*");
+            }
+        }
+        v
+    }
+
+    /// Stops IPC calls from a frame or worker the bridge does not otherwise watch, and attaches its
+    /// own frames so they are covered too.
+    fn guard_ipc(core: &ICoreWebView2, session: &str, frames: bool) {
+        call(
+            core,
+            session,
+            "Fetch.enable",
+            serde_json::from_str(IPC_PATTERNS).unwrap(),
+        );
+        if frames {
+            auto_attach(core, session);
+        }
+    }
 
     type Then = Box<dyn FnOnce(Result<Value, String>)>;
 
@@ -939,12 +1056,7 @@ mod win {
                 }
                 // Fetch on the main session catches each iframe's first document, which loads
                 // before its own target exists.
-                call(
-                    &core2,
-                    MAIN,
-                    "Fetch.enable",
-                    serde_json::from_str(FETCH_PATTERNS).unwrap(),
-                );
+                call(&core2, MAIN, "Fetch.enable", main_patterns());
                 auto_attach(&core2, MAIN);
             }),
         );
@@ -997,11 +1109,17 @@ mod win {
     /// Every auto-attached target starts paused, so each one is resumed whatever happens; only
     /// iframes owned by a Local Browser pane get domains enabled first. A frame attached through a
     /// pane's session sits inside the framed page and is bound to that pane for policing only.
+    /// Any other frame or worker has its IPC calls stopped, since it carries Tauri's invoke key.
     fn on_attached(core: &ICoreWebView2, ctx: &Rc<Ctx>, parent: &str, p: &Value) {
         let session = str_of(&p["sessionId"]);
         let target = str_of(&p["targetInfo"]["targetId"]);
-        if p["targetInfo"]["type"].as_str() != Some("iframe") {
-            return run(core, &session);
+        match p["targetInfo"]["type"].as_str() {
+            Some("iframe") => {}
+            Some("worker" | "shared_worker" | "service_worker") => {
+                guard_ipc(core, &session, false);
+                return run(core, &session);
+            }
+            _ => return run(core, &session),
         }
         if !parent.is_empty() {
             let pane = ctx
@@ -1022,6 +1140,8 @@ mod win {
                     serde_json::from_str(FETCH_PATTERNS).unwrap(),
                 );
                 auto_attach(core, &session);
+            } else {
+                guard_ipc(core, &session, true);
             }
             return run(core, &session);
         }
@@ -1048,6 +1168,8 @@ mod win {
                         serde_json::from_str(FETCH_PATTERNS).unwrap(),
                     );
                     auto_attach(&core2, &session);
+                } else {
+                    guard_ipc(&core2, &session, true);
                 }
                 run(&core2, &session);
             }),
@@ -1067,6 +1189,25 @@ mod win {
     /// own document) hangs.
     fn on_paused(core: &ICoreWebView2, ctx: &Rc<Ctx>, session: String, p: Value) {
         let frame_id = str_of(&p["frameId"]);
+        if browser_policy::is_ipc_url(&str_of(&p["request"]["url"])) {
+            // Only the app's own document may call the app. Failing the call leaves Tauri's script
+            // to retry over `postMessage`, which WebView2 does not deliver from a subframe.
+            let app = session.is_empty()
+                && ctx
+                    .main_frame
+                    .borrow()
+                    .as_deref()
+                    .is_none_or(|m| m == frame_id);
+            if app {
+                return continue_request(core, MAIN, &p["requestId"]);
+            }
+            return call(
+                core,
+                &session,
+                "Fetch.failRequest",
+                serde_json::json!({ "requestId": p["requestId"], "errorReason": "BlockedByClient" }),
+            );
+        }
         if session.is_empty() {
             if ctx
                 .main_frame
@@ -1235,7 +1376,7 @@ mod win {
         // Looked up outside the registry lock: the file server takes its own.
         let page = matches!(
             method,
-            "Page.frameRequestedNavigation" | "Page.frameStartedNavigating"
+            "Page.frameRequestedNavigation" | "Page.frameStartedNavigating" | "Page.windowOpen"
         )
         .then(|| {
             let reg = ctx.state.lock();
@@ -1258,7 +1399,9 @@ mod win {
             let events = if matches!(step, Police::Restore { .. }) {
                 Vec::new()
             } else if method == "Page.windowOpen" {
-                popup(p, ctx.app_origin.as_deref()).into_iter().collect()
+                popup(p, ctx.app_origin.as_deref(), scope.as_deref())
+                    .into_iter()
+                    .collect()
             } else {
                 translate(method, p, binding)
             };
@@ -1357,6 +1500,47 @@ mod win {
             .map_err(|e| e.to_string())
     }
 
+    /// Creates a fresh isolated world in the pane's frame and hands its context id to `then`. Its
+    /// globals are its own, so page script cannot have replaced `history.go` or the prototypes
+    /// an expression evaluated there uses.
+    pub(super) fn isolated_world(
+        core: &ICoreWebView2,
+        session: &str,
+        frame_id: &str,
+        then: Box<dyn FnOnce(Result<i64, String>)>,
+    ) {
+        call_then(
+            core,
+            session,
+            "Page.createIsolatedWorld",
+            serde_json::json!({ "frameId": frame_id, "worldName": "bashboard" }),
+            Box::new(move |r| {
+                then(r.and_then(|v| {
+                    v["executionContextId"]
+                        .as_i64()
+                        .ok_or_else(|| "Page.createIsolatedWorld: no context".to_string())
+                }))
+            }),
+        );
+    }
+
+    /// Evaluates `expression` in the isolated world `context` and hands its value to `then`.
+    pub(super) fn evaluate_in(
+        core: &ICoreWebView2,
+        session: &str,
+        context: i64,
+        expression: String,
+        then: Box<dyn FnOnce(Result<Value, String>)>,
+    ) {
+        call_then(
+            core,
+            session,
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "contextId": context, "returnByValue": true }),
+            Box::new(move |r| then(r.map(|v| v["result"]["value"].clone()))),
+        );
+    }
+
     pub(super) fn evaluate(
         window: &tauri::WebviewWindow,
         session: String,
@@ -1414,6 +1598,37 @@ fn session_for(state: &BrowserState, pane_id: &str) -> Result<String, String> {
         .ok_or_else(|| "no page is loaded in this pane".to_string())
 }
 
+/// The pane's session and its frame's id, for an isolated world in that frame.
+fn frame_for(state: &BrowserState, pane_id: &str) -> Result<(String, String), String> {
+    let reg = state.lock();
+    reg.session_for_pane(pane_id)
+        .and_then(|s| {
+            let frame = reg.sessions.get(&s)?.frame_id.clone();
+            Some((s, frame))
+        })
+        .ok_or_else(|| "no page is loaded in this pane".to_string())
+}
+
+/// Names the entry `history.go(delta)` will land on, from the Navigation API, which lists only
+/// the frame's contiguous same-origin entries: `url` is null for an entry of another origin.
+fn history_target_expression(delta: i32) -> String {
+    format!(
+        "(() => {{ const n = window.navigation; if (!n || !n.currentEntry) return {{ api: false }}; \
+         const e = n.entries()[n.currentEntry.index + ({delta})]; \
+         return {{ api: true, url: e ? e.url : null }}; }})()"
+    )
+}
+
+fn traversal_target(v: &Value) -> TraversalTarget {
+    if v["api"].as_bool() != Some(true) {
+        return TraversalTarget::Any;
+    }
+    match opt_str(&v["url"]) {
+        Some(url) => TraversalTarget::Url(url),
+        None => TraversalTarget::OtherOrigin,
+    }
+}
+
 #[tauri::command]
 pub fn browser_attach(
     state: tauri::State<'_, BrowserState>,
@@ -1466,12 +1681,48 @@ pub fn browser_history(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let session = session_for(&state, &pane_id)?;
-        if let Some(b) = state.lock().sessions.get_mut(&session) {
-            b.traversing = true;
-            b.expect_traversal(std::time::Instant::now());
-        }
-        win::evaluate(&window, session, format!("history.go({delta})"))
+        // Both steps run in an isolated world, so the page cannot redirect the traversal by
+        // replacing `history.go`, and the mark names the entry it should reach.
+        let (session, frame) = frame_for(&state, &pane_id)?;
+        let state = state.inner().clone();
+        win::with_core(&window, move |core| {
+            let core2 = core.clone();
+            win::isolated_world(
+                core,
+                &session.clone(),
+                &frame,
+                Box::new(move |context| {
+                    let context = match context {
+                        Ok(c) => c,
+                        Err(e) => return eprintln!("browser: {e}"),
+                    };
+                    let core3 = core2.clone();
+                    win::evaluate_in(
+                        &core2,
+                        &session.clone(),
+                        context,
+                        history_target_expression(delta),
+                        Box::new(move |target| {
+                            let target = match target {
+                                Ok(v) => traversal_target(&v),
+                                Err(e) => return eprintln!("browser: {e}"),
+                            };
+                            if let Some(b) = state.lock().sessions.get_mut(&session) {
+                                b.traversing = true;
+                                b.expect_traversal(std::time::Instant::now(), target);
+                            }
+                            win::evaluate_in(
+                                &core3,
+                                &session,
+                                context,
+                                format!("history.go({delta})"),
+                                Box::new(|_| {}),
+                            );
+                        }),
+                    );
+                }),
+            );
+        })
     }
     #[cfg(not(windows))]
     {
@@ -1502,11 +1753,24 @@ pub fn browser_replace(
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let session = session_for(&state, &pane_id)?;
+        let (session, frame) = frame_for(&state, &pane_id)?;
         if let Some(b) = state.lock().sessions.get_mut(&session) {
             b.replacing = Some(to.clone());
         }
-        win::evaluate(&window, session, replace_expression(&from, &to))
+        // An isolated world, so the page cannot defeat the guard by replacing `String.prototype.split`.
+        let expression = replace_expression(&from, &to);
+        win::with_core(&window, move |core| {
+            let core2 = core.clone();
+            win::isolated_world(
+                core,
+                &session.clone(),
+                &frame,
+                Box::new(move |context| match context {
+                    Ok(c) => win::evaluate_in(&core2, &session, c, expression, Box::new(|_| {})),
+                    Err(e) => eprintln!("browser: {e}"),
+                }),
+            );
+        })
     }
     #[cfg(not(windows))]
     {
@@ -1588,6 +1852,7 @@ pub async fn browser_response_body(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::time::Duration;
 
     fn binding() -> Binding {
         Binding::new("p1".into(), "F".into(), false)
@@ -1845,14 +2110,76 @@ mod tests {
     #[test]
     fn traversal_marks_are_spent_once_and_expire() {
         let now = std::time::Instant::now();
+        let any = TraversalTarget::Any;
         let mut b = binding();
-        assert!(!b.take_traversal(now));
-        b.expect_traversal(now);
-        assert!(b.take_traversal(now + std::time::Duration::from_millis(500)));
-        assert!(!b.take_traversal(now));
-        b.expect_traversal(now);
-        assert!(!b.take_traversal(now + TRAVERSAL_GRACE + std::time::Duration::from_millis(1)));
+        assert!(!b.take_traversal(now, "http://127.0.0.1:8000/"));
+        b.expect_traversal(now, any.clone());
+        assert!(b.take_traversal(now + Duration::from_millis(500), "http://127.0.0.1:8000/"));
+        assert!(!b.take_traversal(now, "http://127.0.0.1:8000/"));
+        b.expect_traversal(now, any);
+        assert!(!b.take_traversal(
+            now + TRAVERSAL_GRACE + Duration::from_millis(1),
+            "http://127.0.0.1:8000/"
+        ));
         assert!(b.pane_traversal.is_none());
+    }
+
+    #[test]
+    fn a_pane_traversal_excuses_only_the_entry_it_names() {
+        let now = std::time::Instant::now();
+        let page = "http://127.0.0.1:5200/abc/index.html";
+        let on_page = || {
+            let mut b = binding();
+            b.page_url = Some(page.into());
+            b
+        };
+
+        // A named entry: another traversal leaves the mark for the pane's own, which spends it.
+        let mut b = on_page();
+        b.expect_traversal(
+            now,
+            TraversalTarget::Url("http://127.0.0.1:5200/zzz/a.html".into()),
+        );
+        assert!(!b.take_traversal(now, "http://127.0.0.1:8000/admin"));
+        assert!(!b.take_traversal(now, "http://127.0.0.1:5200/other/"));
+        assert!(b.take_traversal(now, "http://127.0.0.1:5200/zzz/a.html#top"));
+        assert!(b.pane_traversal.is_none());
+
+        // An entry of another origin: a same-origin traversal is not it, and the mark is spent.
+        let mut b = on_page();
+        b.expect_traversal(now, TraversalTarget::OtherOrigin);
+        assert!(!b.take_traversal(now, "http://127.0.0.1:5200/zzz/"));
+        assert!(b.pane_traversal.is_none());
+        b.expect_traversal(now, TraversalTarget::OtherOrigin);
+        assert!(b.take_traversal(now, "http://127.0.0.1:8000/"));
+
+        // A page that was just refused a traversal of its own may be racing the pane's Back.
+        let mut b = on_page();
+        b.page_traversal_refused = Some(now - Duration::from_millis(300));
+        b.expect_traversal(now, TraversalTarget::OtherOrigin);
+        assert!(!b.take_traversal(now, "http://127.0.0.1:8000/"));
+        b.page_traversal_refused = Some(now - TRAVERSAL_GRACE - Duration::from_millis(1));
+        b.expect_traversal(now, TraversalTarget::OtherOrigin);
+        assert!(b.take_traversal(now, "http://127.0.0.1:8000/"));
+    }
+
+    #[test]
+    fn history_targets_come_from_the_navigation_api() {
+        let expr = history_target_expression(-1);
+        assert!(expr.contains("n.currentEntry.index + (-1)"), "{expr}");
+        assert_eq!(
+            traversal_target(&json!({ "api": false })),
+            TraversalTarget::Any
+        );
+        assert_eq!(traversal_target(&Value::Null), TraversalTarget::Any);
+        assert_eq!(
+            traversal_target(&json!({ "api": true, "url": null })),
+            TraversalTarget::OtherOrigin
+        );
+        assert_eq!(
+            traversal_target(&json!({ "api": true, "url": "http://127.0.0.1:5200/abc/" })),
+            TraversalTarget::Url("http://127.0.0.1:5200/abc/".into())
+        );
     }
 
     #[test]
@@ -1878,60 +2205,69 @@ mod tests {
             external: false,
             downloaded: true,
         };
+        let traverse = |b: &mut Binding, url: &str| {
+            police(
+                started,
+                &start(url, "historyDifferentDocument"),
+                b,
+                None,
+                scope,
+            )
+        };
 
         // The page's own traversal out of its scope is refused and left for Fetch to fail.
         let mut b = on_page();
-        assert_eq!(
-            police(
-                started,
-                &start(dev, "historyDifferentDocument"),
-                &mut b,
-                None,
-                scope
-            ),
-            refused
-        );
+        assert_eq!(traverse(&mut b, dev), refused);
         let mut reg = Registry::default();
         reg.sessions.insert("S".into(), b.clone());
         assert!(reg.take_refused("p1", dev));
 
         // The pane's own Back is spent by the first traversal, and only for this pane's frame.
+        let mut b = on_page();
         let mut other = Binding::new("p2".into(), "G".into(), false);
-        other.expect_traversal(std::time::Instant::now());
-        b.expect_traversal(std::time::Instant::now());
+        other.expect_traversal(std::time::Instant::now(), TraversalTarget::OtherOrigin);
+        b.expect_traversal(std::time::Instant::now(), TraversalTarget::OtherOrigin);
+        assert_eq!(traverse(&mut b, dev), Police::Pass);
+        assert!(other.pane_traversal.is_some());
+        assert_eq!(traverse(&mut b, dev), refused);
+        // A stale mark excuses nothing.
+        b.pane_traversal = Some(PaneTraversal {
+            until: std::time::Instant::now() - Duration::from_secs(1),
+            target: TraversalTarget::Any,
+        });
+        assert_eq!(traverse(&mut b, dev), refused);
+
+        // Back to a named entry does not excuse the page's own traversal elsewhere, which also
+        // voids the pane's marks of unknown target for a while.
+        let mut b = on_page();
+        b.expect_traversal(
+            std::time::Instant::now(),
+            TraversalTarget::Url("http://127.0.0.1:5200/abc/a.html".into()),
+        );
+        assert_eq!(traverse(&mut b, dev), refused);
         assert_eq!(
-            police(
-                started,
-                &start(dev, "historyDifferentDocument"),
-                &mut b,
-                None,
-                scope
-            ),
+            traverse(&mut b, "http://127.0.0.1:5200/abc/a.html"),
             Police::Pass
         );
-        assert!(other.pane_traversal.is_some());
-        assert_eq!(
-            police(
-                started,
-                &start(dev, "historyDifferentDocument"),
-                &mut b,
-                None,
-                scope
-            ),
-            refused
+        assert!(b.pane_traversal.is_none());
+        b.expect_traversal(std::time::Instant::now(), TraversalTarget::OtherOrigin);
+        assert_eq!(traverse(&mut b, dev), refused);
+
+        // The pane's Back that moves a frame inside the page spends a mark of unknown target, so
+        // the page's traversal timed to follow it is not excused.
+        let mut b = on_page();
+        b.expect_traversal(std::time::Instant::now(), TraversalTarget::OtherOrigin);
+        let child = json!({ "frameId": "C", "url": "http://127.0.0.1:5200/abc/x.html", "navigationType": "historyDifferentDocument", "loaderId": "L2" });
+        assert_eq!(police(started, &child, &mut b, None, scope), Police::Pass);
+        assert!(b.pane_traversal.is_none());
+        assert_eq!(traverse(&mut b, dev), refused);
+        // A named target only ever excuses its own address, so it stays for the pane's frame.
+        b.expect_traversal(
+            std::time::Instant::now(),
+            TraversalTarget::Url("http://127.0.0.1:5200/abc/a.html".into()),
         );
-        // A stale mark excuses nothing.
-        b.pane_traversal = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
-        assert_eq!(
-            police(
-                started,
-                &start(dev, "historyDifferentDocument"),
-                &mut b,
-                None,
-                scope
-            ),
-            refused
-        );
+        police(started, &child, &mut b, None, scope);
+        assert!(b.pane_traversal.is_some());
 
         // Within the scope, outside loopback, non-traversals, and other pages pass.
         let mut b = on_page();
@@ -1975,7 +2311,7 @@ mod tests {
     #[test]
     fn popups_report_only_addresses_the_pane_can_open() {
         let open = |url: &str, gesture: bool| {
-            popup(&json!({ "url": url, "userGesture": gesture }), None)
+            popup(&json!({ "url": url, "userGesture": gesture }), None, None)
         };
         assert_eq!(
             serde_json::to_value(open("https://example.com/a", true).unwrap()).unwrap(),
@@ -1992,9 +2328,38 @@ mod tests {
         assert_eq!(open("about:blank", true), None);
         assert_eq!(open("javascript:alert(1)", true), None);
         assert_eq!(
-            popup(&json!({ "url": "http://localhost:1420/" }), Some("http://localhost:1420")),
+            popup(
+                &json!({ "url": "http://localhost:1420/" }),
+                Some("http://localhost:1420"),
+                None
+            ),
             None
         );
+
+        // A Downloaded page's popup to a local service is refused like its navigation; its own
+        // siblings and external addresses are offered as before.
+        let scope = Some("http://127.0.0.1:5200/abc/");
+        let from_download =
+            |url: &str| popup(&json!({ "url": url, "userGesture": true }), None, scope);
+        assert_eq!(
+            from_download("http://127.0.0.1:3000/api/reset?all=1"),
+            Some(BrowserEvent::Blocked {
+                url: "http://127.0.0.1:3000/api/reset?all=1".into(),
+                external: false,
+                downloaded: true,
+            })
+        );
+        assert!(matches!(
+            from_download("http://127.0.0.1:5200/abc/b.html"),
+            Some(BrowserEvent::Popup {
+                external: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            from_download("https://example.com/"),
+            Some(BrowserEvent::Popup { external: true, .. })
+        ));
     }
 
     #[test]

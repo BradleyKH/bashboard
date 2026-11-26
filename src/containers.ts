@@ -98,6 +98,13 @@ export function stopLogs(streamId: number): Promise<void> {
   return invoke('containers_logs_stop', { streamId });
 }
 
+/** Whether container state is on screen; a stopped engine is re-probed often only while it is. */
+export function watchContainers(watching: boolean): void {
+  invoke('containers_watch', { watching }).catch(() => {
+    // No core (a browser-only run): nothing probes.
+  });
+}
+
 export function containerStats(engine: Engine, ids: string[]): Promise<ContainerStats[]> {
   return invoke<ContainerStats[]>('containers_stats', { engine, ids });
 }

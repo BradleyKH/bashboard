@@ -65,6 +65,21 @@ describe('DebouncedSaver', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
+  it('flush waits for a save already running, then saves the newer snapshot', async () => {
+    const { saver, save, set } = setup();
+    let finish!: () => void;
+    save.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+    const first = saver.flush();
+    set(2);
+    const second = saver.flush();
+    await Promise.resolve();
+    expect(save).toHaveBeenCalledTimes(1);
+    finish();
+    await Promise.all([first, second]);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ n: 2 });
+  });
+
   it('cancel waits for a save already running', async () => {
     const { saver, save } = setup();
     let finish!: () => void;

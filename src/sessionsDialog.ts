@@ -5,7 +5,12 @@ import type { AgentId } from './agentTable';
 import { attachContextMenu, retargetContextMenu } from './contextMenu';
 import { displayPath } from './displayPath';
 import { loadingNote } from './loadingNote';
-import { listSessionHistory, onSessionHistoryChanged, type PastSession } from './sessionHistoryApi';
+import {
+  listSessionHistory,
+  onSessionHistoryChanged,
+  watchSessionHistory,
+  type PastSession,
+} from './sessionHistoryApi';
 import { sessionRow, sessionRowMenu } from './sessionHistoryRow';
 import {
   groupByAge,
@@ -81,7 +86,7 @@ export class SessionsDialog {
    * scope checkbox (checked, for a terminal's folder) and where a resume types.
    */
   open(origin: SessionsOrigin | null): void {
-    if (this.backdrop) this.close(false);
+    if (this.backdrop) this.teardown(false);
     this.origin = origin;
     this.past = null;
     this.error = null;
@@ -96,6 +101,7 @@ export class SessionsDialog {
     this.input.focus();
 
     const token = ++this.token;
+    watchSessionHistory(true).catch(() => {});
     onSessionHistoryChanged((list) => {
       if (token !== this.token) return;
       this.past = list;
@@ -126,6 +132,13 @@ export class SessionsDialog {
 
   /** Closes without touching focus; the caller of a resume focuses its own target. */
   close(restoreFocus = false): void {
+    if (!this.backdrop) return;
+    watchSessionHistory(false).catch(() => {});
+    this.teardown(restoreFocus);
+  }
+
+  /** Removes the dialog without telling the index, for a reopen that keeps it watching. */
+  private teardown(restoreFocus: boolean): void {
     if (!this.backdrop) return;
     this.token++;
     this.unlisten?.();

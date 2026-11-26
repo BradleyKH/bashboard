@@ -93,7 +93,9 @@ closes the tab, and closing the window's last pane closes the window. F11 toggle
 
 In a terminal, Ctrl+C copies the selection, and with nothing selected it goes to the shell as an
 interrupt. Ctrl+V pastes text, and with no text on the clipboard it goes to the shell, so Claude
-Code can paste an image. Ctrl+Shift+C and Ctrl+Shift+V do the same. Shift+Enter sends a newline
+Code can paste an image. Ctrl+Shift+C and Ctrl+Shift+V do the same. Pasted text loses its control
+characters other than tabs and line breaks, so text copied from a web page cannot slip in
+keystrokes. Shift+Enter sends a newline
 without submitting, for multi-line prompts in Claude Code.
 
 Each title strip starts with the kind menu, which turns the pane into another kind in place
@@ -255,7 +257,8 @@ in a new pane beside the focused one, which closes when you quit the editor. If 
 missing or will not start, the file opens in its default app and a toast says so.
 
 Runnable files never open in their default app, which would run them. On Windows, scripts,
-programs, and shortcuts (`.bat`, `.exe`, `.lnk`, `.ps1`, and the like) open in Notepad. On macOS,
+programs, and shortcuts (`.bat`, `.exe`, `.lnk`, `.ps1`, `.sh`, `.py`, and the like), and any
+file whose associated app is a shell or script host, open in Notepad. On macOS,
 apps, scripts, installers, and any file marked executable open as text in the default text editor
 (TextEdit unless you change it). On Linux, `.desktop` files, AppImages, packages, Windows programs,
 and executable files open in the default app for plain text, or not at all when there is none.
@@ -319,7 +322,7 @@ and file name rows), or a Git pane (Staged and Changes), onto an expanded termin
 pad. A terminal highlights while a path is over it; dropping pastes the paths without pressing
 Enter and focuses the terminal, and a scratch pad takes them at its caret. Paths inside the
 terminal's repo are relative, others are absolute, and paths with spaces or special characters are
-quoted for the shell. Holding a drag over a tab for half a second switches to it.
+quoted for the shell. A name holding a control character goes in only to bash, zsh, or ksh. Holding a drag over a tab for half a second switches to it.
 
 ### Pins
 
@@ -478,15 +481,20 @@ Automatic uses the remote's default branch, or else the first of `dev`, `develop
 
 After a delete or clean-up, a toast offers **Restore** for a few seconds, putting the branches back
 where they were. A right-click on a row also offers Copy name and Insert name, which types the name
-into the tab's most recent terminal.
+into the tab's most recent terminal, quoted for its shell when it holds special characters.
 
 The pane refreshes when git changes the repo, when its window regains focus, and when it comes back
 on screen; a pane in a background tab or a collapsed pane waits until it is shown again. A pane
 whose folder is outside a repo or missing shows a notice in place of its body.
 
-Opening a Git pane runs `git status` and `git diff` in the repo, and a repo's own git config can
-make those run programs (`core.fsmonitor`, diff and textconv drivers), as it can for `git` in a
-terminal. Only open Git panes on repos you trust.
+Bashboard runs `git status` and `git diff` on its own in the repos your panes sit in, for the Git
+pane, the dashboard, and the branch size meter. Those runs never start a program a repo's own git
+config names: `core.fsmonitor` is off, commit signatures are not checked, diffs skip external diff and textconv drivers, and filter
+drivers the repo defines in `.git/config` are skipped on reads (drivers in your global config, such
+as Git LFS, still run). Diffs of binary files that a textconv driver would turn into text show as
+binary. Fetch, pull, push, commit, and the other actions you take in a Git pane run with the
+repo's full config, hooks included, as `git` in a terminal does, so only take them on repos you
+trust.
 
 ### New worktree
 
@@ -520,7 +528,8 @@ fields.
   Only literal paths work. A glob, a line starting with `!`, an absolute path, or a path with `..`
   is skipped with a warning, as is a path that does not exist, is tracked by git, or is not
   gitignored. Files and folders are copied, not linked; a symlink inside a copied folder is
-  skipped.
+  skipped. A path the new worktree's checkout already holds is left as checked out, and a path
+  that runs through a symlink in the new worktree is skipped, so a copy never lands outside it.
 - **Setup script.** If the repo has a `.bashboard/setup.sh` (commit it so everyone gets it), it
   runs in the new terminal, visible, under bash. On Windows the pane opens with the Git Bash
   profile for this, whatever your default profile is. The script runs from the new worktree's
@@ -988,7 +997,8 @@ project; a container with no project is its own row. Bashboard finds the `docker
 on `PATH` at startup, so Docker Desktop or Podman has to be installed. An engine whose CLI is
 missing is left out. One that is installed but not running shows as "Docker is not running" or
 "Podman is not running", with a Start button at the right when Bashboard can start it, and
-Bashboard checks it again every 10 seconds. The section appears while
+Bashboard checks it again every 10 seconds while the section or a Containers pane is on screen,
+and less often, down to every 5 minutes, while neither is. The section appears while
 an engine is found and `dashboard.sections.containers` is on (see [Settings](settings.md#settings)).
 
 Each row shows the project's name and how many of its containers run ("1 of 2"). A project with
@@ -1056,9 +1066,9 @@ beside the Ports pane, and a right-click gives a menu like the dashboard's, with
 Type in the filter to narrow the list by port, program, command, folder, or pane name (Escape
 clears it). Tick **Started from a pane** to list only ports your panes started, and tick **Windows services** (**macOS services** on a
 Mac) to include the system's own ports, dimmed. On a Mac those are the services macOS runs for
-you, such as AirPlay Receiver on ports 5000 and 7000. Linux has no such checkbox: the daemons
-owned by root or another system account keep their sockets out of an ordinary user's sight, so
-the list holds your own programs only. Opening the pane from the dashboard on a port no pane started unticks **Started from a
+you, such as AirPlay Receiver on ports 5000 and 7000. On Linux the daemons owned by root or another
+system account keep their sockets out of an ordinary user's sight, so the list holds your own
+programs only, and **Linux services** appears only when Bashboard runs as root and can see them. Opening the pane from the dashboard on a port no pane started unticks **Started from a
 pane** for you. Any pane can also become a Ports pane from its kind menu.
 
 ## Local Browser
@@ -1095,7 +1105,8 @@ Files pane's menu for an `.html` or `.htm` file. Saving the file reloads the pag
 `localBrowser.reloadOnChange` off, a "Changed on disk" notice with a Reload button appears instead.
 
 Each file page shows a trust badge in the toolbar. **Trusted** is a file in one of your trusted
-folders, which may reach any host. **Local** is any other file on this machine, which may reach its
+folders, which may reach any host; framed by a page from a folder above the trusted one, it gets
+that page's limits. **Local** is any other file on this machine, which may reach its
 own folder, common CDN hosts, and the hosts allowed for its folder. **Downloaded** is a file Windows
 marks as downloaded from the internet, even inside a trusted folder; it is kept apart from the
 folder's other pages and can never reach a service on this machine. When a page's request to a host

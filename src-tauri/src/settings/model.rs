@@ -350,6 +350,8 @@ pub struct Terminal {
     pub done_after_seconds: u32,
     /// Shows a system notification when a terminal starts waiting while the window is unfocused.
     pub notify_when_waiting: bool,
+    /// Tells coding agents started in a pane about `bb` through their `SessionStart` hook.
+    pub announce_bb: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -482,7 +484,7 @@ impl Default for Settings {
                 },
             },
             scrollback: 10000,
-            terminal: Terminal { done_after_seconds: 30, notify_when_waiting: true },
+            terminal: Terminal { done_after_seconds: 30, notify_when_waiting: true, announce_bb: true },
             dashboard: Dashboard {
                 visible_on_start: true,
                 peek_on_waiting: true,

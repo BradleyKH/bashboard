@@ -45,10 +45,42 @@ describe('parseOsc9', () => {
 describe('parseOsc7', () => {
   it('takes a POSIX path as it is off Windows', () => {
     expect(parseOsc7('file:///Users/me/Documents/a%25b c', 'macos')).toBe('/Users/me/Documents/a%b c');
-    expect(parseOsc7('file://mac.local/Users/me//code/', 'macos')).toBe('/Users/me/code');
+    expect(parseOsc7('file://mac.local/Users/me//code/', 'macos', 'mac.local')).toBe('/Users/me/code');
     expect(parseOsc7('file:///', 'linux')).toBe('/');
     expect(parseOsc7('file://host', 'macos')).toBeNull();
     expect(parseOsc7('file:///Users/me', 'windows')).toBeNull();
+  });
+
+  it('takes an empty host, localhost, or this machine off Windows', () => {
+    expect(parseOsc7('file://localhost/home/me', 'linux')).toBe('/home/me');
+    expect(parseOsc7('file://LocalHost/home/me', 'linux')).toBe('/home/me');
+    expect(parseOsc7('file://Box/home/me', 'linux', 'box')).toBe('/home/me');
+    expect(parseOsc7('file://mac/Users/me', 'macos', 'mac.local')).toBe('/Users/me');
+    expect(parseOsc7('file://mac.local/Users/me', 'macos', 'mac')).toBe('/Users/me');
+  });
+
+  it('refuses another host off Windows', () => {
+    expect(parseOsc7('file://server/home/me', 'linux', 'box')).toBeNull();
+    expect(parseOsc7('file://evil.example/home/me', 'macos', 'mac.local')).toBeNull();
+    expect(parseOsc7('file://box/home/me', 'linux', null)).toBeNull();
+  });
+
+  it('resolves dot segments off Windows', () => {
+    expect(parseOsc7('file:///home/me/./code/../notes', 'linux')).toBe('/home/me/notes');
+    expect(parseOsc7('file:///../..', 'linux')).toBe('/');
+  });
+
+  it('refuses network automount roots off Windows', () => {
+    expect(parseOsc7('file:///net/evil.example/x/repo', 'macos')).toBeNull();
+    expect(parseOsc7('file:///net', 'linux')).toBeNull();
+    expect(parseOsc7('file:///NET/evil.example/x', 'macos')).toBeNull();
+    expect(parseOsc7('file:///Network/Servers/x', 'macos')).toBeNull();
+    expect(parseOsc7('file:///System/Volumes/Data/net/h/x', 'macos')).toBeNull();
+    expect(parseOsc7('file:///afs/cell/x', 'linux')).toBeNull();
+    expect(parseOsc7('file:///run/user/1000/gvfs/smb-share:server=h,share=s', 'linux')).toBeNull();
+    expect(parseOsc7('file:///home/me/../../net/evil.example/x', 'linux')).toBeNull();
+    expect(parseOsc7('file:///home/me/network', 'linux')).toBe('/home/me/network');
+    expect(parseOsc7('file:///netbox/x', 'linux')).toBe('/netbox/x');
   });
 
   it('maps a Git Bash /c/ path to a Windows path', () => {

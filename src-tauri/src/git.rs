@@ -320,23 +320,87 @@ fn run_with_deadline(
 pub(crate) struct Git {
     exe: PathBuf,
     root: PathBuf,
+    /// `-c` overrides that disarm the repo's own filter drivers on reads, found on first use.
+    read_overrides: OnceLock<Vec<String>>,
+}
+
+/// The filter driver names a repo defines in its own config (local or worktree scope, which
+/// includes files it pulls in), from `git config --show-scope --get-regexp` output. Global and
+/// system drivers, such as Git LFS installed for the user, are the user's own and stay.
+fn repo_filter_drivers(listing: &str) -> Vec<String> {
+    let mut drivers: Vec<String> = Vec::new();
+    for line in listing.lines() {
+        let Some((scope, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        if !matches!(scope, "local" | "worktree") {
+            continue;
+        }
+        let name = rest.split_once(' ').map_or(rest, |(n, _)| n);
+        let Some(driver) = name
+            .strip_prefix("filter.")
+            .and_then(|n| n.rsplit_once('.'))
+            .map(|(d, _)| d)
+        else {
+            continue;
+        };
+        if !driver.is_empty() && !drivers.iter().any(|d| d == driver) {
+            drivers.push(driver.to_string());
+        }
+    }
+    drivers
+}
+
+/// Empty commands make git skip a filter; `required=false` keeps it from failing instead.
+fn filter_overrides(drivers: &[String]) -> Vec<String> {
+    let mut args = Vec::new();
+    for d in drivers {
+        for (key, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            args.push("-c".to_string());
+            args.push(format!("filter.{d}.{key}={value}"));
+        }
+    }
+    args
+}
+
+/// Whether the repo at `root` may define a filter driver in its own config. A `.git` folder whose
+/// config names no filter and pulls in no other file cannot, which spares most reads a spawn.
+fn may_define_filters(root: &Path) -> bool {
+    let git_dir = root.join(".git");
+    if !git_dir.is_dir() || git_dir.join("config.worktree").exists() {
+        return true;
+    }
+    match std::fs::read_to_string(git_dir.join("config")) {
+        Ok(text) => {
+            let text = text.to_ascii_lowercase();
+            text.contains("filter") || text.contains("include")
+        }
+        Err(_) => true,
+    }
 }
 
 impl Git {
     pub(crate) fn open(settings: &SettingsState, root: &str) -> Result<Self, String> {
         let root = check_root(root)?;
-        Ok(Self {
-            exe: locate_git(settings)?,
+        Ok(Self::new(locate_git(settings)?, root))
+    }
+
+    fn new(exe: PathBuf, root: PathBuf) -> Self {
+        Self {
+            exe,
             root,
-        })
+            read_overrides: OnceLock::new(),
+        }
     }
 
     /// The same git executable run in another folder.
     pub(crate) fn at(&self, root: PathBuf) -> Self {
-        Self {
-            exe: self.exe.clone(),
-            root,
-        }
+        Self::new(self.exe.clone(), root)
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -348,11 +412,23 @@ impl Git {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        let mut cmd = self.base_command(read);
+        if read {
+            cmd.args(self.read_overrides());
+        }
+        cmd.args(args);
+        cmd
+    }
+
+    /// Git with the settings every run shares. The app reads on its own in any folder a pane
+    /// enters, including an untrusted repo, so no read may start a program named by that repo's
+    /// config: fsmonitor is off here, reads skip signature checks (`gpg.program`) and disarm
+    /// filter drivers, and diffs pass `--no-ext-diff --no-textconv`.
+    fn base_command(&self, read: bool) -> Command {
         let mut cmd = Command::new(&self.exe);
         cmd.arg("-C")
             .arg(&self.root)
-            .args(["-c", "core.quotePath=false"])
-            .args(args)
+            .args(["-c", "core.quotePath=false", "-c", "core.fsmonitor=false"])
             .env("GIT_TERMINAL_PROMPT", "0")
             // Paths from the pane are file names, not pathspec patterns.
             .env("GIT_LITERAL_PATHSPECS", "1");
@@ -360,10 +436,29 @@ impl Git {
             // Without this a status refresh takes the index lock and can make a git command
             // Claude runs at the same moment fail.
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
+            // A repo's `log.showSignature` would make log and show run its `gpg.program`.
+            cmd.args(["-c", "log.showSignature=false"]);
         }
         // No console flashing for each git run, and no AppImage libraries in git.
         crate::child_process::prepare(&mut cmd);
         cmd
+    }
+
+    fn read_overrides(&self) -> &[String] {
+        self.read_overrides.get_or_init(|| {
+            if !may_define_filters(&self.root) {
+                return Vec::new();
+            }
+            let mut cmd = self.base_command(true);
+            cmd.args(["config", "--show-scope", "--get-regexp", r"^filter\."]);
+            // Exit code 1 means no filter is configured anywhere.
+            match self.exec(cmd, None, None) {
+                Ok(out) if out.ok => {
+                    filter_overrides(&repo_filter_drivers(&String::from_utf8_lossy(&out.stdout)))
+                }
+                _ => Vec::new(),
+            }
+        })
     }
 
     fn exec(
@@ -684,13 +779,14 @@ impl Git {
                 "--no-index",
                 "--no-color",
                 "--no-ext-diff",
+                "--no-textconv",
                 "--",
                 "/dev/null",
             ];
             let args: Vec<&OsStr> = args.iter().map(OsStr::new).chain([p]).collect();
             return self.capped(&args, &[1]);
         }
-        let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff"]
+        let mut args: Vec<&OsStr> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv"]
             .iter()
             .map(OsStr::new)
             .collect();
@@ -727,6 +823,7 @@ impl Git {
             "show",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
             "--format=fuller",
             hash,
             "--",
@@ -975,7 +1072,7 @@ pub(crate) mod test_support {
         sh(&root, &["init", "-q", "-b", "main"]);
         configure(&root);
         Repo {
-            git: Git { exe: exe(), root },
+            git: Git::new(exe(), root),
             remotes: RefCell::new(Vec::new()),
         }
     }
@@ -1030,6 +1127,123 @@ mod tests {
 
     fn paths(entries: &[GitFileEntry]) -> Vec<&str> {
         entries.iter().map(|e| e.path.as_str()).collect()
+    }
+
+    #[test]
+    fn git_repo_filter_drivers_keep_only_repo_scopes() {
+        let listing = "global\tfilter.lfs.clean git-lfs clean -- %f\n\
+                       local\tfilter.evil.clean sh -c x\n\
+                       local\tfilter.evil.required true\n\
+                       worktree\tfilter.a.b.process run\n\
+                       command\tfilter.cmd.clean y\n";
+        assert_eq!(repo_filter_drivers(listing), ["evil", "a.b"]);
+        let args = filter_overrides(&["evil".to_string()]);
+        assert!(args.contains(&"filter.evil.clean=".to_string()));
+        assert!(args.contains(&"filter.evil.process=".to_string()));
+        assert!(args.contains(&"filter.evil.required=false".to_string()));
+    }
+
+    /// Appends raw text to the repo's `.git/config`.
+    fn append_config(g: &Git, text: &str) {
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(g.root.join(".git").join("config"))
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+
+    #[test]
+    fn git_reads_never_run_the_repo_fsmonitor() {
+        let g = repo("fsmonitor");
+        commit_file(&g, "a.txt", "one\n", "init");
+        append_config(&g, "[core]\n\tfsmonitor = \"touch .git/fsmonitor-ran\"\n");
+        let marker = g.root.join(".git").join("fsmonitor-ran");
+        // A plain git run does start the hook, so the check below means something.
+        sh(&g.root, &["status", "--porcelain"]);
+        assert!(
+            marker.exists(),
+            "plain git status should run the fsmonitor hook"
+        );
+        fs::remove_file(&marker).unwrap();
+        write(&g, "a.txt", "two\n");
+        g.status().unwrap();
+        g.diff("a.txt", false).unwrap();
+        assert!(
+            !marker.exists(),
+            "the app's git ran the repo's fsmonitor hook"
+        );
+    }
+
+    #[test]
+    fn git_reads_never_run_repo_filter_drivers() {
+        let g = repo("filter");
+        write(&g, ".gitattributes", "*.txt filter=evil\n");
+        commit_file(&g, "a.txt", "one\n", "init");
+        append_config(
+            &g,
+            "[filter \"evil\"]\n\tclean = \"touch .git/filter-ran; cat\"\n\trequired = true\n",
+        );
+        let marker = g.root.join(".git").join("filter-ran");
+        write(&g, "a.txt", "two\n");
+        sh(&g.root, &["status", "--porcelain"]);
+        assert!(
+            marker.exists(),
+            "plain git status should run the clean filter"
+        );
+        fs::remove_file(&marker).unwrap();
+        write(&g, "a.txt", "three\n");
+        let fresh = g.at(g.root.clone());
+        let status = fresh.status().unwrap();
+        assert_eq!(paths(&status.unstaged), ["a.txt"]);
+        fresh.diff("a.txt", false).unwrap();
+        assert!(
+            !marker.exists(),
+            "the app's git ran the repo's clean filter"
+        );
+    }
+
+    #[test]
+    fn git_reads_never_run_the_repo_gpg_program() {
+        let g = repo("gpgsig");
+        commit_file(&g, "a.txt", "one\n", "init");
+        let tree = sh(&g.root, &["rev-parse", "HEAD^{tree}"]);
+        let raw = format!(
+            "tree {tree}\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\
+             gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nsigned\n"
+        );
+        fs::write(g.root.join(".git").join("signed-commit"), raw).unwrap();
+        let hash = sh(
+            &g.root,
+            &["hash-object", "-t", "commit", "-w", "--literally", ".git/signed-commit"],
+        );
+        sh(&g.root, &["update-ref", "refs/heads/main", &hash]);
+        let script = g.root.join(".git").join("gpg.sh");
+        fs::write(&script, "#!/bin/sh\ntouch \"$(dirname \"$0\")/gpg-ran\"\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let program = script.to_string_lossy().replace('\\', "/");
+        append_config(
+            &g,
+            &format!("[log]\n\tshowSignature = true\n[gpg]\n\tprogram = \"{program}\"\n"),
+        );
+        let marker = g.root.join(".git").join("gpg-ran");
+        // A plain git log does start the program, so the check below means something.
+        let _ = Command::new(exe())
+            .arg("-C")
+            .arg(&g.root)
+            .args(["log", "-1", "--format=%H"])
+            .output()
+            .unwrap();
+        assert!(marker.exists(), "plain git log should run gpg.program");
+        fs::remove_file(&marker).unwrap();
+        g.log(5).unwrap();
+        g.show(&hash).unwrap();
+        assert!(!marker.exists(), "the app's git ran the repo's gpg.program");
     }
 
     #[test]

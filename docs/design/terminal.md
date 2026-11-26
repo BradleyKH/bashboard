@@ -165,6 +165,12 @@ One `TerminalPane` per terminal: an xterm `Terminal` with fit, WebGL, Unicode 11
 addons, bound to one pty. Font defaults to the bundled `JetBrainsMono Nerd Font Mono` (3.16),
 with `Cascadia Mono` as the fallback, 14 px.
 
+**Pastes.** Every paste into a terminal (the Paste key, the browser's own paste event, Insert path
+and Insert name, a scratch pad's Send) goes through `sanitizePaste` (`pasteSanitize.ts`), which
+drops ESC and the other C0 controls except tab, LF, and CR, DEL, and the C1 controls. A pasted ESC
+could end bracketed paste early (`ESC[201~`), and the control keys after it would run a command
+without Enter.
+
 **WebGL context budget.** Chromium allows roughly 16 live WebGL contexts per page, and the backdrop uses
 one while the Swirling Lights or Galaxy style is mounted (none under the 2D styles or None). Only expanded terminals in the active tab count: each uses the WebGL renderer until 8 are
 on screen, and past that, newly shown ones use the DOM renderer. Collapsing a terminal, or
@@ -281,7 +287,12 @@ including the Files pane's Insert path. A path inside `baseRoot` is relative wit
 `.` for the root itself, and otherwise absolute. Git Bash, PowerShell, and Claude Code get forward
 slashes; Command Prompt without Claude Code gets backslashes, on relative paths too. A path with any character outside `A-Z a-z 0-9 . _ - /
 : @ +` is quoted for the profile (single quotes in Git Bash and PowerShell, double quotes in
-Command Prompt). Paths are joined by spaces and the text ends with a space. A drop's `baseRoot` is
+Command Prompt). PowerShell doubles its typographic single quotes (U+2018 to U+201B) as well as
+the ASCII one, since any of them ends its string. A control character in a name would still reach
+the shell as a keystroke inside quotes, so bash, zsh, and ksh profiles get that path in ANSI-C
+quoting (`$'...'`, the control characters as three-digit octal UTF-8 bytes), and any other profile refuses
+the insertion with a toast, as Command Prompt does for a double quote in a branch name. Paths are
+joined by spaces and the text ends with a space. A drop's `baseRoot` is
 the target terminal's repo; Insert path uses the Files pane's root.
 
 ## 4.8 Terminal status

@@ -231,25 +231,87 @@ fn include_path(line: &str) -> Result<String, String> {
     Ok(rel)
 }
 
-/// Copies a file or folder tree, skipping symbolic links, which could point anywhere.
+/// Creates the folders of `rel` under `dest` one at a time, refusing any that is already a
+/// symbolic link: the new worktree is checked out from the base commit, which can track a link
+/// at a path `.worktreeinclude` names and so redirect the copy outside the worktree.
+fn safe_parent(dest: &Path, rel: &Path) -> Result<(), String> {
+    let mut dir = dest.to_path_buf();
+    let Some(parent) = rel.parent() else {
+        return Ok(());
+    };
+    for part in parent.components() {
+        dir.push(part);
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!("{} is a link in the new worktree", display(&dir)));
+            }
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(format!("{} is not a folder", display(&dir))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&dir).map_err(|e| format!("{}: {e}", display(&dir)))?;
+            }
+            Err(e) => return Err(format!("{}: {e}", display(&dir))),
+        }
+    }
+    Ok(())
+}
+
+/// Copies a file or folder tree, skipping symbolic links on either side, which could point
+/// anywhere, and never replacing a file the new worktree's checkout already put there.
 fn copy_tree(from: &Path, to: &Path, warnings: &mut Vec<String>) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
         warnings.push(format!("{INCLUDE_FILE}: skipped link {}", display(from)));
         return Ok(());
     }
+    let existing = match fs::symlink_metadata(to) {
+        Ok(m) => Some(m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    if existing
+        .as_ref()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        warnings.push(format!(
+            "{INCLUDE_FILE}: skipped {}: a link in the new worktree",
+            display(to)
+        ));
+        return Ok(());
+    }
     if meta.is_dir() {
-        fs::create_dir_all(to)?;
+        match existing {
+            Some(m) if !m.is_dir() => {
+                warnings.push(format!(
+                    "{INCLUDE_FILE}: skipped {}: a file in the new worktree",
+                    display(to)
+                ));
+                return Ok(());
+            }
+            Some(_) => {}
+            None => fs::create_dir(to)?,
+        }
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()), warnings)?;
         }
         return Ok(());
     }
-    if let Some(dir) = to.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    fs::copy(from, to).map(|_| ())
+    // create_new fails on any existing path, a dangling link included, so the write cannot
+    // follow a link that appears after the check above.
+    let mut out = match fs::OpenOptions::new().write(true).create_new(true).open(to) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            warnings.push(format!(
+                "{INCLUDE_FILE}: skipped {}: already in the new worktree",
+                display(to)
+            ));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    std::io::copy(&mut fs::File::open(from)?, &mut out)?;
+    out.set_permissions(meta.permissions())
 }
 
 /// Copies each literal path `.worktreeinclude` lists from the main worktree into `dest`, when it
@@ -295,6 +357,10 @@ pub(crate) fn copy_includes(main: &Git, dest: &Path, warnings: &mut Vec<String>)
             .map(|o| o.ok);
         if !ignored.unwrap_or(false) {
             warnings.push(format!("{INCLUDE_FILE}: skipped {rel}: not gitignored"));
+            continue;
+        }
+        if let Err(e) = safe_parent(dest, Path::new(&rel)) {
+            warnings.push(format!("{INCLUDE_FILE}: skipped {rel}: {e}"));
             continue;
         }
         match copy_tree(&source, &dest.join(&rel), warnings) {
@@ -539,6 +605,57 @@ pub(crate) mod tests {
                 .contains("inside the repo")
         );
         assert!(include_path("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn worktree_include_copy_never_replaces_a_checked_out_path() {
+        let src = temp_dir("wt-inc-src");
+        let dest = temp_dir("wt-inc-dest");
+        fs::write(src.join(".env"), "secret").unwrap();
+        fs::create_dir(src.join("cfg")).unwrap();
+        fs::write(src.join("cfg").join("local.json"), "{}").unwrap();
+        fs::write(dest.join(".env"), "tracked").unwrap();
+        fs::write(dest.join("cfg"), "a file, not a folder").unwrap();
+        let mut warnings = Vec::new();
+        copy_tree(&src.join(".env"), &dest.join(".env"), &mut warnings).unwrap();
+        assert_eq!(fs::read_to_string(dest.join(".env")).unwrap(), "tracked");
+        copy_tree(&src.join("cfg"), &dest.join("cfg"), &mut warnings).unwrap();
+        assert!(safe_parent(&dest, Path::new("cfg/local.json")).is_err());
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(safe_parent(&dest, Path::new("new/deep/file")).is_ok());
+        assert!(dest.join("new").join("deep").is_dir());
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn worktree_include_copy_refuses_links_in_the_new_worktree() {
+        let src = temp_dir("wt-link-src");
+        let dest = temp_dir("wt-link-dest");
+        let outside = temp_dir("wt-link-outside");
+        fs::write(src.join(".env"), "secret").unwrap();
+        fs::create_dir(src.join("cfg")).unwrap();
+        fs::write(src.join("cfg").join("x"), "secret").unwrap();
+        fs::write(outside.join("victim"), "keep").unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(outside.join("victim"), dest.join(".env"))
+            .and_then(|_| std::os::unix::fs::symlink(&outside, dest.join("cfg")));
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(outside.join("victim"), dest.join(".env"))
+            .and_then(|_| std::os::windows::fs::symlink_dir(&outside, dest.join("cfg")));
+        // Windows makes links only with Developer Mode or elevation.
+        if made.is_ok() {
+            let mut warnings = Vec::new();
+            copy_tree(&src.join(".env"), &dest.join(".env"), &mut warnings).unwrap();
+            copy_tree(&src.join("cfg"), &dest.join("cfg"), &mut warnings).unwrap();
+            assert!(safe_parent(&dest, Path::new("cfg/x")).is_err());
+            assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "keep");
+            assert!(!outside.join("x").exists());
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+        }
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]

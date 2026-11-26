@@ -70,8 +70,11 @@ terminal status uses (4.8); cmd and PowerShell report it from their prompts (3.1
 new panes start in the folder the focused pane's shell started in. OSC 9;9, and on Windows OSC 7,
 are taken only for a drive-letter path: any program's output can send one, and the folder is
 probed on disk as it arrives, so a UNC path would have Windows authenticate to that host over
-SMB. A pane in a network share keeps its last local folder. Off Windows, OSC 7 takes any absolute
-path.
+SMB. A pane in a network share keeps its last local folder. Off Windows, OSC 7 is taken only when
+its host is empty, `localhost`, or this machine (a shell over ssh reports its own host), with `.`
+and `..` resolved, and never under a network automount root (`/net`, `/Network`, `/afs`, GVfs
+under `/run/user/<uid>/gvfs`), where looking up the folder would make the automounter contact the
+host the path names.
 
 ## 4.3 Collapsing
 

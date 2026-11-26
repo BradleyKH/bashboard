@@ -10,19 +10,25 @@
 //! 3.28). The overlay also keeps each session's
 //! `transcript_path`, which the transcript reader uses to find the session's JSONL file.
 
+mod http;
+
 use std::{
     collections::{HashMap, HashSet},
-    io::Read,
+    net::TcpListener,
     panic::{self, AssertUnwindSafe},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+use tiny_http::Method;
 
+use self::http::Request;
 use crate::lock::LockExt;
 use crate::usage::{self, UsageWindow};
 use crate::{agents::AgentId, ci, cli, hook_client, pty::Ptys, roster, size_route, transcript, worktree_route};
@@ -30,6 +36,11 @@ use crate::{agents::AgentId, ci, cli, hook_client, pty::Ptys, roster, size_route
 const MAX_BODY: usize = hook_client::MAX_BODY;
 const MAX_CLI_BODY: usize = 1024 * 1024;
 const MAX_CI_BODY: usize = 64 * 1024;
+/// Connections read at once; past this a new one is answered 503, so stalled clients cannot
+/// pile up threads.
+const MAX_CONNECTIONS: usize = 32;
+/// Time a client gets to send its whole request, head and body.
+const READ_DEADLINE: Duration = Duration::from_secs(10);
 /// Longest waiting reason kept, in characters.
 const MAX_WAITING_MESSAGE: usize = 200;
 
@@ -169,31 +180,35 @@ pub fn init(app: &AppHandle) {
             return;
         }
     };
-    let server = match Server::http("127.0.0.1:0") {
-        Ok(s) => s,
+    let listener = match TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(l) => l,
         Err(e) => {
             eprintln!("hooks: could not bind receiver: {e}");
             return;
         }
     };
-    let Some(addr) = server.server_addr().to_ip() else {
-        eprintln!("hooks: receiver has no IP address");
-        return;
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("hooks: receiver has no address: {e}");
+            return;
+        }
     };
     let url = format!("http://127.0.0.1:{}", addr.port());
     let _ = app.state::<Hooks>().endpoint.set((url, token.clone()));
 
     let app = app.clone();
+    let pane_app = app.clone();
     thread::spawn(move || {
         serve(
-            &server,
+            listener,
             &token,
             |ev| {
                 apply(&mut app.state::<Hooks>().overlay.lock_or_recover(), &ev);
                 let _ = app.emit("sessions://hook", ev);
                 roster::refresh(&app);
             },
-            |id| app.state::<Ptys>().contains(id),
+            move |id| pane_app.state::<Ptys>().contains(id),
             |cmd| {
                 let _ = app.emit("cli://command", cmd);
             },
@@ -229,55 +244,167 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn header<'a>(headers: &'a [Header], name: &'static str) -> Option<&'a str> {
-    headers.iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
-}
-
-/// Answers requests until the server shuts down, passing each accepted hook event to
+/// Answers requests until the listener fails, passing each accepted hook event to
 /// `on_event`, each accepted `/cli` command to `on_cli`, and each accepted `/ci`, `/size`, or
 /// `/worktree` request, unanswered, to `on_ci`, which must answer it off this thread, and each
 /// accepted `/usage` report to `on_usage`. `pane_live` says whether a pty id belongs to
-/// a running pane. Nothing here waits on the front end or a forge.
+/// a running pane. Nothing here waits on the front end, a forge, or a client: connections are
+/// read on threads of their own and only complete, admitted requests reach this loop.
 fn serve(
-    server: &Server,
+    listener: TcpListener,
     token: &str,
     mut on_event: impl FnMut(HookEvent),
-    pane_live: impl Fn(u32) -> bool,
+    pane_live: impl Fn(u32) -> bool + Send + Sync + 'static,
     mut on_cli: impl FnMut(cli::CliCommand),
     mut on_ci: impl FnMut(Request, Vec<u8>),
     mut on_usage: impl FnMut(StatusLineReport),
 ) {
-    for req in server.incoming_requests() {
+    let pane_live = Arc::new(pane_live);
+    let (tx, rx) = mpsc::channel();
+    {
+        let token: Arc<str> = token.into();
+        let pane_live = Arc::clone(&pane_live);
+        thread::spawn(move || accept(listener, token, pane_live, tx));
+    }
+    for (req, body) in rx {
         // A request whose handling panics is dropped unanswered instead of ending this loop,
         // which would silence every later hook event and `bb` command.
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            answer(req, token, &mut on_event, &pane_live, &mut on_cli, &mut on_ci, &mut on_usage)
+            answer(req, body, token, &mut on_event, &*pane_live, &mut on_cli, &mut on_ci, &mut on_usage)
         }));
     }
+}
+
+/// Releases a connection's place in the `MAX_CONNECTIONS` count when dropped.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn accept<F: Fn(u32) -> bool + Send + Sync + 'static>(
+    listener: TcpListener,
+    token: Arc<str>,
+    pane_live: Arc<F>,
+    tx: mpsc::Sender<(Request, Vec<u8>)>,
+) {
+    let open = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Accept errors such as running out of handles tend to repeat; don't spin on them.
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            open.fetch_sub(1, Ordering::SeqCst);
+            http::refuse_busy(stream);
+            continue;
+        }
+        let slot = Slot(Arc::clone(&open));
+        let (token, pane_live, tx) = (Arc::clone(&token), Arc::clone(&pane_live), tx.clone());
+        // The slot moves into the closure, so a failed spawn still releases it.
+        let _ = thread::Builder::new().name("hooks-conn".into()).spawn(move || {
+            let _slot = slot;
+            let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                if let Some(admitted) = receive(stream, &token, &*pane_live) {
+                    let _ = tx.send(admitted);
+                }
+            }));
+        });
+    }
+}
+
+/// Reads one request under `READ_DEADLINE`. A request is admitted from its head before any
+/// of its body is read; a rejection is answered here and its body never buffered.
+fn receive(stream: std::net::TcpStream, token: &str, pane_live: &impl Fn(u32) -> bool) -> Option<(Request, Vec<u8>)> {
+    let deadline = Instant::now() + READ_DEADLINE;
+    let mut req = match http::read_head(stream, deadline) {
+        Ok(req) => req,
+        Err((stream, e)) => {
+            if let Some(code) = e.status() {
+                http::reject_stream(stream, code);
+            }
+            return None;
+        }
+    };
+    if let Err((code, json)) = admit(token, &req, pane_live) {
+        match json {
+            Some(json) => req.reject(code, Some("application/json"), json.as_bytes()),
+            None => req.reject(code, None, b""),
+        }
+        return None;
+    }
+    match req.read_body(deadline) {
+        Ok(body) => Some((req, body)),
+        Err(_) => {
+            req.reject(408, None, b"");
+            None
+        }
+    }
+}
+
+/// Decides from the head alone whether a request's body is worth reading: the same method,
+/// token, pane, and declared-size checks, in the same order and with the same answers, that
+/// the route's handler makes once it has the body.
+fn admit(token: &str, req: &Request, pane_live: &impl Fn(u32) -> bool) -> Result<(), (u16, Option<String>)> {
+    let path = route(req);
+    let declared = declared_len(req);
+    let token_header = req.header("X-Bashboard-Token");
+    let pane_header = req.header("X-Bashboard-Pane");
+    if is_ci_route(path) {
+        return check_ci(token, req.method(), token_header, pane_header, &[], declared, pane_live)
+            .map_err(|(code, msg)| (code, Some(serde_json::json!({ "error": msg }).to_string())));
+    }
+    let cap = match path {
+        "/hook" | "/usage" => MAX_BODY,
+        "/cli" => MAX_CLI_BODY,
+        _ => return Err((404, None)),
+    };
+    if *req.method() != Method::Post {
+        return Err((404, None));
+    }
+    if !token_header.is_some_and(|t| token_matches(token, t)) {
+        return Err((403, None));
+    }
+    if path == "/cli" && !pane_header.and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(pane_live) {
+        return Err((404, None));
+    }
+    if declared.is_some_and(|n| n > cap) {
+        return Err((413, None));
+    }
+    Ok(())
+}
+
+fn declared_len(req: &Request) -> Option<usize> {
+    req.content_length().map(|n| usize::try_from(n).unwrap_or(usize::MAX))
 }
 
 fn route(req: &Request) -> &str {
     req.url().split('?').next().unwrap_or("")
 }
 
+/// `/size` and `/worktree` share `/ci`'s admission and handoff; the handler in `init` tells
+/// them apart.
+fn is_ci_route(path: &str) -> bool {
+    path == "/ci" || path == "/size" || path == "/worktree"
+}
+
 /// The calling pane of an admitted `/ci`-style request, whose admission checked the header
 /// names a live pane.
 fn pane_of(req: &Request) -> u32 {
-    header(req.headers(), "X-Bashboard-Pane")
-        .and_then(|p| p.trim().parse::<u32>().ok())
-        .unwrap_or_default()
+    req.header("X-Bashboard-Pane").and_then(|p| p.trim().parse::<u32>().ok()).unwrap_or_default()
 }
 
 fn respond_json(req: Request, code: u16, json: &serde_json::Value) {
-    let mut resp = Response::from_string(json.to_string()).with_status_code(StatusCode(code));
-    if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
-        resp.add_header(h);
-    }
-    let _ = req.respond(resp);
+    req.respond(code, Some("application/json"), json.to_string().as_bytes());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn answer(
-    mut req: Request,
+    req: Request,
+    body: Vec<u8>,
     token: &str,
     on_event: &mut impl FnMut(HookEvent),
     pane_live: &impl Fn(u32) -> bool,
@@ -286,30 +413,13 @@ fn answer(
     on_usage: &mut impl FnMut(StatusLineReport),
 ) {
     let path = route(&req).to_string();
-    let is_cli = path == "/cli";
-    // `/size` and `/worktree` share `/ci`'s admission and handoff; the handler in `init` tells
-    // them apart.
-    let is_ci = path == "/ci" || path == "/size" || path == "/worktree";
-    let cap = if is_cli {
-        MAX_CLI_BODY
-    } else if is_ci {
-        MAX_CI_BODY
-    } else {
-        MAX_BODY
-    };
-    let content_length = req.body_length();
-    let mut body = Vec::new();
-    // An oversized declared length is rejected without reading; otherwise read one byte
-    // past the cap so an undeclared or understated length still trips the limit.
-    if content_length.is_none_or(|n| n <= cap) {
-        let _ = req.as_reader().take(cap as u64 + 1).read_to_end(&mut body);
-    }
-    if is_ci {
+    let content_length = declared_len(&req);
+    if is_ci_route(&path) {
         match check_ci(
             token,
             req.method(),
-            header(req.headers(), "X-Bashboard-Token"),
-            header(req.headers(), "X-Bashboard-Pane"),
+            req.header("X-Bashboard-Token"),
+            req.header("X-Bashboard-Pane"),
             &body,
             content_length,
             pane_live,
@@ -323,23 +433,23 @@ fn answer(
         let (code, report) = handle_usage(
             token,
             req.method(),
-            header(req.headers(), "X-Bashboard-Token"),
-            header(req.headers(), "X-Bashboard-Agent"),
+            req.header("X-Bashboard-Token"),
+            req.header("X-Bashboard-Agent"),
             &body,
             content_length,
         );
         if let Some(report) = report {
             on_usage(report);
         }
-        let _ = req.respond(Response::empty(StatusCode(code)));
+        req.respond(code, None, b"");
         return;
     }
-    if is_cli {
+    if path == "/cli" {
         let (code, error, cmd) = handle_cli(
             token,
             req.method(),
-            header(req.headers(), "X-Bashboard-Token"),
-            header(req.headers(), "X-Bashboard-Pane"),
+            req.header("X-Bashboard-Token"),
+            req.header("X-Bashboard-Pane"),
             &body,
             content_length,
             pane_live,
@@ -347,26 +457,20 @@ fn answer(
         if let Some(cmd) = cmd {
             on_cli(cmd);
         }
-        let _ = match error {
-            Some(json) => {
-                let mut resp = Response::from_string(json).with_status_code(StatusCode(code));
-                if let Ok(h) = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]) {
-                    resp.add_header(h);
-                }
-                req.respond(resp)
-            }
-            None => req.respond(Response::empty(StatusCode(code))),
-        };
+        match error {
+            Some(json) => req.respond(code, Some("application/json"), json.as_bytes()),
+            None => req.respond(code, None, b""),
+        }
         return;
     }
     let (code, ev) = handle(
         token,
         req.method(),
         req.url(),
-        header(req.headers(), "X-Bashboard-Token"),
-        header(req.headers(), "X-Bashboard-Pane"),
-        header(req.headers(), "X-Bashboard-Agent"),
-        header(req.headers(), "X-Bashboard-Event"),
+        req.header("X-Bashboard-Token"),
+        req.header("X-Bashboard-Pane"),
+        req.header("X-Bashboard-Agent"),
+        req.header("X-Bashboard-Event"),
         &body,
         content_length,
         now_ms(),
@@ -374,7 +478,7 @@ fn answer(
     if let Some(ev) = ev {
         on_event(ev);
     }
-    let _ = req.respond(Response::empty(StatusCode(code)));
+    req.respond(code, None, b"");
 }
 
 /// Equal-length strings are compared without early exit so timing does not reveal a prefix.
@@ -650,7 +754,7 @@ fn copilot_needs_input(notification_type: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpStream;
 
     const TOKEN: &str = "abc123";
@@ -1127,10 +1231,10 @@ mod tests {
 
     #[test]
     fn serves_over_loopback() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        thread::spawn(move || serve(&server, TOKEN, |ev| tx.send(ev).unwrap(), |_| false, |_| {}, |_, _| {}, |_| {}));
+        thread::spawn(move || serve(server, TOKEN, |ev| tx.send(ev).unwrap(), |_| false, |_| {}, |_, _| {}, |_| {}));
 
         assert!(raw_post(addr, TOKEN).starts_with("HTTP/1.1 204"));
         assert_eq!(rx.recv().unwrap().hook_event_name, "Stop");
@@ -1172,12 +1276,12 @@ mod tests {
 
     #[test]
     fn serves_usage_over_loopback() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             serve(
-                &server,
+                server,
                 TOKEN,
                 |_| panic!("/usage must not reach the /hook path"),
                 |_| false,
@@ -1290,11 +1394,11 @@ mod tests {
 
     #[test]
     fn serves_cli_over_loopback() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            serve(&server, TOKEN, |_| {}, |id| id == 5, |cmd| tx.send(cmd).unwrap(), |_, _| {}, |_| {})
+            serve(server, TOKEN, |_| {}, |id| id == 5, |cmd| tx.send(cmd).unwrap(), |_, _| {}, |_| {})
         });
         let dir = temp_repo("loopback");
         let send = |token: &str, pane: &str, body: &str| {
@@ -1370,13 +1474,13 @@ mod tests {
 
     #[test]
     fn ci_is_handed_off_not_answered_inline() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             serve(
-                &server,
+                server,
                 TOKEN,
                 |ev| ev_tx.send(ev).unwrap(),
                 |id| id == 5,
@@ -1412,12 +1516,12 @@ mod tests {
 
     #[test]
     fn size_is_admitted_and_handed_off_like_ci() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             serve(
-                &server,
+                server,
                 TOKEN,
                 |_| {},
                 |id| id == 5,
@@ -1448,12 +1552,12 @@ mod tests {
 
     #[test]
     fn worktree_is_admitted_and_handed_off_like_ci() {
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             serve(
-                &server,
+                server,
                 TOKEN,
                 |_| {},
                 |id| id == 5,
@@ -1481,5 +1585,115 @@ mod tests {
         route_send(addr, "/worktree", TOKEN, "9", "{}").read_to_string(&mut no_pane).unwrap();
         assert!(no_pane.starts_with("HTTP/1.1 404"), "{no_pane}");
         assert!(rx.try_recv().is_err());
+    }
+
+    fn send_head(addr: std::net::SocketAddr, head: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream
+    }
+
+    fn read_all(mut stream: TcpStream) -> String {
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        response
+    }
+
+    #[test]
+    fn huge_declared_lengths_are_refused_unread() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || serve(server, TOKEN, |ev| tx.send(ev).unwrap(), |id| id == 5, |_| {}, |_, _| {}, |_| {}));
+        // 16 TiB: buffering or zero-filling it would abort the process.
+        let huge = 17_592_186_044_416u64;
+        let head = |path: &str, token: &str| {
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: a\r\nX-Bashboard-Token: {token}\r\nX-Bashboard-Pane: 5\r\n\
+                 Content-Length: {huge}\r\n\r\n"
+            )
+        };
+        assert!(read_all(send_head(addr, &head("/hook", TOKEN))).starts_with("HTTP/1.1 413"));
+        assert!(read_all(send_head(addr, &head("/hook", "wrong!"))).starts_with("HTTP/1.1 403"));
+        assert!(read_all(send_head(addr, &head("/nowhere", TOKEN))).starts_with("HTTP/1.1 404"));
+        assert!(read_all(send_head(addr, &head("/cli", TOKEN))).starts_with("HTTP/1.1 413"));
+        let ci = read_all(send_head(addr, &head("/ci", TOKEN)));
+        assert!(ci.starts_with("HTTP/1.1 413"), "{ci}");
+        assert!(ci.contains(r#"{"error":"request body too large"}"#), "{ci}");
+        let chunked = "POST /hook HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert!(read_all(send_head(addr, chunked)).starts_with("HTTP/1.1 411"));
+        // The receiver is still up.
+        assert!(raw_post(addr, TOKEN).starts_with("HTTP/1.1 204"));
+        assert_eq!(rx.recv().unwrap().hook_event_name, "Stop");
+    }
+
+    #[test]
+    fn a_stalled_body_does_not_hold_up_other_requests() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || serve(server, TOKEN, |ev| tx.send(ev).unwrap(), |_| false, |_| {}, |_, _| {}, |_| {}));
+        // Admitted headers and then a body that never comes, beside a head that never ends.
+        let _stalled = send_head(
+            addr,
+            &format!("POST /hook HTTP/1.1\r\nHost: a\r\nX-Bashboard-Token: {TOKEN}\r\nContent-Length: 4096\r\n\r\n{{"),
+        );
+        let _half_head = send_head(addr, "POST /hook HTTP/1.1\r\nHost: a\r\n");
+        let started = std::time::Instant::now();
+        assert!(raw_post(addr, TOKEN).starts_with("HTTP/1.1 204"));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().hook_event_name, "Stop");
+        assert!(started.elapsed() < READ_DEADLINE);
+    }
+
+    #[test]
+    fn a_body_split_across_writes_is_read_whole() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || serve(server, TOKEN, |ev| tx.send(ev).unwrap(), |_| false, |_| {}, |_, _| {}, |_| {}));
+        let body = format!(r#"{{"session_id":"s1","hook_event_name":"Stop","pad":"{}"}}"#, "x".repeat(4000));
+        let (first, rest) = body.split_at(10);
+        let mut stream = send_head(
+            addr,
+            &format!(
+                "POST /hook HTTP/1.1\r\nHost: a\r\nX-Bashboard-Token: {TOKEN}\r\nContent-Length: {}\r\n\r\n{first}",
+                body.len()
+            ),
+        );
+        thread::sleep(std::time::Duration::from_millis(100));
+        stream.write_all(rest.as_bytes()).unwrap();
+        assert!(read_all(stream).starts_with("HTTP/1.1 204"));
+        assert_eq!(rx.recv().unwrap().hook_event_name, "Stop");
+    }
+
+    #[test]
+    fn expect_continue_gets_its_interim_answer() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || serve(server, TOKEN, |ev| tx.send(ev).unwrap(), |_| false, |_| {}, |_, _| {}, |_| {}));
+        let body = r#"{"session_id":"s1","hook_event_name":"Stop"}"#;
+        let mut stream = send_head(
+            addr,
+            &format!(
+                "POST /hook HTTP/1.1\r\nHost: a\r\nX-Bashboard-Token: {TOKEN}\r\nExpect: 100-continue\r\n\
+                 Content-Length: {}\r\n\r\n",
+                body.len()
+            ),
+        );
+        let mut interim = [0u8; 25];
+        stream.read_exact(&mut interim).unwrap();
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        stream.write_all(body.as_bytes()).unwrap();
+        assert!(read_all(stream).starts_with("HTTP/1.1 204"));
+        assert_eq!(rx.recv().unwrap().hook_event_name, "Stop");
+
+        // A rejected head gets its final answer, not an invitation to send the body.
+        let refused = read_all(send_head(
+            addr,
+            "POST /hook HTTP/1.1\r\nHost: a\r\nX-Bashboard-Token: wrong!\r\nExpect: 100-continue\r\nContent-Length: 9\r\n\r\n",
+        ));
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
     }
 }

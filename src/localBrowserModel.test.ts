@@ -4,6 +4,7 @@ import {
   RecentUrls,
   fileUrlToPath,
   hostLabel,
+  inPageKeepsFile,
   isBookmarked,
   isLoopbackUrl,
   normalizeInput,
@@ -101,6 +102,15 @@ describe('normalizeInput', () => {
     refused('127.0.0.1:1420');
     refused('https://localhost:1420');
     expect(ok('1421')).toBe('http://localhost:1421/');
+  });
+
+  it('refuses the app on every loopback host when it is served from [::1]', () => {
+    const v6 = 'http://[::1]:1420';
+    refused('1420', v6);
+    refused('http://localhost:1420/x', v6);
+    refused('127.0.0.1:1420', v6);
+    expect(ok('localhost:5173', v6)).toBe('http://localhost:5173/');
+    expect(ok('127.0.0.1:3000', v6)).toBe('http://127.0.0.1:3000/');
   });
 
   it('accepts anything loopback when the app origin is unknown', () => {
@@ -334,5 +344,23 @@ describe('suggestions', () => {
   it('collapses a port shared by several processes', () => {
     const s = suggestions('', { bookmarks: [], listeners: [listener(), listener({ pid: 101, addresses: ['::1'] })], recent: [] });
     expect(s.length).toBe(1);
+  });
+});
+
+describe('inPageKeepsFile', () => {
+  const base = 'http://127.0.0.1:41234/0123abcd/';
+
+  it('keeps file mode for any address on the mount origin, file or not', () => {
+    expect(inPageKeepsFile(`${base}index.html#top`, base)).toBe(true);
+    expect(inPageKeepsFile('http://127.0.0.1:41234/', base)).toBe(true);
+    expect(inPageKeepsFile('http://127.0.0.1:41234/x?d=secret', base)).toBe(true);
+    expect(inPageKeepsFile(`${base}.a`, base)).toBe(true);
+  });
+
+  it('leaves for another origin or an unparsable address', () => {
+    expect(inPageKeepsFile('http://127.0.0.1:41235/0123abcd/index.html', base)).toBe(false);
+    expect(inPageKeepsFile('http://localhost:41234/0123abcd/index.html', base)).toBe(false);
+    expect(inPageKeepsFile('https://attacker.example/', base)).toBe(false);
+    expect(inPageKeepsFile('not a url', base)).toBe(false);
   });
 });

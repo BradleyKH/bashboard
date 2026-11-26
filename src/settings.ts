@@ -56,8 +56,11 @@ export interface Settings {
     image: { file: string; folder: string; fit: ImageFit; intervalSeconds: number; crossfadeSeconds: number; shuffle: boolean; includeSubfolders: boolean };
   };
   scrollback: number;
-  /** Seconds a command runs before its finish is marked done; 0 turns command marks off. */
-  terminal: { doneAfterSeconds: number; notifyWhenWaiting: boolean };
+  /**
+   * `doneAfterSeconds`: seconds a command runs before its finish is marked done, 0 turns command
+   * marks off; `announceBb`: agents started in a new pane learn about `bb` at session start.
+   */
+  terminal: { doneAfterSeconds: number; notifyWhenWaiting: boolean; announceBb: boolean };
   dashboard: {
     visibleOnStart: boolean;
     peekOnWaiting: boolean;
@@ -161,7 +164,7 @@ export const DEFAULT_SETTINGS: Settings = {
     image: { file: '', folder: '', fit: 'fill', intervalSeconds: 600, crossfadeSeconds: 5, shuffle: true, includeSubfolders: false },
   },
   scrollback: 10000,
-  terminal: { doneAfterSeconds: 30, notifyWhenWaiting: true },
+  terminal: { doneAfterSeconds: 30, notifyWhenWaiting: true, announceBb: true },
   dashboard: { visibleOnStart: true, peekOnWaiting: true, side: 'right', sections: { ...ELEMENT_SHOWN_BY_DEFAULT }, clockStyle: 'both', mediaArt: true, mediaTitle: true, mediaArtist: true, systemRows: { cpu: true, memory: true, network: true, disk: true }, portRows: 10 },
   needsYou: { walkAll: true, usagePercent: 80, stuckAgentMinutes: 15 },
   restore: { enabled: true, resumeSessions: true, scrollback: true },
