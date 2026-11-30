@@ -250,7 +250,8 @@ inside moves to the folder.
   pastes into the folder holding the cursor's row (the folder shown with no cursor), and a folder
   row at any depth takes dropped files.
 - Showing a folder at or under the top (a pin, `bb open`, a markdown link) expands down to it
-  and selects the entry rather than re-rooting; a folder outside the top re-roots the tree there.
+  and selects the entry rather than re-rooting, opening a shown folder too; a folder outside the
+  top re-roots the tree there.
 
 Switching to the Folder view shows the folder holding the cursor's row, keeping it selected and
 previewed; switching to the tree keeps the folder shown as its top.

@@ -409,7 +409,9 @@ export class FilesPane implements PaneView {
       if (key === null) return;
       const gen = this.generation;
       const before = this.list.openKeys().length;
-      for (const k of ancestorsOf(key)) if (!(await this.expandKey(k, gen))) break;
+      // A folder shown with nothing named in it opens too, not just its ancestors.
+      const open = name === null ? [...ancestorsOf(key), key] : ancestorsOf(key);
+      for (const k of open) if (!(await this.expandKey(k, gen))) break;
       if (gen !== this.generation) return;
       const entry = this.list.item(key);
       if (entry) {
