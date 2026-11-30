@@ -486,14 +486,22 @@ mod tests {
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn exited_process_is_not_alive() {
-        let program = if cfg!(windows) { "cmd" } else { "true" };
-        let args: &[&str] = if cfg!(windows) { &["/C", "exit"] } else { &[] };
-        let mut child = std::process::Command::new(program).args(args).spawn().unwrap();
+        // The child blocks on its piped stdin, so it is still running when stamped; a child that
+        // exits on its own can beat the stamp and leave an empty start, which counts as alive.
+        let program = if cfg!(windows) { "cmd" } else { "cat" };
+        let mut child = std::process::Command::new(program)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let stamp = owner_stamp(pid);
+        assert!(!stamp.ends_with(':'), "a running child has a start time: {stamp}");
+        assert!(owner_alive(&stamp));
+        child.kill().unwrap();
         // The Child keeps a handle open on Windows, and on Unix the zombie stays until reaped.
         child.wait().unwrap();
-        assert!(!owner_alive(&stamp) || owner_stamp(pid) != stamp);
+        assert!(!owner_alive(&stamp));
         assert_eq!(process_start(pid), None);
     }
 
