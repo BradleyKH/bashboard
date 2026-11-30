@@ -149,7 +149,7 @@ export function alignsRight(cell: Cell, column: ColumnInfo): boolean {
 export const MIN_COLUMN_WIDTH = 48;
 const MAX_INITIAL_WIDTH = 320;
 const CHAR_WIDTH = 7;
-const CELL_PADDING = 16;
+export const CELL_PADDING = 16;
 
 /**
  * A starting width from the header text and the first rows' values, capped so one long value

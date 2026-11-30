@@ -9,6 +9,16 @@ import type { ConfirmOptions } from './writeClassifier';
 /** Below this width the pane hides the tree behind its toolbar button. */
 export const NARROW_PANE_WIDTH = 560;
 
+/** The schema tree's width in px before any drag, and the narrowest a drag or a saved width leaves it. */
+export const DEFAULT_TREE_WIDTH = 220;
+export const MIN_TREE_WIDTH = 120;
+
+/** A saved or dragged tree width, whole px; anything not a finite number is the default. */
+export function clampTreeWidth(width: unknown): number {
+  if (typeof width !== 'number' || !Number.isFinite(width)) return DEFAULT_TREE_WIDTH;
+  return Math.max(MIN_TREE_WIDTH, Math.round(width));
+}
+
 /** A clipboard export past this many rows asks first. */
 export const CLIPBOARD_CONFIRM_ROWS = 1000;
 

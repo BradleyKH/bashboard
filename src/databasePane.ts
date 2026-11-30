@@ -59,10 +59,12 @@ import { isScratchEmpty, newScratchId, SCRATCH_SAVE_DELAY_MS } from './scratchMo
 import type { Settings } from './settings';
 import { dialectFor, type Dialect } from './sqlDialect';
 import { textFieldOwns } from './textPaneKeys';
+import { textZoom } from './textZoomStore';
 import { bandColor } from './titleStrip';
 import { showToast } from './toast';
 import { confirmationsFor } from './writeClassifier';
 import { confirmWrites } from './writeConfirmDialog';
+import { ZoomButtons } from './zoomButtons';
 
 /** What a Database pane keeps in the saved workspace; results are never saved. */
 export interface DatabasePaneState {
@@ -74,6 +76,8 @@ export interface DatabasePaneState {
   database?: string | null;
   /** Whether the user hid the schema tree. */
   treeCollapsed?: boolean;
+  /** The schema tree's width in px, set by dragging its divider. */
+  treeWidth?: number;
 }
 
 export interface DatabasePaneOptions {
@@ -177,6 +181,7 @@ export class DatabasePane implements PaneView {
   private readonly fetchMoreBtn: HTMLButtonElement;
   private readonly fetchAllBtn: HTMLButtonElement;
   private readonly exportBtn: HTMLButtonElement;
+  private readonly clearBtn: HTMLButtonElement;
   private readonly editor: QueryEditor;
   private readonly sidebar: DatabaseSidebar;
   private readonly dbPicker: DatabasePicker;
@@ -212,6 +217,8 @@ export class DatabasePane implements PaneView {
   private edited = false;
   private saveCancelled = false;
   private jsonColored = true;
+  /** The results' zoom, which every grid, the JSON view, and Messages share. */
+  private resultsZoom = 1;
   private disposed = false;
   /** The unsaved-connections check runs once, when the pane is first shown with the saved list in. */
   private repoChecked = false;
@@ -282,9 +289,17 @@ export class DatabasePane implements PaneView {
       box: modeBox,
     };
     modeBox.append(this.modeBtns.grid, this.modeBtns.json);
-    head.append(this.tabsBar, modeBox);
     this.panels = document.createElement('div');
     this.panels.className = 'db-panels';
+    const zoom = new ZoomButtons('db-btn db-zoom-btn', 'databaseResults', textZoom('databaseResults'), (z) => {
+      this.resultsZoom = z;
+      results.style.setProperty('--db-zoom', String(z));
+      for (const tab of this.tabs) tab.grid.setZoom(z);
+    }, this.panels);
+    this.clearBtn = this.button('×', 'Clear the results and messages', () => this.clearResults());
+    this.clearBtn.classList.add('db-clear-btn');
+    this.clearBtn.setAttribute('aria-label', 'Clear results');
+    head.append(this.tabsBar, modeBox, zoom.el, this.clearBtn);
     this.messagesPanel = document.createElement('div');
     this.messagesPanel.className = 'db-messages';
     this.messagesPanel.tabIndex = 0;
@@ -317,6 +332,7 @@ export class DatabasePane implements PaneView {
     this.split.append(this.editorBox, handle, results);
     this.sidebar = new DatabaseSidebar({
       collapsed: opts.restore?.treeCollapsed === true,
+      ...(opts.restore?.treeWidth !== undefined && { width: opts.restore.treeWidth }),
       dialect: this.dialect,
       load: (path) => this.loadSchema(path),
       onInsert: (text) => {
@@ -327,11 +343,12 @@ export class DatabasePane implements PaneView {
       onError: (message) => showToast(message),
       onSchemaChange: () => this.editor.setSchema(this.sidebar.tree.loadedSchema()),
       onCollapsedChange: () => opts.onChange(),
+      onWidthChange: () => opts.onChange(),
     });
     bar.prepend(this.sidebar.toggle);
     const main = document.createElement('div');
     main.className = 'db-main';
-    main.append(this.sidebar.element, this.split);
+    main.append(this.sidebar.element, this.sidebar.divider, this.split);
     this.banner = document.createElement('div');
     this.banner.className = 'db-banner';
     this.banner.hidden = true;
@@ -394,6 +411,7 @@ export class DatabasePane implements PaneView {
       divider: this.divider,
       database: this.database,
       treeCollapsed: this.sidebar.collapsed,
+      treeWidth: this.sidebar.width,
     };
   }
 
@@ -922,7 +940,7 @@ export class DatabasePane implements PaneView {
     const result = this.state.results[index];
     if (!result || this.tabs.some((t) => t.index === index)) return;
     // loadCell reads the core's copy of this pane's last run, which this tab belongs to until the next run.
-    const grid = new ResultGrid({ loadCell: (r, c) => dbCell(this.paneId, index, r, c) });
+    const grid = new ResultGrid({ loadCell: (r, c) => dbCell(this.paneId, index, r, c), zoom: this.resultsZoom });
     grid.setResult({ columns: result.columns, rows: result.rows });
     grid.element.classList.add('db-panel');
     const tab: ResultTab = {
@@ -948,6 +966,19 @@ export class DatabasePane implements PaneView {
     }
     this.tabs = [];
     this.tabsBar.replaceChildren(this.messagesTab);
+  }
+
+  /** Drops the last run's tabs and messages; the core keeps its copy until the next run replaces it. */
+  private clearResults(): void {
+    if (this.running || this.fetching) return;
+    this.state = newRunState();
+    this.elapsedMs = null;
+    this.runId = null;
+    this.clearTabs();
+    this.messagesPanel.replaceChildren();
+    this.current = { kind: 'messages' };
+    this.editor.clearError();
+    this.renderResults();
   }
 
   private show(which: Shown): void {
@@ -1038,6 +1069,7 @@ export class DatabasePane implements PaneView {
         : `This result holds database.maxRows (${this.settings.database.maxRows.toLocaleString()}) rows already`;
     this.exportBtn.hidden = !result;
     this.exportBtn.disabled = busy || !this.runId;
+    this.clearBtn.hidden = busy || (this.tabs.length === 0 && this.messagesPanel.childElementCount === 0);
   }
 
   private message(text: string, error = false): void {
@@ -1046,6 +1078,7 @@ export class DatabasePane implements PaneView {
     line.textContent = text;
     this.messagesPanel.append(line);
     this.messagesPanel.scrollTop = this.messagesPanel.scrollHeight;
+    this.renderFooter();
   }
 
   // ---- Toolbar and layout ------------------------------------------------------------------

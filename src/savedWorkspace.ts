@@ -112,7 +112,8 @@ export type SavedPane = { key: string; collapsed: boolean } & (
    * `connectionId` is the saved connection the pane uses; `queryId` names the editor's text file
    * in the core, null in layouts, which open fresh query pads. `divider` is the editor's share of
    * the pane's height, absent meaning the default. `database` is the database the pane was
-   * using, absent for the connection's own; `treeCollapsed` is whether the schema tree was hidden.
+   * using, absent for the connection's own; `treeCollapsed` is whether the schema tree was hidden,
+   * and `treeWidth` its width in px, absent meaning the default.
    */
   | {
       kind: 'database';
@@ -121,6 +122,7 @@ export type SavedPane = { key: string; collapsed: boolean } & (
       divider?: number;
       database?: string;
       treeCollapsed?: boolean;
+      treeWidth?: number;
     }
   /** `url` is the page, null on the start page; `device` is a preset id, with `:rotated` when on its side. */
   | { kind: 'browser'; url: string | null; devtools: DevtoolsState; device: string }
@@ -320,6 +322,7 @@ const PANE_PARSERS: Record<PaneKind, (raw: Record<string, unknown>, base: PaneBa
     ...(typeof raw.divider === 'number' && Number.isFinite(raw.divider) && { divider: raw.divider }),
     ...(typeof raw.database === 'string' && raw.database !== '' && raw.database.length <= 256 && { database: raw.database }),
     ...(typeof raw.treeCollapsed === 'boolean' && { treeCollapsed: raw.treeCollapsed }),
+    ...(typeof raw.treeWidth === 'number' && Number.isFinite(raw.treeWidth) && { treeWidth: raw.treeWidth }),
   }),
   browser: (raw, base) => ({
     ...base,

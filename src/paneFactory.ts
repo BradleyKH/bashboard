@@ -472,6 +472,7 @@ export class PaneFactory {
         ...(spec.divider !== undefined ? { divider: spec.divider } : {}),
         ...(spec.database ? { database: spec.database } : {}),
         ...(spec.treeCollapsed !== undefined ? { treeCollapsed: spec.treeCollapsed } : {}),
+        ...(spec.treeWidth !== undefined ? { treeWidth: spec.treeWidth } : {}),
       },
       ...(spec.draft ? { draft: spec.draft } : {}),
       repoRoot: () => ctx.hooks.getRepoFolder?.() ?? null,

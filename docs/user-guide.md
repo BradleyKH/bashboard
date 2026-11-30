@@ -1224,7 +1224,8 @@ columns, with their types and a **PK** on primary keys, and an Indexes folder. T
 narrows the names loaded so far. Double-click a name, or press Enter, to put it in the editor,
 quoted for the database. A table or view's right-click menu offers **Select top 1000**, **Count
 rows**, **Copy name**, **Insert name at cursor**, and **Refresh**; the first two add the query to
-the editor and run it. A pane narrower than about 560 px keeps the tree behind the toolbar button.
+the editor and run it. Drag the divider at the tree's right edge to widen or narrow it. A pane
+narrower than about 560 px keeps the tree behind the toolbar button.
 For PostgreSQL and SQL Server, the database picker in the toolbar switches databases: PostgreSQL
 reconnects, and SQL Server runs `USE`.
 
@@ -1254,10 +1255,13 @@ keyword, so it can miss a write hidden in a function and flag a harmless one.
 
 Each statement that returns rows gets a result tab, beside a **Messages** tab with notices such as
 "3 rows affected", server messages, errors, and how long the run took. A result shows as a **Grid**
-or as **JSON** (an array of objects); the toggle is per result. In the grid:
+or as **JSON** (an array of objects); the toggle is per result. The **−** and **+** buttons beside
+it, or Ctrl+wheel over the results, zoom the grid, JSON, and Messages together, and the **×** at
+the far right clears the results and messages. In the grid:
 
 - Click a header to sort the fetched rows (ascending, descending, then back to the original
-  order), and drag its edge to resize the column. Sorting is local, so it reorders only the rows
+  order), drag its edge to resize the column, and double-click the edge to fit the column to its
+  widest value. Sorting is local, so it reorders only the rows
   fetched, and a note says so.
 - Click a cell, drag or Shift+click a range, or use the arrow keys. **Ctrl+C** copies the
   selection as tab-separated text, which pastes into a spreadsheet, and **Ctrl+Shift+C** adds the

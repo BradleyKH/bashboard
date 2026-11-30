@@ -94,6 +94,7 @@ export function restoredSpec(
         divider: p.divider,
         ...(p.database !== undefined && { database: p.database }),
         ...(p.treeCollapsed !== undefined && { treeCollapsed: p.treeCollapsed }),
+        ...(p.treeWidth !== undefined && { treeWidth: p.treeWidth }),
       };
     case 'browser':
       return { kind: 'browser', url: p.url, devtools: p.devtools, device: p.device };

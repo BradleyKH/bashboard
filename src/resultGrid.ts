@@ -4,6 +4,7 @@ import { copyText } from './copyText';
 import { cellText, toTsv, type Cell, type CellRange, type ColumnInfo } from './databaseModel';
 import { primaryOnly } from './platform';
 import {
+  CELL_PADDING,
   MIN_COLUMN_WIDTH,
   alignsRight,
   clampCell,
@@ -25,6 +26,8 @@ export interface ResultGridOptions {
    * core's `db_cell` indexes, not its position after a local sort.
    */
   loadCell?: (sourceRow: number, col: number) => Promise<FullCellValue>;
+  /** The starting zoom level; 1 when absent. */
+  zoom?: number;
 }
 
 const ROW_HEIGHT = 22;
@@ -44,7 +47,8 @@ interface Pos {
  * One result set as a virtualized grid (docs/design/database.md section 4.33). Only the rows
  * and columns in view are in the DOM, so 100,000 rows scroll smoothly. Rows are shown in
  * arrival order unless a header click sorts them locally; selection and keys use displayed
- * positions, mapped through `order` to the arrival index the rows are stored under.
+ * positions, mapped through `order` to the arrival index the rows are stored under. Column
+ * widths are kept at zoom 1 and scaled into `offsets`, so a zoom keeps a dragged width's share.
  */
 export class ResultGrid {
   readonly element: HTMLElement;
@@ -60,7 +64,11 @@ export class ResultGrid {
   private columns: ColumnInfo[] = [];
   private rows: Cell[][] = [];
   private widths: number[] = [];
+  /** Column edges in drawn px, from `widths` scaled by `zoom`. */
   private offsets: number[] = [0];
+  private zoom = 1;
+  private rowHeight = ROW_HEIGHT;
+  private headerHeight = HEADER_HEIGHT;
   private order: number[] | null = null;
   private sort: { col: number; direction: SortDirection } | null = null;
   private anchor: Pos | null = null;
@@ -87,7 +95,6 @@ export class ResultGrid {
     this.content.className = 'result-grid-content';
     this.header = document.createElement('div');
     this.header.className = 'result-grid-header';
-    this.header.style.height = `${HEADER_HEIGHT}px`;
     this.body = document.createElement('div');
     this.body.className = 'result-grid-body';
     this.content.append(this.header, this.body);
@@ -100,6 +107,33 @@ export class ResultGrid {
     this.listen(this.element, 'keydown', (e) => this.onKeyDown(e as KeyboardEvent));
     this.resizeObserver = new ResizeObserver(() => this.schedule());
     this.resizeObserver.observe(this.viewport);
+    this.applyZoom(opts.zoom ?? 1);
+  }
+
+  /** Scales the text, row height, and column widths. */
+  setZoom(zoom: number): void {
+    if (zoom === this.zoom) return;
+    this.applyZoom(zoom);
+    this.renderHeader();
+    this.schedule();
+  }
+
+  private applyZoom(zoom: number): void {
+    this.zoom = zoom;
+    this.rowHeight = Math.round(ROW_HEIGHT * zoom);
+    this.headerHeight = Math.round(HEADER_HEIGHT * zoom);
+    this.element.style.setProperty('--grid-zoom', String(zoom));
+    this.element.style.setProperty('--grid-row-height', `${this.rowHeight}px`);
+    this.header.style.height = `${this.headerHeight}px`;
+    this.relayout();
+  }
+
+  private relayout(): void {
+    this.offsets = columnOffsets(this.widths.map((w) => Math.round(w * this.zoom)));
+  }
+
+  private columnWidth(c: number): number {
+    return this.offsets[c + 1] - this.offsets[c];
   }
 
   /** Shows a new result, clearing sort and selection. The rows are copied, not kept. */
@@ -108,7 +142,7 @@ export class ResultGrid {
     this.rows = result.rows.slice();
     const sample = this.rows.slice(0, SAMPLE_ROWS);
     this.widths = this.columns.map((c, i) => initialColumnWidth(c, sample.map((r) => r[i] ?? null)));
-    this.offsets = columnOffsets(this.widths);
+    this.relayout();
     this.sort = null;
     this.order = null;
     this.anchor = this.focusPos = null;
@@ -165,7 +199,7 @@ export class ResultGrid {
       cell.className = 'result-grid-head';
       cell.setAttribute('role', 'columnheader');
       cell.style.left = `${this.offsets[c]}px`;
-      cell.style.width = `${this.widths[c]}px`;
+      cell.style.width = `${this.columnWidth(c)}px`;
       const name = document.createElement('span');
       name.className = 'result-grid-head-name';
       name.textContent = column.name === '' ? '?column?' : column.name;
@@ -184,6 +218,10 @@ export class ResultGrid {
       handle.className = 'result-grid-resize';
       handle.addEventListener('mousedown', (e) => this.startResize(e, c));
       handle.addEventListener('click', (e) => e.stopPropagation());
+      handle.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        this.fitColumn(c);
+      });
       cell.addEventListener('click', () => this.toggleSort(c));
       cell.append(name, type, handle);
       return cell;
@@ -201,9 +239,9 @@ export class ResultGrid {
 
   private renderBody(): void {
     const rowCount = this.rows.length;
-    this.content.style.height = `${HEADER_HEIGHT + rowCount * ROW_HEIGHT}px`;
-    const bodyHeight = Math.max(0, this.viewport.clientHeight - HEADER_HEIGHT);
-    const rowsInView = visibleRows(this.viewport.scrollTop, bodyHeight, ROW_HEIGHT, rowCount, ROW_OVERSCAN);
+    this.content.style.height = `${this.headerHeight + rowCount * this.rowHeight}px`;
+    const bodyHeight = Math.max(0, this.viewport.clientHeight - this.headerHeight);
+    const rowsInView = visibleRows(this.viewport.scrollTop, bodyHeight, this.rowHeight, rowCount, ROW_OVERSCAN);
     const colsInView = visibleColumns(this.offsets, this.viewport.scrollLeft, this.viewport.clientWidth, COL_OVERSCAN);
     const range = this.anchor && this.focusPos ? this.selection() : null;
 
@@ -213,8 +251,8 @@ export class ResultGrid {
       const line = document.createElement('div');
       line.className = 'result-grid-row';
       line.setAttribute('role', 'row');
-      line.style.top = `${HEADER_HEIGHT + r * ROW_HEIGHT}px`;
-      line.style.height = `${ROW_HEIGHT}px`;
+      line.style.top = `${this.headerHeight + r * this.rowHeight}px`;
+      line.style.height = `${this.rowHeight}px`;
       for (let c = colsInView.start; c < colsInView.end; c++) {
         line.append(this.cellElement(row[c] ?? null, r, c, range));
       }
@@ -228,7 +266,7 @@ export class ResultGrid {
     el.className = 'result-grid-cell';
     el.setAttribute('role', 'gridcell');
     el.style.left = `${this.offsets[c]}px`;
-    el.style.width = `${this.widths[c]}px`;
+    el.style.width = `${this.columnWidth(c)}px`;
     if (cell === null) {
       el.classList.add('is-null');
       el.textContent = 'NULL';
@@ -265,8 +303,8 @@ export class ResultGrid {
     const startX = e.clientX;
     const startWidth = this.widths[col];
     const move = (ev: MouseEvent): void => {
-      this.widths[col] = Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + ev.clientX - startX));
-      this.offsets = columnOffsets(this.widths);
+      this.widths[col] = Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + (ev.clientX - startX) / this.zoom));
+      this.relayout();
       this.renderHeader();
       this.schedule();
     };
@@ -277,6 +315,52 @@ export class ResultGrid {
       this.justResized = true;
       setTimeout(() => (this.justResized = false), 0);
     });
+  }
+
+  /** Widens or narrows a column to its widest value or header, as a divider double-click does. */
+  private fitColumn(col: number): void {
+    const column = this.columns[col];
+    if (!column) return;
+    // Widths are kept at zoom 1, so measure in the zoom-1 font sizes from resultGrid.css.
+    const family = getComputedStyle(this.element).fontFamily;
+    const ctx = document.createElement('canvas').getContext('2d');
+    if (!ctx) return;
+    const measure = (text: string, font: string): number => {
+      ctx.font = `${font} ${family}`;
+      return ctx.measureText(text).width;
+    };
+    const arrow = this.sort?.col === col ? (this.sort.direction === 'asc' ? ' ▲' : ' ▼') : '';
+    const name = column.name === '' ? '?column?' : column.name;
+    let widest = Math.max(measure(name + arrow, '600 12px'), measure(column.typeName, '10px'));
+    let widestLen = 0;
+    let sawNull = false;
+    let sawEmpty = false;
+    for (const row of this.rows) {
+      const cell = row[col] ?? null;
+      if (cell === null) {
+        sawNull = true;
+        continue;
+      }
+      let text = cellText(cell);
+      if (text === '') {
+        sawEmpty = true;
+        continue;
+      }
+      if (text.length > MAX_DRAWN_CHARS) text = text.slice(0, MAX_DRAWN_CHARS);
+      // A monospace glyph is at most double width, so a value under half the longest yet seen
+      // cannot be wider; skipping it keeps a 100,000-row column to a handful of measurements.
+      if (text.length * 2 < widestLen) continue;
+      widestLen = Math.max(widestLen, text.length);
+      // A cut value's corner mark takes 6 px more right padding (.is-cut).
+      widest = Math.max(widest, measure(text, '12px') + (typeof cell === 'object' ? 6 : 0));
+    }
+    if (sawNull) widest = Math.max(widest, measure('NULL', 'italic 11px'));
+    if (sawEmpty) widest = Math.max(widest, measure("''", '12px'));
+    // The padding plus the 1 px right border, rounded up so the text does not ellipsize.
+    this.widths[col] = Math.max(MIN_COLUMN_WIDTH, Math.ceil(widest) + CELL_PADDING + 1);
+    this.relayout();
+    this.renderHeader();
+    this.schedule();
   }
 
   // ---- Selection -------------------------------------------------------------------------
@@ -291,8 +375,8 @@ export class ResultGrid {
   private cellFromEvent(e: MouseEvent): Pos | null {
     const rect = this.viewport.getBoundingClientRect();
     const x = e.clientX - rect.left + this.viewport.scrollLeft;
-    const y = e.clientY - rect.top + this.viewport.scrollTop - HEADER_HEIGHT;
-    return clampCell(Math.floor(y / ROW_HEIGHT), columnAt(this.offsets, x), this.rows.length, this.columns.length);
+    const y = e.clientY - rect.top + this.viewport.scrollTop - this.headerHeight;
+    return clampCell(Math.floor(y / this.rowHeight), columnAt(this.offsets, x), this.rows.length, this.columns.length);
   }
 
   private onBodyMouseDown(e: MouseEvent): void {
@@ -346,10 +430,10 @@ export class ResultGrid {
 
   private scrollIntoView(pos: Pos): void {
     const v = this.viewport;
-    const top = pos.row * ROW_HEIGHT;
-    const bodyHeight = v.clientHeight - HEADER_HEIGHT;
+    const top = pos.row * this.rowHeight;
+    const bodyHeight = v.clientHeight - this.headerHeight;
     if (top < v.scrollTop) v.scrollTop = top;
-    else if (top + ROW_HEIGHT > v.scrollTop + bodyHeight) v.scrollTop = top + ROW_HEIGHT - bodyHeight;
+    else if (top + this.rowHeight > v.scrollTop + bodyHeight) v.scrollTop = top + this.rowHeight - bodyHeight;
     const left = this.offsets[pos.col];
     const right = this.offsets[pos.col + 1];
     if (left < v.scrollLeft) v.scrollLeft = left;
@@ -362,7 +446,7 @@ export class ResultGrid {
     if (e.target !== this.element) return;
     const primary = primaryOnly(e);
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    const page = Math.max(1, Math.floor((this.viewport.clientHeight - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+    const page = Math.max(1, Math.floor((this.viewport.clientHeight - this.headerHeight) / this.rowHeight) - 1);
     let handled = true;
     if (primary && !e.altKey && key === 'c') {
       this.copySelection(e.shiftKey);

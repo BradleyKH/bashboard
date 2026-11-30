@@ -12,7 +12,7 @@
   min-width: 0;
   min-height: 0;
   outline: none;
-  font: 12px ui-monospace, Consolas, monospace;
+  font: calc(12px * var(--grid-zoom, 1)) ui-monospace, Consolas, monospace;
   color: var(--content-fg);
 }
 
@@ -86,7 +86,7 @@
 }
 
 .result-grid-head-type {
-  font-size: 10px;
+  font-size: calc(10px * var(--grid-zoom, 1));
   color: var(--content-faint);
 }
 
@@ -130,7 +130,7 @@
   bottom: 0;
   box-sizing: border-box;
   padding: 0 8px;
-  line-height: 22px;
+  line-height: var(--grid-row-height, 22px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -147,7 +147,7 @@
 .result-grid-cell.is-null {
   color: var(--content-faint);
   font-style: italic;
-  font-size: 11px;
+  font-size: calc(11px * var(--grid-zoom, 1));
 }
 
 /* An empty string draws a faint pair of quotes so it does not look like a missing value. */

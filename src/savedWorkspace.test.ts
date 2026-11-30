@@ -486,11 +486,13 @@ describe('database panes', () => {
   it('round-trips the database and whether the tree is collapsed', () => {
     expect(parse(db({ database: 'sales', treeCollapsed: true }))).toEqual(db({ database: 'sales', treeCollapsed: true }));
     expect(parse(db({ treeCollapsed: false }))).toEqual(db({ treeCollapsed: false }));
+    expect(parse(db({ treeWidth: 300 }))).toEqual(db({ treeWidth: 300 }));
   });
 
   it('drops a database or tree flag of the wrong type', () => {
     for (const bad of [7, '', null, true, 'x'.repeat(257)]) expect(parse(db({ database: bad }))).toEqual(db());
     for (const bad of ['yes', 1, null]) expect(parse(db({ treeCollapsed: bad }))).toEqual(db());
+    for (const bad of ['300', NaN, Infinity, null]) expect(parse(db({ treeWidth: bad }))).toEqual(db());
   });
 });
 
@@ -674,6 +676,7 @@ describe('parseSavedWorkspace', () => {
       searchPreview: 1,
       scratch: 1,
       containerLogs: 1,
+      databaseResults: 1,
     });
     expect(parseSavedWorkspace({ ...v3([]), textZoom: 2 })).not.toHaveProperty('textZoom');
   });

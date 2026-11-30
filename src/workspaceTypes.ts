@@ -231,6 +231,7 @@ export type PaneSpec =
       divider?: number;
       database?: string | null;
       treeCollapsed?: boolean;
+      treeWidth?: number;
       draft?: Connection;
     }
   /** No `url` opens the start page. */

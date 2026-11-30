@@ -533,9 +533,10 @@ connected), **Run**, **Cancel**, an "In transaction" indicator while the session
 transaction, and a lock icon while the engine enforces read-only (SQLite only). The connection
 picker lists saved connections grouped under Production, Test, Development, and Other by tag, each
 group by name, with "Choose a connection" for none and "Connection not found" when the pane's saved
-id is not in `connections.json`. Under the toolbar the schema tree sits at the left, and the editor
-over the results fills the rest, split by a draggable divider; the editor's share of the height is
-clamped from 0.15 to 0.85 and starts at 0.45.
+id is not in `connections.json`. Under the toolbar the schema tree sits at the left, 220 px wide
+until its divider is dragged (at least 120 px, at most 85% of the pane), and the editor over the
+results fills the rest, split by a draggable divider; the editor's share of the height is clamped
+from 0.15 to 0.85 and starts at 0.45.
 
 **Connecting.** Choosing a connection connects at once. A connect or disconnect reports in the
 Messages tab ("Connected to Name (database, PostgreSQL 17.2)."). Run connects first when the pane
@@ -697,13 +698,20 @@ engine's code in parentheses), the SQL Server cancel notice, "Query cancelled.",
 CodeMirror view of the rows as an array of objects keyed by column name (an empty name becomes
 `columnN`, a repeat gets `_2`, `_3`), parsing the text of a JSON column when it parses and leaving
 a cut value as its kept text; it is drawn when first shown and redrawn only once the result has
-ended, since redrawing per 200-row batch would cost quadratic time.
+ended, since redrawing per 200-row batch would cost quadratic time. Zoom − and + buttons at the
+right of the tab row, or Ctrl+wheel over the results, step one zoom for every result's grid and
+JSON view and for Messages, on the levels the Files pane uses (4.12), saving to
+`textZoom.databaseResults`; the grid scales its text, row and header heights, and column widths
+together, keeping a dragged width's share. A **×** button at the far right of the tab row clears
+the result tabs and Messages while no run or fetch is going; it is hidden when there is nothing to
+clear.
 
 **Grid.** Rows and columns are virtualized: only those in view (plus a small overscan) are in the
-DOM, 22 px rows under a 36 px header showing each column's name and type, so 100,000 rows scroll
+DOM, 22 px rows under a 36 px header (at 100% zoom) showing each column's name and type, so 100,000 rows scroll
 smoothly. Values are text, never markup. `NULL` is styled apart from an empty string, numbers
 (and text in a numeric-typed column) align right, a cut value is marked, and a drawn value is cut
-at 400 characters. Dragging a header's edge resizes its column; a click sorts the fetched rows
+at 400 characters. Dragging a header's edge resizes its column, and double-clicking it fits the
+column to its widest fetched value or its header, whichever is wider; a click sorts the fetched rows
 locally, ascending, then descending, then back to arrival order, with NULLs last, and a note above
 the grid says "Sorted locally by ...; only the fetched rows". Rows arriving after a sort join it.
 
@@ -812,7 +820,8 @@ repo until the set of unsaved candidates changes, a fingerprint of their names a
 values) kept for the app session.
 
 **Persistence.** The pane saves `connectionId`, `queryId`, `divider`, `database` (the toolbar's
-choice, absent for the connection's own), and `treeCollapsed` with the workspace (section 7). The
+choice, absent for the connection's own), `treeCollapsed`, and `treeWidth` (px) with the workspace
+(section 7). The
 editor's text saves to `queries/<queryId>.sql` (3.7) half a second after typing stops and with the
 other pads when the window closes; a restored pane loads it back, and text typed before the file
 arrives wins over it. A pad whose file has not loaded never saves, so a failed read cannot
@@ -820,7 +829,7 @@ overwrite the file. Results and the tree's expansion are not saved. A restored p
 connect when first shown, whatever its auth: it succeeds with a saved password, one the core
 remembers, a token command, `integrated`, or `none`; when a password is needed, Messages says "Name
 needs a password; Connect asks for it." and the pane stays unconnected until Connect, which opens
-the prompt. A layout keeps the connection id, `database`, and `treeCollapsed` and saves a null
+the prompt. A layout keeps the connection id, `database`, `treeCollapsed`, and `treeWidth` and saves a null
 `queryId`, so it opens a fresh query.
 
 **Closing.** Closing the pane disconnects its session and deletes its query file once a pending

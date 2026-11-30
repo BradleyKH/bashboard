@@ -196,8 +196,9 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   comparison key (separators as `/`, case folded except on Linux) to `{ key, desc }`; a folder
   absent starts at Modified, newest first. Reading drops malformed entries, and only the 200
   folders sorted most recently are kept.
-- `textZoom` (`filesList`, `filePreview`, `gitDiff`, `searchPreview`, `scratch`, and
-  `containerLogs`, the zoom new panes of those kinds start at, 4.12 to 4.16): 1 for an absent
+- `textZoom` (`filesList`, `filePreview`, `gitDiff`, `searchPreview`, `scratch`,
+  `containerLogs`, and `databaseResults`, the zoom new panes of those kinds start at, 4.12 to
+  4.16 and 4.33): 1 for an absent
   field or one outside 0.5 to 3.
 - `textWrap` (`filePreview`, `gitDiff`, and `searchPreview`, whether new panes of those kinds
   wrap long lines in code and diffs, 4.12 to 4.14): off for an absent field or any value but
@@ -225,10 +226,11 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   within 0.15 to 0.85 by the pane): 0.45. Its `database` (a non-empty string of at most 256
   characters, else absent): the connection's own database, and it is omitted from the file when
   the pane has no choice. Its `treeCollapsed` (a boolean, else absent): false, the schema tree shown.
+  Its `treeWidth` (a finite number of px, at least 120 once the pane applies it, else absent): 220.
 
 **layouts.json.** Names are unique without regard to case. A layout holds one tab whose
 terminals carry no session ids, permission modes, scrollback ids, or ptys and whose scratch pads and Database panes have a null
-`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`, `database`, and `treeCollapsed`); the tab's own `name` is ignored, since it takes the layout's. An
+`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`, `database`, `treeCollapsed`, and `treeWidth`); the tab's own `name` is ignored, since it takes the layout's. An
 entry whose `workspace` holds a version 1 workspace loads as that one tab.
 
 **repos.json.** Roots compare without regard to case on Windows and macOS and exactly on Linux, whose file systems tell case apart (`pathCompare.ts`). A pin's path is relative to the root, with

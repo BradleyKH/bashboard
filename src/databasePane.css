@@ -121,12 +121,26 @@
   min-height: 0;
 }
 
+/* The basis is the dragged width (databaseSidebar.ts); the cap keeps a saved width from crowding
+   out the editor when the pane is narrower than it was. */
 .db-side {
   flex: 0 0 220px;
-  max-width: 40%;
+  max-width: 85%;
   min-width: 0;
   min-height: 0;
-  border-right: 1px solid var(--db-border);
+}
+
+.db-side-divider {
+  flex: none;
+  width: 4px;
+  cursor: col-resize;
+  border-left: 1px solid var(--db-border);
+  touch-action: none;
+}
+
+.db-side-divider:hover,
+.db-side-divider.dragging {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 /* A narrow pane shows the tree over the editor, so the editor keeps its width. */
@@ -193,10 +207,20 @@
   overflow-x: auto;
 }
 
-.db-mode {
+.db-mode,
+.db-results-head .zoom-buttons {
   flex: none;
   display: flex;
   gap: 2px;
+}
+
+.db-zoom-btn {
+  min-width: 20px;
+}
+
+.db-clear-btn {
+  flex: none;
+  min-width: 20px;
 }
 
 .db-tab.active {
@@ -212,9 +236,15 @@
   min-height: 0;
 }
 
+/* CodeMirror's base theme sets `display: flex !important` on the editor, so the JSON view needs this too. */
 .db-panel[hidden],
 .db-messages[hidden] {
-  display: none;
+  display: none !important;
+}
+
+.db-messages,
+.db-json {
+  font-size: calc(12px * var(--db-zoom, 1));
 }
 
 .db-messages {

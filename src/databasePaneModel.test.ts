@@ -13,6 +13,9 @@ import {
   passwordPromptError,
   schemaDatabaseArg,
   treeVisible,
+  clampTreeWidth,
+  DEFAULT_TREE_WIDTH,
+  MIN_TREE_WIDTH,
 } from './databasePaneModel';
 
 function node(name: string, kind: SchemaNode['kind']): SchemaNode {
@@ -96,6 +99,14 @@ describe('generatedStatement', () => {
   it('terminates a query once', () => {
     expect(generatedStatement('SELECT 1')).toBe('SELECT 1;');
     expect(generatedStatement('SELECT 1;')).toBe('SELECT 1;');
+  });
+});
+
+describe('clampTreeWidth', () => {
+  it('rounds a width, holds the minimum, and defaults anything not a finite number', () => {
+    expect(clampTreeWidth(301.6)).toBe(302);
+    expect(clampTreeWidth(10)).toBe(MIN_TREE_WIDTH);
+    for (const bad of [undefined, null, '300', NaN, Infinity]) expect(clampTreeWidth(bad)).toBe(DEFAULT_TREE_WIDTH);
   });
 });
 

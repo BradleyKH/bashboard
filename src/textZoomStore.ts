@@ -8,6 +8,7 @@ export interface TextZoom {
   searchPreview: number;
   scratch: number;
   containerLogs: number;
+  databaseResults: number;
 }
 export type TextZoomKey = keyof TextZoom;
 
@@ -18,6 +19,7 @@ export const DEFAULT_TEXT_ZOOM: TextZoom = {
   searchPreview: 1,
   scratch: 1,
   containerLogs: 1,
+  databaseResults: 1,
 };
 
 function parseLevel(v: unknown): number {
