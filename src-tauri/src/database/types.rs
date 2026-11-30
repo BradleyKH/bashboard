@@ -230,6 +230,9 @@ pub struct ConnectionRecord {
     pub tls: Option<Tls>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub read_only: bool,
+    /// Whether `bb db query` may run SQL on this connection. Off unless the user turned it on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub agent_access: bool,
     #[serde(default, skip_serializing_if = "is_default_tag")]
     pub tag: Tag,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,5 +346,20 @@ mod tests {
             serde_json::from_value(json!({ "id": "s", "name": "S", "engine": "sqlite" })).unwrap();
         assert!(sqlite.validate().is_err());
         assert_eq!(serde_json::to_value(&sqlite).unwrap(), json!({ "id": "s", "name": "S", "engine": "sqlite" }));
+    }
+
+    #[test]
+    fn agent_access_defaults_off_and_is_written_only_when_on() {
+        assert!(!record_with(json!({})).agent_access);
+        let on = record_with(json!({ "agentAccess": true }));
+        assert!(on.agent_access);
+        assert_eq!(serde_json::to_value(&on).unwrap()["agentAccess"], json!(true));
+        assert!(serde_json::to_value(record_with(json!({ "agentAccess": false }))).unwrap().get("agentAccess").is_none());
+    }
+
+    fn record_with(extra: serde_json::Value) -> ConnectionRecord {
+        let mut base = json!({ "id": "s", "name": "S", "engine": "sqlite", "path": "a.db" });
+        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
     }
 }

@@ -144,6 +144,31 @@ describe('parseConnections', () => {
   });
 });
 
+describe('agentAccess', () => {
+  const entry = { id: 'a', name: 'A', engine: 'sqlite', path: '/a.db' };
+
+  it('is absent unless the record says true', () => {
+    const parsed = parseConnections({ connections: [entry, { ...entry, id: 'b', agentAccess: false }] });
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.connections.map((c) => 'agentAccess' in c)).toEqual([false, false]);
+  });
+
+  it('is kept when true and survives a serialize and parse round trip', () => {
+    const first = parseConnections({ connections: [{ ...entry, agentAccess: true }] });
+    expect(first.connections[0].agentAccess).toBe(true);
+    const again = parseConnections(JSON.parse(JSON.stringify({ connections: first.connections })));
+    expect(again.warnings).toEqual([]);
+    expect(again.connections).toEqual(first.connections);
+  });
+
+  it('warns and drops a value that is not a boolean', () => {
+    const { connections, warnings } = parseConnections({ connections: [{ ...entry, agentAccess: 'yes' }] });
+    expect(connections).toHaveLength(1);
+    expect('agentAccess' in connections[0]).toBe(false);
+    expect(warnings).toHaveLength(1);
+  });
+});
+
 describe('defaultPort', () => {
   it('gives each network engine its standard port', () => {
     expect(defaultPort('postgres')).toBe(5432);

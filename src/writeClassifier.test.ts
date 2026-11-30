@@ -25,6 +25,37 @@ describe('classify', () => {
     ]);
   });
 
+  it('reports a write in a CTE body when the main statement only reads', () => {
+    expect(keywords('WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x')).toEqual(['DELETE']);
+    expect(keywords('with x as materialized (delete from t returning *) select 1')).toEqual(['DELETE']);
+    expect(keywords('with x as not materialized (insert into t values (1) returning *) select 1')).toEqual([
+      'INSERT',
+    ]);
+    expect(keywords('with a as (select 1), b as (update t set a = 1 returning *) select * from b')).toEqual([
+      'UPDATE',
+    ]);
+    expect(keywords('with x as (merge into t using s on true when matched then delete) select 1')).toEqual(['MERGE']);
+    expect(keywords('with a as (with b as (delete from t returning *) select * from b) select * from a')).toEqual([
+      'DELETE',
+    ]);
+    expect(keywords('with x as (delete from t returning *) table x')).toEqual(['DELETE']);
+    // A column list is not a body, and a write main statement keeps its own keyword.
+    expect(keywords('with b(delete) as (select 1) select * from b')).toEqual(['SELECT']);
+    expect(keywords("with x as (select 'delete') select * from x")).toEqual(['SELECT']);
+  });
+
+  it("takes a CTE body's WHERE, preferring an unfiltered UPDATE or DELETE", () => {
+    const [a] = classify('with x as (delete from t where id = 1 returning *) select * from x where true', 'postgres');
+    expect([a.keyword, a.hasWhere]).toEqual(['DELETE', true]);
+    const [b] = classify('with x as (delete from t returning *) select * from x where true', 'postgres');
+    expect([b.keyword, b.hasWhere]).toEqual(['DELETE', false]);
+    const [c] = classify(
+      'with x as (insert into u values (1) returning *), y as (delete from t using (select 1 where true) s) select 1',
+      'postgres',
+    );
+    expect([c.keyword, c.hasWhere]).toEqual(['DELETE', false]);
+  });
+
   it('is not fooled by keywords in strings, quoted names, or dollar quotes', () => {
     expect(keywords("select 'delete from t; drop table t'")).toEqual(['SELECT']);
     expect(keywords('select 1 as "drop"; select 2')).toEqual(['SELECT', 'SELECT']);
@@ -117,6 +148,16 @@ describe('confirmationsFor', () => {
       ['DROP', 'destructive'],
       ['TRUNCATE', 'destructive'],
       ['ALTER', 'destructive'],
+    ]);
+  });
+
+  it('asks about a write hidden in a CTE under a read', () => {
+    expect(reasons('with x as (delete from t returning *) select * from x', 'postgres', safe)).toEqual([
+      ['DELETE', 'no-where'],
+    ]);
+    expect(reasons('with x as (delete from t where id = 1 returning *) select * from x', 'postgres', safe)).toEqual([]);
+    expect(reasons('with x as (delete from t where id = 1 returning *) select * from x', 'postgres', prod)).toEqual([
+      ['DELETE', 'write'],
     ]);
   });
 

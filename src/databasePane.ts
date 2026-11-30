@@ -6,6 +6,8 @@ import './databasePane.css';
 import { roleHighlighter } from './code/roles';
 import { codeColorsMode } from './code/schemes';
 import { ConnectionDialog } from './connectionDialog';
+import { importFromRepo } from './connectionProposal';
+import { normalizeProposal, type NormalizedProposal } from './connectionProposalModel';
 import type { Connection, Tag } from './connectionsModel';
 import { connectionsStore } from './connectionsStore';
 import {
@@ -13,6 +15,7 @@ import {
   dbCell,
   dbDisconnect,
   dbFetchMore,
+  dbImportScan,
   dbRun,
   dbSchema,
   dbUseDatabase,
@@ -45,6 +48,13 @@ import { primaryName } from './platform';
 import { QueryEditor } from './queryEditor';
 import { wholeTarget } from './queryEditorModel';
 import { ResultGrid } from './resultGrid';
+import {
+  bannerDismissed,
+  bannerText,
+  dismissBanner,
+  fingerprint,
+  unsavedCandidates,
+} from './repoImportModel';
 import { isScratchEmpty, newScratchId, SCRATCH_SAVE_DELAY_MS } from './scratchModel';
 import type { Settings } from './settings';
 import { dialectFor, type Dialect } from './sqlDialect';
@@ -80,6 +90,8 @@ export interface DatabasePaneOptions {
   restore?: Partial<DatabasePaneState>;
   /** An unsaved connection (a discovered server): the connection dialog opens prefilled with it when the pane is first shown. */
   draft?: Connection;
+  /** The open repo's folder, or null with none; Import from repo and the unsaved-connections banner scan it. */
+  repoRoot: () => string | null;
 }
 
 const DIVIDER_MIN = 0.15;
@@ -146,6 +158,7 @@ export class DatabasePane implements PaneView {
   private readonly opts: DatabasePaneOptions;
   private readonly host: HTMLElement;
   private readonly body: HTMLElement;
+  private readonly banner: HTMLElement;
   private readonly picker: HTMLSelectElement;
   private readonly editBtn: HTMLButtonElement;
   private readonly connectBtn: HTMLButtonElement;
@@ -200,6 +213,8 @@ export class DatabasePane implements PaneView {
   private saveCancelled = false;
   private jsonColored = true;
   private disposed = false;
+  /** The unsaved-connections check runs once, when the pane is first shown with the saved list in. */
+  private repoChecked = false;
   private readonly listeners: Array<() => void> = [];
   private readonly unsubscribe: () => void;
 
@@ -227,6 +242,7 @@ export class DatabasePane implements PaneView {
     this.picker.className = 'db-picker';
     this.picker.title = 'Connection';
     const newBtn = this.button('New', 'New connection', () => void this.newConnection());
+    const importBtn = this.button('Import from repo', 'Find connection strings in the open repo (appsettings, user secrets, .env)', () => void this.importFromRepo());
     this.editBtn = this.button('Edit', 'Edit this connection', () => void this.editConnection());
     this.connectBtn = this.button('Connect', 'Connect', () => void this.toggleConnect());
     this.runBtn = this.button('Run', `Run the whole editor (${primaryName()}+Shift+Enter); ${primaryName()}+Enter or F5 runs the statement at the cursor`, () => this.runAll());
@@ -240,7 +256,7 @@ export class DatabasePane implements PaneView {
     this.lock.title = 'Read-only, enforced by the database';
     this.lock.append(lockIcon());
     this.dbPicker = new DatabasePicker((name) => void this.switchDatabase(name));
-    bar.append(this.picker, this.dbPicker.element, newBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.txn, this.lock);
+    bar.append(this.picker, this.dbPicker.element, newBtn, importBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.txn, this.lock);
 
     this.split = document.createElement('div');
     this.split.className = 'db-split';
@@ -316,7 +332,10 @@ export class DatabasePane implements PaneView {
     const main = document.createElement('div');
     main.className = 'db-main';
     main.append(this.sidebar.element, this.split);
-    this.body.append(bar, main);
+    this.banner = document.createElement('div');
+    this.banner.className = 'db-banner';
+    this.banner.hidden = true;
+    this.body.append(bar, this.banner, main);
     this.host.appendChild(this.body);
     this.applyDivider();
 
@@ -338,6 +357,7 @@ export class DatabasePane implements PaneView {
       this.storeLoaded = true;
       this.connectionsChanged();
       this.maybeAutoConnect();
+      void this.checkRepo();
     });
 
     this.sidebar.observe(this.body);
@@ -410,6 +430,7 @@ export class DatabasePane implements PaneView {
     this.draft = null;
     if (draft) void this.openDraft(draft);
     this.maybeAutoConnect();
+    void this.checkRepo();
   }
 
   applySettings(settings: Settings): void {
@@ -531,6 +552,79 @@ export class DatabasePane implements PaneView {
     if (this.disposed) return;
     const saved = await new ConnectionDialog().openDraft(draft);
     if (saved && !this.disposed) this.useConnection(saved.id);
+  }
+
+  /** Scans the open repo with each candidate's password held by the core, and lists them. */
+  private async importFromRepo(): Promise<void> {
+    const root = this.opts.repoRoot();
+    if (!root) {
+      showToast('Open a repo in this tab to import its connection strings.');
+      return;
+    }
+    try {
+      await importFromRepo(root);
+    } catch (e) {
+      showToast(`Could not scan ${root}: ${e}`);
+    }
+  }
+
+  /**
+   * The slim banner for connection strings in the open repo that are not saved. The scan holds
+   * nothing in the core, and nothing opens unprompted; Review is what asks for the passwords.
+   */
+  private async checkRepo(): Promise<void> {
+    if (this.repoChecked || !this.shown || !this.storeLoaded || this.disposed) return;
+    this.repoChecked = true;
+    await this.refreshBanner();
+  }
+
+  private async refreshBanner(): Promise<void> {
+    const root = this.opts.repoRoot();
+    this.banner.hidden = true;
+    if (!root) return;
+    let wire;
+    try {
+      wire = await dbImportScan(root, false);
+    } catch (e) {
+      // Outside Tauri, or a folder the scan cannot read: no banner.
+      console.warn('repo connection scan unavailable:', e);
+      return;
+    }
+    if (this.disposed) return;
+    const found: NormalizedProposal[] = [];
+    for (const w of wire) {
+      const p = normalizeProposal(w);
+      if (p) found.push(p);
+    }
+    const unsaved = unsavedCandidates(found, connectionsStore.list());
+    if (unsaved.length === 0) return;
+    const prints = fingerprint(unsaved);
+    if (bannerDismissed(root, prints)) return;
+    this.showBanner(root, unsaved.length, prints);
+  }
+
+  private showBanner(root: string, count: number, prints: string): void {
+    const text = document.createElement('span');
+    text.className = 'db-banner-text';
+    text.textContent = bannerText(count, root);
+    const review = this.button('Review', 'List them to add or update', () => void this.reviewBanner(root));
+    const dismiss = this.button('Dismiss', 'Hide this until the unsaved set changes', () => {
+      dismissBanner(root, prints);
+      this.banner.hidden = true;
+    });
+    this.banner.replaceChildren(text, review, dismiss);
+    this.banner.hidden = false;
+  }
+
+  /** Review lists the candidates, then checks again: what was saved no longer counts. */
+  private async reviewBanner(root: string): Promise<void> {
+    this.banner.hidden = true;
+    try {
+      await importFromRepo(root);
+    } catch (e) {
+      showToast(`Could not scan ${root}: ${e}`);
+    }
+    if (!this.disposed) await this.refreshBanner();
   }
 
   private async editConnection(): Promise<void> {

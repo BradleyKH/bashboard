@@ -38,6 +38,7 @@ fn settings() -> (ConnectionRecord, String) {
             trust_server_certificate: false,
         }),
         read_only: false,
+        agent_access: false,
         tag: Default::default(),
         color: None,
     };

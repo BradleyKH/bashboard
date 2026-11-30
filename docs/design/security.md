@@ -3,8 +3,9 @@
 Section numbers are ids shared across `docs/design/`; [the index](README.md#index) maps each to its file.
 
 The app-wide measures are in [section 9 of the README](README.md#9-security). This file covers
-the Local Browser pane (4.21), the one pane that runs code the app did not write. The pane exists
-only on Windows, so everything here assumes WebView2.
+the Local Browser pane (4.21), the one pane that runs code the app did not write (9.1), and what a
+coding agent may do through `bb db` (9.2). The Local Browser exists only on Windows, so everything
+in 9.1 assumes WebView2.
 
 ## 9.1 Local Browser
 
@@ -22,9 +23,10 @@ In order of harm:
    write files, read Ship tokens.
 2. **The shells.** A page that reached the hook receiver's `/cli` path could open panes and type
    into them, one that reached `/ci` could re-run or cancel pipelines (which often deploy) with
-   the user's code host credentials, and one that reached `/worktree` could create worktrees and
-   set off their setup scripts. `/size` and `/usage` are lesser prizes: a repo's changed-line
-   count, and a forged usage report.
+   the user's code host credentials, one that reached `/worktree` could create worktrees and
+   set off their setup scripts, and one that reached `/db` could query every database the user
+   marked for agents and put proposed connections in front of the user. `/size` and `/usage` are
+   lesser prizes: a repo's changed-line count, and a forged usage report.
 3. **Local files.** A page that could read the disk, and then send what it read off the machine.
 4. **Other local services.** Dev servers, the dashboard helper, and anything else on loopback.
 5. **The user's attention.** Popups, downloads, prompts, and navigation away from the pane.
@@ -80,7 +82,7 @@ the app's own DOM (`data-browser-pane`), which the page cannot forge.
 server's port on every loopback host and scheme, for typed addresses, in-frame navigations,
 redirects, and nested frames (4.21 Navigation policy).
 
-**Hook receiver.** Every path (`/hook`, `/cli`, `/ci`, `/size`, `/worktree`, and `/usage`)
+**Hook receiver.** Every path (`/hook`, `/cli`, `/ci`, `/size`, `/worktree`, `/db`, and `/usage`)
 requires the `X-Bashboard-Token` header holding a per-launch random token. A custom header forces a CORS preflight from any other origin, which the receiver
 never answers, and the token exists only in pane environments and the core's memory, never in the
 page. The file server (3.21) is a separate listener, so a file page is not even same-origin with
@@ -88,7 +90,7 @@ the receiver. `/ci` reads freely (run status, failure reports, job logs) but its
 `cancel` ops are refused with a 403 unless the `ship.cliWrites` setting is on, which defaults to
 off: a pipeline can deploy, so a script or agent in a pane gets no write unless the user turned it
 on. The check runs before any code host call. `/worktree` (3.27) runs a repo's setup script
-only after the user approves it in the app.
+only after the user approves it in the app. `/db` (3.36) is covered in 9.2.
 
 **Navigation leaves the frame only by a click.** A document navigation to a non-loopback address is
 failed in the frame. From a dev server page an external `http(s)` address opens in the system
@@ -184,3 +186,46 @@ would break the rule that a framed page has no contact with the app.
   opened directly from the home folder or a drive root has an entry of its own.
 - **Dev server pages** carry no trust levels: their CSP is the dev server's own. The server
   decides what it exposes, and the pane frames it as it is (4.21).
+
+## 9.2 Database agent access
+
+`bb db` (3.36) lets an agent in a pane hand the Database pane a connection and query the ones the
+user opened to agents. The agent may be driven by text the user did not write (a file it read, a
+web page, a tool result), so the design assumes it can ask for anything and limits what a request
+can do. In order of harm: a password leaking, a database read or changed that the user did not
+offer, and the pane pointed at a host the agent chose.
+
+**Passwords stay in the core.** A password reaches the core only from the connection dialog's
+field, from a repo config file the core reads itself, or from the standard input of `bb db add`;
+`bb` never accepts a connection string or password as an argument, since it would sit in the
+process list and the shell's history. The core holds it in a `Secret` (wiped when dropped) in the
+proposal or the credential store (3.35), and the page sees only `passwordFound`. The route's
+error messages never repeat request text (serde's own can quote a value), a connect's errors have
+the password scrubbed, and no answer carries a password: `import --list` says "password found"
+and nothing more. A query on a connection whose password the core does not hold fails with an error
+rather than prompting, so an agent cannot reach the prompt either.
+
+**The user saves every connection.** `bb db add` and `bb db import` only propose: the connection
+dialog opens prefilled and nothing is saved until the user presses Save, so an agent cannot point
+the pane at a host by itself. A proposal never turns on agent access (the box is off in every
+draft, and an Update keeps the saved connection's setting), and a proposed `prod` connection
+starts read only. A proposal left alone for 10 minutes is cancelled and its password wiped.
+
+**Agent access is per connection.** `bb db list` and `bb db query` see only connections whose
+`agentAccess` is true, which only the dialog sets, with a warning beside the box. A lookup by name
+or id reaches no other connection, and its errors do not repeat the argument, since an agent may
+pass a connection string there. Each query runs on a session of its own, with `database.rowLimit`
+and `database.queryTimeoutSeconds` applied, so it cannot hold or disturb a pane's transaction.
+
+**Read only is enforced by the engine only on SQLite.** A SQLite file opens with
+`SQLITE_OPEN_READ_ONLY`. PostgreSQL's session starts read only, but a script can turn that off, so
+the core refuses scripts the classifier counts as writes (a data-modifying CTE included) and, for
+PostgreSQL, statements starting `SET`, `RESET`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `END`,
+`DO`, or `CALL`, any use of `set_config`, and any `U&` Unicode-escaped name or string, which can
+spell a function name past a text match. SQL Server has no read-only mode, so only the classifier
+guards it. The classifier is a seatbelt, not a parser, and misses a write hidden in a function call
+or dynamic SQL. The real guarantee is the database login: tick agent access only for a login with
+read rights, and expect everything that login can read to land in the agent's context.
+
+**The route.** `/db` is admitted like `/ci`: the per-launch token and a live pane header, 403 and
+404 otherwise, with a body cap of 1 MiB for long scripts.

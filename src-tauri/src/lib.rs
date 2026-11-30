@@ -19,6 +19,7 @@ mod containers;
 mod crash_recovery;
 mod credential_store;
 mod database;
+mod db_route;
 mod desktop_entry;
 mod editor_bundles;
 mod editor_desktop;
@@ -240,6 +241,7 @@ pub fn run() {
         .manage(forge::ForgeState::default())
         .manage(browser::BrowserState::default())
         .manage(database::commands::DatabaseState::default())
+        .manage(database::commands::Proposals::default())
         .manage(browser_files::FileServerState::default())
         .manage(second_instance::StartupFolder::from_args())
         .setup(|app| {
@@ -347,6 +349,10 @@ pub fn run() {
             database::commands::db_schema,
             database::commands::db_export,
             database::commands::db_use_database,
+            database::commands::db_proposal_settle,
+            database::commands::db_proposal_attach,
+            database::commands::db_proposals_pending,
+            database::commands::db_import_scan,
             workspace::scrollback_save,
             page_watchdog::page_pong,
             app_log::frontend_error,

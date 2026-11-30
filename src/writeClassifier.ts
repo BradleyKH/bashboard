@@ -13,7 +13,11 @@ import {
 } from './sqlDialect';
 
 export interface ClassifiedStatement {
-  /** The first keyword after comments and a leading CTE list, upper-cased; empty if there is none. */
+  /**
+   * The first keyword after comments and a leading CTE list, upper-cased; empty if there is none.
+   * When that main statement only reads but a CTE body writes (`WITH x AS (DELETE ...) SELECT`),
+   * it is that body's keyword instead, and `hasWhere` is the body's.
+   */
   keyword: string;
   text: string;
   /** Where `text` starts in the script. */
@@ -72,13 +76,59 @@ function bodyIndex(sql: string, tokens: SqlToken[]): number {
   return 0;
 }
 
+// The keywords that make a CTE body data-modifying (Postgres runs them even when the main
+// statement only selects from the result).
+const CTE_WRITES = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
+
+/** A top-level WHERE from `from` (a statement's first token, or a CTE body's open parenthesis) to where it closes. */
+function whereAt(sql: string, tokens: SqlToken[], from: number): boolean {
+  const nested = tokens[from]?.kind === 'punct' && sql[tokens[from].start] === '(';
+  let depth = 0;
+  for (let i = from; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.kind === 'punct') {
+      const c = sql[t.start];
+      if (c === '(') depth++;
+      else if (c === ')') {
+        depth = Math.max(0, depth - 1);
+        if (nested && depth === 0) return false;
+      }
+    } else if (depth === (nested ? 1 : 0) && t.kind === 'word' && t.word === 'WHERE') return true;
+  }
+  return false;
+}
+
+/**
+ * The data-modifying CTE bodies before `end`: each `(` after AS, MATERIALIZED, or NOT
+ * MATERIALIZED whose first word writes, at any depth, so a CTE list nested in a CTE counts too.
+ */
+function cteWrites(sql: string, tokens: SqlToken[], end: number): { keyword: string; open: number }[] {
+  const out: { keyword: string; open: number }[] = [];
+  for (let i = 1; i + 1 < end; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+    if (
+      t.kind === 'punct' &&
+      sql[t.start] === '(' &&
+      prev.kind === 'word' &&
+      (prev.word === 'AS' || prev.word === 'MATERIALIZED') &&
+      next.kind === 'word' &&
+      CTE_WRITES.has(next.word as string)
+    ) {
+      out.push({ keyword: next.word as string, open: i });
+    }
+  }
+  return out;
+}
+
 function classifySpan(sql: string, span: StatementSpan, offset: number): ClassifiedStatement {
   const { tokens } = span;
-  const at = tokens[0]?.kind === 'word' && tokens[0].word === 'WITH' ? bodyIndex(sql, tokens) : 0;
+  const withList = tokens[0]?.kind === 'word' && tokens[0].word === 'WITH';
+  const at = withList ? bodyIndex(sql, tokens) : 0;
   const head = tokens[at];
-  const keyword = head?.kind === 'word' ? (head.word as string) : '';
+  let keyword = head?.kind === 'word' ? (head.word as string) : '';
   let depth = 0;
-  let hasWhere = false;
   let selectInto = false;
   for (let i = at; i < tokens.length; i++) {
     const t = tokens[i];
@@ -86,10 +136,21 @@ function classifySpan(sql: string, span: StatementSpan, offset: number): Classif
       const c = sql[t.start];
       if (c === '(') depth++;
       else if (c === ')') depth = Math.max(0, depth - 1);
-    } else if (depth === 0 && t.kind === 'word') {
-      if (t.word === 'WHERE') hasWhere = true;
-      else if (t.word === 'INTO' && keyword === 'SELECT') selectInto = true;
+    } else if (depth === 0 && t.kind === 'word' && t.word === 'INTO' && keyword === 'SELECT') {
+      selectInto = true;
     }
+  }
+  let hasWhere = whereAt(sql, tokens, at);
+  if (withList && !WRITES.has(keyword) && !selectInto) {
+    // A read over a CTE that writes reports the CTE's write, preferring an unfiltered UPDATE or
+    // DELETE so the no-WHERE confirmation still fires.
+    const bodies = cteWrites(sql, tokens, at || tokens.length).map((b) => ({
+      keyword: b.keyword,
+      hasWhere: whereAt(sql, tokens, b.open),
+    }));
+    const pick =
+      bodies.find((b) => (b.keyword === 'UPDATE' || b.keyword === 'DELETE') && !b.hasWhere) ?? bodies[0];
+    if (pick) ({ keyword, hasWhere } = pick);
   }
   return {
     keyword,

@@ -47,6 +47,10 @@ outside it.
 | `bb ci cancel [--run ID]` | Cancels a run; needs `ship.cliWrites` |
 | `bb pr size [--json]` | The branch size meter (3.25): one line with the lines and files this worktree changes against its comparison ref, the `git.branchSizeThreshold` setting, and what the test, lockfile, and generated file exclusions left out; exits 0 at or under the threshold, 1 over it, 2 on any error |
 | `bb worktree new <branch> [--from <ref>] [--agent <id>] [--prompt <text>]` | Creates a worktree on a new branch and opens a terminal in it (3.27, 4.27), printing the plan line first |
+| `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver] [--save-password] [--no-wait]` | Reads a connection string from standard input (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds the connection from those, and `--password-stdin` reads the password alone) and proposes it in the connection dialog (3.36, 4.33); prints the saved name and id, or exits 1 with "cancelled" |
+| `bb db import [path] [--list] [--no-wait]` | Scans the folder's repo (or `path`) for connection strings and offers them in the dialog's candidate list; `--list` prints them (never a password) and opens nothing |
+| `bb db list` | Lists the saved connections with agent access: name, id, engine, and tag |
+| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs SQL on a connection with agent access, by name or id, without its password, and prints the result (3.36) |
 | `bb skill install` | Writes the Claude Code skill that teaches `bb` to `~/.claude/skills/bashboard/SKILL.md` |
 | `bb help` | Lists the commands |
 
@@ -107,6 +111,26 @@ from the command; for the other commands the words after it are ordinary argumen
 - **`bb worktree new`** posts to `/worktree` (3.27) twice with the same token and pane headers:
   first with `dryRun` (waiting up to 30 s), printing the plan line, then for real (waiting up to 5
   minutes, since it fetches and copies files), printing what it created. Any error exits 1.
+- **`bb db`** posts to `/db` (3.36) with the same token and pane headers and the working directory
+  as `cwd`. Standard input carries every secret: for `add` the connection string, or with the field
+  flags and `--password-stdin` the password alone (only its line ending is removed); a terminal is
+  refused rather than prompted for, and an empty input is an error. Neither is ever an argument: a
+  positional word, an option that names a password (`--password`, `--pwd`), and one that names a
+  connection string (`--url`, `--connection-string`) are refused with a message that says to pipe
+  it, and no message repeats a value the user typed. `bb` prints the core's answer by its shape:
+  `Saved <name> (<id>)`; a line saying the dialog is open, for `--no-wait`; for `import --list`
+  one line per candidate (`name  engine  host=...  database=...  source=...  tag=...`, with
+  `(password found)` when the file held one) or "No candidates found"; for `list` a table of name,
+  id, engine, and tag, or "No connections". `query` prints the result text as the core formatted it
+  (`--format` is `md` by default) and, when a result stopped at the row limit, a note on standard
+  error; when the database returned an error (`failed` in the answer) it prints the output, which
+  holds the error, and exits 1. A cancel, or the core's idle cancel, ends `add` and `import` with
+  `bb: cancelled` on standard error and exit 1, and every other failure, including the
+  core's 400s (a refused script, agent access off, an unknown connection), prints `bb: <error>` and
+  exits 1. `add` and `import` wait up to 12 minutes, longer than the core's idle cancel of a
+  proposal (3.36), so the core's verdict arrives first; `list` and a command with `--no-wait` or
+  `--list` wait 5 s, and `query` up to 30 minutes. `--` ends the options of `query`, so SQL that
+  starts with a dash works, and `--limit` takes a positive number.
 - **`bb ci wait`** is a client loop over `status`, one request per `--interval` (default 30 s;
   a value below 10 s is raised to 10 s, not rejected), and prints one line each time the head
   commit, a run's status, or the pull request changes (with `--json`, the answer itself, and the

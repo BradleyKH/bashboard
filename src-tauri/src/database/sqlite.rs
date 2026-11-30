@@ -789,6 +789,7 @@ mod tests {
             save_password: false,
             tls: None,
             read_only,
+            agent_access: false,
             tag: Tag::None,
             color: None,
         }

@@ -26,6 +26,10 @@ mod statusline_client;
 #[path = "../skill_install.rs"]
 mod skill_install;
 
+// `bb db` lives in `bb/db.rs`; `bb.rs` keeps the shared transport it builds on.
+#[path = "bb/db.rs"]
+mod db;
+
 use credential_store::{
     AZURE_DEVOPS_USER, BITBUCKET_TARGET, BITBUCKET_USER, STORE_NAME, clean_token,
 };
@@ -117,6 +121,9 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     }
     if command == "worktree" {
         return worktree(rest).map(|()| ExitCode::SUCCESS);
+    }
+    if command == "db" {
+        return db::run(rest);
     }
     let pane = Pane::from_env()?;
     let stdin = if wants_stdin(command, rest) && !io::stdin().is_terminal() {
@@ -1384,6 +1391,10 @@ mod tests {
             "ci cancel",
             "pr size",
             "worktree new",
+            "db add",
+            "db import",
+            "db list",
+            "db query",
             "skill install",
             "help",
             "--collapsed",

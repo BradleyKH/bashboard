@@ -2,13 +2,15 @@
 //! them lives in `state.rs` and `metadata.rs` and takes no `AppHandle`, so its logic is tested
 //! directly; the commands only resolve records, settings, the credential store, and dialogs.
 
+mod agent_query;
 mod auth;
 mod metadata;
+mod proposals;
 mod state;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,16 +18,20 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Listener, Manager};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use super::conn_string::Parsed;
 use super::export::ExportFormat;
-use super::{CellValue, ConnectionRecord, RunEvent, RunOptions, SchemaNode, Secret, SessionInfo};
+use super::repo_scan;
+use super::{CellValue, ConnectionRecord, RunEvent, RunOptions, SchemaNode, Secret, SessionInfo, Tag};
 use crate::credential_store;
 use crate::settings::{expand_env, SettingsState};
 
+pub(crate) use agent_query::agent_query;
+pub use proposals::{Outcome, ProposalView, Proposals};
 pub use state::{DatabaseState, Emit};
 
-/// How often idle metadata sessions are looked for.
+/// How often idle metadata sessions and proposals are looked for.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
 const TARGET_PREFIX: &str = "bashboard:db/";
@@ -182,6 +188,142 @@ pub async fn db_clear_password(app: AppHandle, connection_id: String) -> Result<
     .await
 }
 
+/// Writes a proposal's password to the credential store, mapping errors as `db_set_password`
+/// does, so `NEEDS_FILE_PERMISSION` reaches the page exactly.
+fn store_password(
+    app: &AppHandle,
+    connection_id: &str,
+    user: &str,
+    password: &Secret,
+    allow_file: bool,
+) -> Result<(), String> {
+    let target = credential_target(connection_id)?;
+    let allow_file = allow_file || app.state::<SettingsState>().current().linux.allow_file_credentials;
+    match credential_store::write_with(&target, user, password.0.as_bytes(), allow_file) {
+        Ok(_) => Ok(()),
+        Err(e) if e == credential_store::NEEDS_FILE_PERMISSION => Err(e),
+        Err(e) => Err(format!("Could not store the password: {e}.")),
+    }
+}
+
+/// Settles a proposal from the connection dialog: saved as `connection_id` (with `name`, else the
+/// draft's), or cancelled when `connection_id` is null. A save stores the proposal's password
+/// before waking `bb`, so on `NEEDS_FILE_PERMISSION` the proposal stays open for a retry with
+/// `allow_file`.
+#[tauri::command]
+pub async fn db_proposal_settle(
+    app: AppHandle,
+    proposal_id: String,
+    connection_id: Option<String>,
+    name: Option<String>,
+    save_password: bool,
+    allow_file: Option<bool>,
+) -> Result<(), String> {
+    blocking(move || {
+        let proposals = app.state::<Proposals>();
+        let state = app.state::<DatabaseState>();
+        let saved = match connection_id {
+            Some(id) => {
+                credential_target(&id)?;
+                let name = match name.filter(|n| !n.trim().is_empty()) {
+                    Some(name) => name,
+                    None => proposals.peek(&proposal_id)?.draft.name,
+                };
+                Some((id, name))
+            }
+            None => None,
+        };
+        let allow_file = allow_file.unwrap_or(false);
+        proposals::settle_proposal(&proposals, &state, &proposal_id, saved, save_password, |id, user, password| {
+            store_password(&app, id, user, password, allow_file)
+        })
+    })
+    .await
+}
+
+/// Remembers a proposal's password for the session so the dialog's Test can connect before
+/// Save: under `connection_id` when the dialog updates an existing connection, else under the
+/// draft's id.
+#[tauri::command]
+pub fn db_proposal_attach(app: AppHandle, proposal_id: String, connection_id: Option<String>) -> Result<(), String> {
+    proposals::attach_proposal(
+        &app.state::<Proposals>(),
+        &app.state::<DatabaseState>(),
+        &proposal_id,
+        connection_id.as_deref(),
+    )
+}
+
+/// The open proposals, for a page that loaded after their `db://proposal` event.
+#[tauri::command]
+pub fn db_proposals_pending(app: AppHandle) -> Vec<ProposalView> {
+    app.state::<Proposals>().pending()
+}
+
+/// The `db://proposal` payload.
+#[derive(Serialize, Clone)]
+struct ProposalEvent<'a> {
+    proposals: &'a [ProposalView],
+    bulk: bool,
+}
+
+/// Holds each parsed connection (with its source and optional tag) as a proposal and shows them
+/// to the page in one `db://proposal` event, returning their views and a waiter for each. The
+/// waiters exist before the event, so no settle can wake nobody.
+pub(crate) fn register_proposals(
+    app: &AppHandle,
+    parsed: Vec<(Parsed, Option<String>, Option<Tag>)>,
+    bulk: bool,
+) -> Vec<(ProposalView, std::sync::mpsc::Receiver<Outcome>)> {
+    let proposals = app.state::<Proposals>();
+    let registered: Vec<_> = parsed
+        .into_iter()
+        .map(|(parsed, source, tag)| {
+            let view = proposals.propose(parsed, source, tag);
+            let waiter = proposals.wait(&view.proposal_id);
+            (view, waiter)
+        })
+        .collect();
+    let views: Vec<ProposalView> = registered.iter().map(|(view, _)| view.clone()).collect();
+    let _ = app.emit("db://proposal", ProposalEvent { proposals: &views, bulk });
+    registered
+}
+
+/// Scans `root` for connection strings (the Database pane's Import from repo, and its
+/// unsaved-connections banner). With `register` each candidate is held as a proposal, its
+/// password staying in the core, for the page to settle; without it nothing is held and each
+/// view's `proposalId` is empty. Either way no `db://proposal` event is emitted, since the page
+/// asked and has the answer.
+#[tauri::command]
+pub async fn db_import_scan(app: AppHandle, root: String, register: bool) -> Result<Vec<ProposalView>, String> {
+    blocking(move || {
+        let root = PathBuf::from(expand_env(&root));
+        Ok(import_scan(&app.state::<Proposals>(), &root, None, register))
+    })
+    .await
+}
+
+/// The body of `db_import_scan`; `secrets_dir` overrides the .NET user secrets folder.
+fn import_scan(proposals: &Proposals, root: &Path, secrets_dir: Option<&Path>, register: bool) -> Vec<ProposalView> {
+    repo_scan::scan(root, secrets_dir)
+        .into_iter()
+        .map(|c| {
+            if register {
+                return proposals.propose(c.parsed, Some(c.source), Some(c.tag));
+            }
+            // The parsed password is dropped (and wiped) here, never held.
+            ProposalView {
+                proposal_id: String::new(),
+                password_found: c.parsed.password.is_some(),
+                draft: c.parsed.record,
+                ignored: c.parsed.ignored,
+                source: Some(c.source),
+                engine_guessed: c.parsed.engine_guessed,
+            }
+        })
+        .collect()
+}
+
 /// Opens the native picker for a SQLite file, or for any file (a CA bundle) when `any` is
 /// true. `None` means the dialog was cancelled.
 #[tauri::command]
@@ -301,6 +443,8 @@ pub fn init(app: &AppHandle) {
     let handle = app.clone();
     let _ = thread::Builder::new().name("db-metadata-sweep".into()).spawn(move || loop {
         thread::sleep(SWEEP_EVERY);
-        handle.state::<DatabaseState>().metadata.sweep(Instant::now());
+        let state = handle.state::<DatabaseState>();
+        state.metadata.sweep(Instant::now());
+        proposals::sweep_proposals(&handle.state::<Proposals>(), &state, Instant::now());
     });
 }

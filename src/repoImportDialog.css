@@ -1,0 +1,68 @@
+/* The Import from repo list (docs/design/database.md section 4.33); the box is a .hook-dialog. */
+
+.repo-import {
+  width: min(620px, 90vw);
+}
+
+.repo-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.repo-import-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+
+.repo-import-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.repo-import-name {
+  color: #eef3f5;
+  overflow-wrap: anywhere;
+}
+
+.repo-import-detail {
+  color: #9aa6ad;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.repo-import-state {
+  flex: none;
+  color: #9aa6ad;
+  font-size: 11px;
+}
+
+.repo-import-action {
+  flex: none;
+  padding: 4px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: transparent;
+  color: #d6dde2;
+  font: inherit;
+  cursor: pointer;
+}
+
+.repo-import-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.repo-import-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.repo-import [hidden] {
+  display: none;
+}

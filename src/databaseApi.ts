@@ -215,3 +215,64 @@ export function dbExport(
 export function dbUseDatabase(paneId: string, name: string): Promise<void> {
   return invoke<void>('db_use_database', { paneId, name });
 }
+
+/**
+ * A connection the core proposes (`bb db add`, `bb db import`), as the `db://proposal` event and
+ * `dbProposalsPending` carry it. `draft` is a `Connection` without a password, and the core leaves
+ * out its false and empty fields, so `normalizeProposal` fills them before the dialog sees it.
+ */
+export interface Proposal {
+  proposalId: string;
+  draft: unknown;
+  /** The core holds a password it read from the config or the command. */
+  passwordFound: boolean;
+  /** Settings of the source the parser did not use, for the dialog's "Left out" line. */
+  ignored: string[];
+  source?: string;
+  engineGuessed: boolean;
+}
+
+/** One event: a single proposal opens the dialog, several (`bulk`) open the candidate list. */
+export interface ProposalEvent {
+  proposals: Proposal[];
+  bulk: boolean;
+}
+
+export function onDbProposal(cb: (ev: ProposalEvent) => void): Promise<UnlistenFn> {
+  return listen<ProposalEvent>('db://proposal', (e) => cb(e.payload));
+}
+
+/** Proposals a reloaded page missed. */
+export function dbProposalsPending(): Promise<Proposal[]> {
+  return invoke<Proposal[]>('db_proposals_pending');
+}
+
+/**
+ * Settles a proposal: `connectionId` is the saved connection, or null when the user cancelled
+ * (the core then wipes the password). The core stores a found password as `savePassword` says.
+ * On Linux it can reject with `NEEDS_FILE_PERMISSION`; the proposal stays, so ask and call again
+ * with `allowFile`.
+ */
+export function dbProposalSettle(
+  proposalId: string,
+  connectionId: string | null,
+  name: string | null,
+  savePassword: boolean,
+  allowFile = false,
+): Promise<void> {
+  return invoke<void>('db_proposal_settle', { proposalId, connectionId, name, savePassword, allowFile });
+}
+
+/** Lets the core connect `connectionId` with the proposal's password before it is saved, for Test. */
+export function dbProposalAttach(proposalId: string, connectionId?: string): Promise<void> {
+  return invoke<void>('db_proposal_attach', { proposalId, connectionId: connectionId ?? null });
+}
+
+/**
+ * Scans a repo folder for connection strings (appsettings, .NET user secrets, `.env`). The
+ * candidates carry no password. With `register` the core holds each as a proposal, with its
+ * password, until `dbProposalSettle`; without it nothing is held and `proposalId` is empty.
+ */
+export function dbImportScan(root: string, register: boolean): Promise<Proposal[]> {
+  return invoke<Proposal[]>('db_import_scan', { root, register });
+}

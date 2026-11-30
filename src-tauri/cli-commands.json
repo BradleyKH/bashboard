@@ -162,6 +162,38 @@
       "examples": ["bb worktree new feat/login", "bb worktree new fix-typo --from HEAD", "bb worktree new spike --agent claude --prompt \"try the new parser\""]
     },
     {
+      "name": "db add",
+      "section": "Database",
+      "usage": "bb db add [options]",
+      "summary": "Propose a database connection in the Database pane's dialog",
+      "details": "Reads a connection string from standard input and opens the connection dialog in Bashboard, prefilled; it never saves a connection by itself. It waits until the user saves or cancels, then prints \"Saved <name> (<id>)\", or exits nonzero with \"cancelled\"; --no-wait returns once the dialog is open. With --host, --port, --database, --user, or --path (SQLite) it builds the connection from those instead, and --password-stdin then reads the password alone from standard input. A connection string or password is never accepted as an argument, since it would sit in the process list and the shell's history. Options: --name <name>, --tag dev|test|prod, --engine postgres|sqlserver, --save-password (store the password in the credential store).",
+      "examples": ["echo \"$DATABASE_URL\" | bb db add --name orders --tag dev", "printf %s \"$PGPASSWORD\" | bb db add --host localhost --database app --user me --password-stdin --no-wait"]
+    },
+    {
+      "name": "db import",
+      "section": "Database",
+      "usage": "bb db import [path] [--list] [--no-wait]",
+      "summary": "Offer the connections found in a repo's config files",
+      "details": "Scans path (this folder's repo by default) for connection settings in files such as appsettings, .env, and user secrets, and shows the candidates in the connection dialog for the user to choose from and save. Bashboard reads the files itself, so no password passes through the command. It waits like db add; --no-wait returns once the dialog is open. --list prints one line per candidate (name, engine, host, database, source, tag, and \"password found\" when true, never the password) and opens nothing.",
+      "examples": ["bb db import", "bb db import ../api --list"]
+    },
+    {
+      "name": "db list",
+      "section": "Database",
+      "usage": "bb db list",
+      "summary": "List the saved connections you can query",
+      "details": "Prints each connection's name, id, engine, and tag. db query accepts either the name or the id.",
+      "examples": ["bb db list"]
+    },
+    {
+      "name": "db query",
+      "section": "Database",
+      "usage": "bb db query <connection> \"<sql>\" [options]",
+      "summary": "Run SQL through a saved connection without its password",
+      "details": "Only connections whose dialog turned on agent access answer. Each query runs on its own session. SQLite opens read-only; on PostgreSQL and SQL Server a script that looks like a write is refused, and on PostgreSQL so are SET, BEGIN, COMMIT, DO, CALL, set_config, and U& escapes, so a login with only read rights is the real guarantee. The result prints as given, in --format md (the default), csv, or json, and stops at the row limit (database.rowLimit), or --limit <n> when given, with a note on standard error. If the database returns an error, it is the output and the exit code is 1. Put -- before SQL that starts with a dash.",
+      "examples": ["bb db query orders \"select count(*) from orders\"", "bb db query orders \"select * from users\" --format json --limit 20"]
+    },
+    {
       "name": "skill install",
       "section": "Other",
       "usage": "bb skill install",

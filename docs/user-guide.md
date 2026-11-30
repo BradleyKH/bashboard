@@ -24,6 +24,7 @@
   - [Connections](#connections)
   - [Schema tree and the editor](#schema-tree-and-the-editor)
   - [Results](#results)
+  - [Connections from a repo and from agents](#connections-from-a-repo-and-from-agents)
   - [Opening a database from elsewhere](#opening-a-database-from-elsewhere)
 - [Codex, Copilot, and local AI models (preview)](#codex-copilot-and-local-ai-models-preview)
   - [Local AI models](#local-ai-models)
@@ -1171,8 +1172,8 @@ one in Settings or the Shortcuts tab). Each pane is its own connection and query
 side by side, and opening one always makes a new pane.
 
 The toolbar has a button that shows or hides the schema tree, a connection picker, a database
-picker (for PostgreSQL and SQL Server), **New**, **Edit**, **Connect** (**Disconnect** while
-connected), **Run**, and **Cancel**. The pane connects when you pick a connection, and tries once
+picker (for PostgreSQL and SQL Server), **New**, **Import from repo**, **Edit**, **Connect**
+(**Disconnect** while connected), **Run**, and **Cancel**. The pane connects when you pick a connection, and tries once
 more on relaunch.
 
 ### Connections
@@ -1201,6 +1202,9 @@ PostgreSQL or SQL Server, which ask for a host, port, database, and user. **Sign
 - **Read only** opens a SQLite file so it cannot be changed. For PostgreSQL it asks the server not
   to allow writes, which a query can undo; SQL Server has no such mode, so there it makes the pane
   confirm every write (a login with only read rights is the real guarantee).
+- **Allow agents to query (bb db query)** lets an agent in any pane run read-only SQL on this
+  connection without ever seeing its password. It is off by default and warns when ticked; see
+  [Connections from a repo and from agents](#connections-from-a-repo-and-from-agents).
 - **Test** connects and reports the server version, or the error, without opening a pane.
 
 A **Tag** (dev, test, or prod) and a **Color** draw a band across the top of the pane's title strip
@@ -1272,6 +1276,45 @@ clipboard export over 1,000 rows asks first, and the `INSERT` names the table yo
 **Select top 1000** on. Set the page size, the most rows kept, and a query timeout in the Database
 section of Settings (`database.rowLimit`, `database.maxRows`, `database.queryTimeoutSeconds`, and
 `database.confirmWrites`).
+
+### Connections from a repo and from agents
+
+**Import from repo**, in the toolbar, scans the repo open in the tab for connection strings: the
+`ConnectionStrings` in `appsettings.json` and `appsettings.<Environment>.json`, .NET user secrets
+(through the `UserSecretsId` in a project file), and `.env` files (`DATABASE_URL`, and keys ending
+`_DATABASE_URL` or `_CONNECTION_STRING`). The list shows each find with the file it came from,
+"password found" when the file holds a password, and **Add**, or **Update** when you already have a
+connection to that server. Pick one to review it in the connection dialog, which is filled in and
+shows what the parser left out (pooling and timeout settings, say); nothing is saved until you
+press **Save**. Bashboard reads the password itself and never shows it: **Test** uses it, and
+**Save password** decides whether it goes to the OS credential store or is kept until you quit.
+Names come from the project and the setting (`Api Default`), and the environment in the file name
+sets the tag: `Development`, `Local`, and user secrets are dev; `Test`, `Staging`, and `QA` are
+test; `Production` is prod, which also starts the connection read only. Cancelling a connection
+dialog leaves its row in the list, and closing the list forgets the passwords of whatever you did
+not save.
+
+The first time a Database pane is shown in a repo that has connection strings you have not saved,
+a slim bar under the toolbar says so ("2 connection strings in api aren't saved") with **Review**,
+which opens the list, and **Dismiss**, which hides the bar for that repo until the unsaved set
+changes (until you quit Bashboard). The check reads no passwords and opens nothing on its own.
+
+**Connection strings from an agent.** When an agent finds database credentials in a repo, it can
+run `bb db add` to offer them: the same dialog opens, filled in from a SQL Server (SqlClient) or
+PostgreSQL (Npgsql) keyword string or a `postgres://` URL, and the agent waits for you to save or
+cancel. If the string could be either engine, the dialog says it was guessed, so check it. `bb db
+import` offers the repo's candidates the same way. An agent never saves a connection itself.
+
+**Agent access.** With **Allow agents to query (bb db query)** ticked, an agent runs `bb db list`
+to see the connections it may use and `bb db query <connection> "<sql>"` to read from one. Each
+query uses a session of its own, stops at `database.rowLimit` rows (or the agent's `--limit`), and
+never sees the password, so a connection whose password Bashboard does not hold yet fails with a
+message to connect to it once in a pane. Read only is only as strong as the database makes it:
+SQLite opens the file read only, but for PostgreSQL and SQL Server Bashboard refuses SQL that looks
+like a write, which can miss one hidden in a function or dynamic SQL, so use a login with only read
+rights. PostgreSQL scripts that start `SET`, `BEGIN`, `COMMIT`, `DO`, `CALL`, or similar, use
+`set_config`, or use `U&` escapes are refused too. Whatever the agent reads goes into its
+conversation, so tick the box only for databases you are happy to show it.
 
 ### Opening a database from elsewhere
 
@@ -1545,6 +1588,10 @@ apply to them. `bb edit` opens a pane only when your editor is Vim or Neovim.
 | `bb ci rerun [--failed] [--run ID]` | Re-runs a run, or only its failed jobs; needs `ship.cliWrites` |
 | `bb ci cancel [--run ID]`     | Cancels a run; needs `ship.cliWrites`                                         |
 | `bb worktree new <branch> [--from <ref>] [--agent <id>] [--prompt <text>]` | Creates a worktree on a new branch, copies `.worktreeinclude` files, and opens a terminal in it, running `.bashboard/setup.sh` after you approve it |
+| `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver] [--save-password] [--no-wait]` | Reads a connection string from standard input and opens the connection dialog filled in (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds it from those, with `--password-stdin` for the password); prints the saved name and id, or exits 1 when you cancel |
+| `bb db import [path] [--list] [--no-wait]` | Offers the connection strings found in the repo's config files in the Import from repo list; `--list` prints them instead, never a password |
+| `bb db list`                  | Lists the connections that allow agents: name, id, engine, and tag            |
+| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs read-only SQL on a connection that allows agents, by name or id, and prints the result (Markdown by default) |
 | `bb pr size [--json]`         | Prints how many lines and files the branch changes, against the size limit; exits 0 at or under it, 1 over it |
 | `bb skill install`            | Installs a Claude Code skill that teaches agents these commands               |
 | `bb help`                     | Lists the commands (`bb`, `bb -h`, and `bb --help` do the same)               |
@@ -1598,6 +1645,19 @@ feat/login from origin/main (a1b2c3d)", then the created path, each path copied 
 `.worktreeinclude`, any warnings, and whether setup runs or waits for your approval. `--prompt`
 needs `--agent`. See [New worktree](#new-worktree) for the rest.
 
+`bb db add` and `bb db import` hand a connection to the Database pane (see [Connections from a repo
+and from agents](#connections-from-a-repo-and-from-agents)). A connection string or password is
+read from standard input, never an argument, so it stays out of the process list and your shell
+history: `echo "$DATABASE_URL" | bb db add --name orders --tag dev`, or `printf %s "$PGPASSWORD" |
+bb db add --host localhost --database app --user me --password-stdin`. With field flags and no
+`--engine`, the connection is PostgreSQL and the dialog says the engine was guessed; `--path` makes
+a SQLite connection. Both commands wait until you save or cancel in the dialog (12 minutes at
+most), print `Saved <name> (<id>)` or exit 1 with "cancelled", and return at once with
+`--no-wait`. `bb db import` outside a git repo scans the folder itself, and says "No candidates
+found" with `--list` or when there is nothing to offer. `bb db query` prints the result text and,
+when it stopped at the row limit, a note on standard error; if the database returned an error, the
+error is the output and the exit code is 1. Put `--` before SQL that starts with a dash.
+
 `bb auth bitbucket` and `bb auth azure-devops <org>` never talk to Bashboard, so they work in any
 terminal. They ask for the token with the input hidden (or read it from standard input) and save it
 where the Accounts tab's **Add token** does, without opening a pane; `--clear` removes it. Each
@@ -1617,6 +1677,9 @@ bb term -- pnpm test --watch
 bb worktree new feat/login
 bb worktree new fix-typo --from HEAD
 bb worktree new spike --agent claude --prompt "try the new parser"
+echo "$DATABASE_URL" | bb db add --name orders --tag dev
+bb db import --list
+bb db query orders "select count(*) from orders" --format json
 ```
 
 `bb` works in every pane's shell because Bashboard puts its own folder first on the pane's

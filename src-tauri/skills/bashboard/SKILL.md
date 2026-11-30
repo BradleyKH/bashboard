@@ -1,6 +1,6 @@
 ---
 name: bashboard
-description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, and measuring how big the current branch is against its size threshold before committing, and opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser). Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, or showing something in a pane.
+description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, measuring how big the current branch is against its size threshold before committing, opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser), and offering database connections to the Database pane or querying the ones the user opened to agents. Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, showing something in a pane, or database credentials found in a repo.
 bashboard-skill: true
 ---
 
@@ -104,6 +104,46 @@ a separate worktree or branch.
   Do not wait for setup or try to run the script yourself.
 - `--agent <id>` starts that agent in the new pane after setup succeeds, and `--prompt` is its
   first message (it needs `--agent`). Skip both unless the user asked for them.
+
+## Database
+
+The Database pane keeps the user's saved connections. `bb db` has two jobs: offering a connection
+to the user, and querying the connections the user opened to agents. You never save a connection
+yourself, and you never see a password.
+
+- `bb db add [--name n] [--tag dev|test|prod] [--engine postgres|sqlserver] [--save-password]
+  [--no-wait]`: when you find database credentials in a repo (an `appsettings` file, user secrets,
+  a `.env`, a `DATABASE_URL`), offer them with this. It opens the connection dialog in Bashboard,
+  filled in, and waits for the user to save or cancel. Pipe the connection string on standard
+  input: `echo "$DATABASE_URL" | bb db add --name orders --tag dev`. Never pass a connection
+  string or a password as an argument; `bb` refuses, since it would sit in the process list and
+  the shell's history. With `--host`, `--port`, `--database`, `--user`, or `--path` (SQLite) the
+  connection is built from those and `--password-stdin` reads the password alone from standard
+  input. Without `--engine`, a host means PostgreSQL and the dialog says the engine was guessed, so
+  pass `--engine sqlserver` for SQL Server. It prints `Saved <name> (<id>)`, or exits 1 with
+  `cancelled` when the user declined; `--no-wait` returns once the dialog is open. Tag the
+  environment honestly: a `prod` connection starts read only.
+- `bb db import [path] [--list] [--no-wait]`: scans the repo of the current folder (or `path`) for
+  connection strings and offers them in a list for the user to pick from. Bashboard reads the
+  files itself, so no password passes through you. `bb db import --list` prints one line per
+  candidate (name, engine, host, database, source file, tag, and `(password found)`, never the
+  password) and opens nothing; use it to tell the user what a repo holds before offering anything.
+  "No candidates found" means the repo has none.
+- `bb db list`: the connections the user opened to agents (name, id, engine, tag). It shows no
+  others, and "No connections" means none is open to you; tell the user they can tick **Allow
+  agents to query** in a connection's dialog, and do not look for another way in.
+- `bb db query <connection> "<sql>" [--format md|csv|json] [--limit n]`: run SQL on one of those,
+  by name or id, only when the user has asked you to look at the data or opened the connection for
+  that purpose. Each query reads only: a script that writes is refused, and so are `SET`,
+  `BEGIN`, `COMMIT`, `DO`, `CALL`, `set_config`, and `U&` escapes on PostgreSQL. SQLite is read
+  only in the engine; on PostgreSQL and SQL Server only the refusal guards, so keep to `select`.
+  Results stop at the row limit (a note on standard error says so; narrow the query or pass a
+  lower `--limit`). If the database returns an error, it is the output and the exit code is 1.
+  `--` ends the options, for SQL that starts with a dash. A connection whose password Bashboard
+  does not hold fails and says to connect to it once in a Database pane; ask the user to, and
+  never ask for the password.
+
+Treat query results as the user's data: summarize what is needed rather than pasting whole tables.
 
 ## Pane commands
 

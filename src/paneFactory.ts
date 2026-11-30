@@ -474,6 +474,7 @@ export class PaneFactory {
         ...(spec.treeCollapsed !== undefined ? { treeCollapsed: spec.treeCollapsed } : {}),
       },
       ...(spec.draft ? { draft: spec.draft } : {}),
+      repoRoot: () => ctx.hooks.getRepoFolder?.() ?? null,
     });
   }
 

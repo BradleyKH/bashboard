@@ -1,9 +1,10 @@
 # Proposal: a Database pane
 
-Status: steps 1 through 6 of the plan (connections and SQLite, the schema tree, PostgreSQL, SQL
-Server, export with write confirmations and Fetch all, and discovery) are implemented and
-specified in [../database.md](../database.md). MySQL and MariaDB, repo config suggestions, `bb db`,
-and streaming an export past `database.maxRows` are proposed.
+Status: steps 1 through 9 of the plan (connections and SQLite, the schema tree, PostgreSQL, SQL
+Server, export with write confirmations and Fetch all, discovery, connection strings with
+`bb db add`, repo config discovery with `bb db import`, and `bb db list` and `bb db query`) are
+implemented and specified in [../database.md](../database.md). MySQL and MariaDB, and streaming an
+export past `database.maxRows`, are proposed.
 
 ## Problem
 
@@ -36,7 +37,8 @@ new one rather than switching to an existing tab.
 
 Repos show up only as places to discover connections: a SQLite file in the Files pane, a database
 container in Containers, a database server in Ports, and (later) connection strings in a repo's
-config files. Each prefills the connection dialog; none is saved without the user confirming it.
+config files, found by the pane or handed over by an agent through `bb db`. Each prefills the
+connection dialog; none is saved without the user confirming it.
 
 ## Design
 
@@ -64,8 +66,9 @@ hand-editable, watched, and hot-reloaded as `connections://changed`, with the sa
 **Passwords.** A saved password goes to the credential store (ship.md section 3.35) under
 `bashboard:db/<id>`, with the database user as the user name, and the Linux file fallback asks
 permission as forge tokens do. An unsaved password is asked for on connect and held in the core's
-memory until the app quits, so a dropped connection reconnects without asking again. Either way a
-password enters the core only from the connection dialog's password field and never goes back to
+memory until the app quits, so a dropped connection reconnects without asking again. A password
+enters the core from the connection dialog's password field, from a repo config file the core
+reads itself, or from the standard input of `bb db add` (below); in every case it never goes to
 the page, a log, or an error message, the token rules of section 3.35. Deleting a connection
 deletes its credential.
 
@@ -233,18 +236,93 @@ shown, if its credentials need no prompt (a saved password, `integrated`, a toke
   environment when `inspect` shows it.
 - **Ports pane:** a row whose program is `postgres`, `sqlservr`, `mysqld`, or `mariadbd` offers
   the same, prefilled with the port.
-- **Repo config, later:** in the connection dialog, Suggestions from the Launch repo's `.env`
-  (`DATABASE_URL` and the like), `appsettings*.json` `ConnectionStrings`, and Compose files.
-  Passwords found there are never copied in.
+- **Repo config, later:** Import from repo, beside the other discovery entries, scans a repo (the
+  Launch repo, or the focused pane's) for connection strings and lists what it finds; picking one
+  prefills the connection dialog. `bb db import` runs the same scan (below). Details follow.
+
+### Connection strings, later
+
+A pure parser in the core turns a connection string into a connection record, so a string from a
+config file, a teammate, or an agent maps to fields the same way every time, with no model
+guessing at it. It reads three grammars:
+
+- **SQL Server (SqlClient):** `Server`, `Data Source`, `Address` (with `tcp:` and a `,port`
+  suffix), `Database` or `Initial Catalog`, `User Id` or `UID`, `Password` or `PWD`,
+  `Integrated Security` or `Trusted_Connection` (Windows authentication), `Encrypt`,
+  `TrustServerCertificate`, and `Authentication`. `Active Directory Default` and
+  `Active Directory Interactive` become the Azure SQL token command preset.
+- **PostgreSQL (Npgsql):** `Host` or `Server`, `Port`, `Database`, `Username` or `User Id`,
+  `Password`, `SSL Mode` (`Disable` and `Allow` to `disable`, `Prefer`, `Require`, and `VerifyCA`
+  or `VerifyFull` to `verify`), `Trust Server Certificate`, and `Root Certificate` (the CA file).
+- **URLs:** `postgres://` and `postgresql://`, with user, password, host, port, database, and
+  `sslmode`.
+
+Keyword strings follow the ADO.NET rules: case-insensitive keywords, values quoted with `'` or `"`
+to hold a `;`, and a doubled quote inside a quoted value. Keywords only one driver knows (`Host`,
+`Port`, `SSL Mode` for Npgsql; `Data Source`, `Initial Catalog`, `Integrated Security` for
+SqlClient) settle the engine. A string both could read (`Server=...;Database=...;User Id=...`)
+takes the engine from the caller: an `--engine` flag, or for a repo scan the project's package
+references (`Npgsql` against `Microsoft.Data.SqlClient` or `System.Data.SqlClient`, directly or
+through the EF Core provider). Unknown keywords are ignored and listed, so a pooling or timeout
+setting does not fail the parse, and the dialog shows what was left out. A MySQL string parses,
+but its connection cannot open until that engine lands.
+
+A parsed record starts with `readOnly` on when its tag is `prod`, and its TLS mode follows the
+string, or the host rule above when the string says nothing.
+
+### Repo config discovery, later
+
+The scan reads, from the repo root down (skipping `node_modules`, `bin`, `obj`, and `.git`):
+
+- `appsettings.json` and `appsettings.<Environment>.json`: every string under `ConnectionStrings`.
+- .NET user secrets: a project file's `UserSecretsId` names
+  `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` (`~/.microsoft/usersecrets/<id>/secrets.json`
+  on macOS and Linux), whose `ConnectionStrings:<name>` keys are read the same way.
+- `.env` and `.env.<name>` files: `DATABASE_URL` and keys ending in `_DATABASE_URL` or
+  `_CONNECTION_STRING`.
+
+Each find becomes a candidate named `<project> <key>`, with the source file beside it and a tag
+from the file: `Development`, `Local`, and user secrets give `dev`; `Test`, `Staging`, and `QA`
+give `test`; `Production` and `Prod` give `prod`; anything else gives `none`. A candidate whose
+engine, host, port, database, and user match a saved connection is shown as already saved, with
+Update in place of Add. The core does the reading and parsing and keeps any password it found in
+memory under the candidate's id; the page receives the candidate without it, marked "password
+found in config". Saving the connection stores that password as a typed one would be (credential
+store when `savePassword` is on, memory otherwise), and Cancel or a 10-minute idle wipes it.
 
 ### Agent access (`bb db`), later
 
-`bb db list` and `bb db query <connection> "<sql>" [--format json|csv|md] [--limit n]` over
-`POST /cli`, so an agent in another pane can query through a saved connection without ever
-holding its password. Only connections with `agentAccess: true` answer, which the connection
-dialog sets with a warning; each runs on its own session, read-only where the engine enforces it,
-and on SQL Server refuses statements the classifier counts as writes. Results are capped at the
-row limit. Section 9 of the README gains a bullet for the path.
+Agents often have a database's credentials in front of them already, read from a repo's
+`appsettings` or user secrets, and `bb` is how they hand a connection to the pane. Every command
+goes over `POST /db`, a route of its own (database.md section 3.36), since `/cli` answers nothing
+and these commands wait for the dialog or return query output. Each is listed in the bb skill and
+`bb help`.
+
+**Adding connections.** Both commands open the connection dialog in the app, prefilled, and wait
+until the user saves or cancels. They print the saved connection's name and id, or exit nonzero
+with "cancelled", so an agent learns the outcome; `--no-wait` returns once the dialog is open. An
+agent never saves a connection by itself.
+
+- `bb db add [--name n] [--tag dev|test|prod] [--engine postgres|sqlserver] [--save-password]`
+  reads a connection string from standard input. Field flags (`--host`, `--port`, `--database`,
+  `--user`, `--path` for SQLite) build a record without one, and `--password-stdin` then takes the
+  password alone. Neither a connection string nor a password is accepted as an argument, which
+  would leave it in the process list and the shell's history. `bb` sends the input to the core,
+  which holds the password as the scan above does.
+- `bb db import [path]` runs the repo scan on `path` (the current folder's repo by default) and
+  shows its candidates in the dialog's list; the core reads the files itself, so no password
+  passes through the agent's command. `--list` prints the candidates (name, engine, host,
+  database, source, tag, never a password) without opening anything, so an agent can say what it
+  found first.
+
+**Querying.** `bb db list` and `bb db query <connection> "<sql>" [--format json|csv|md] [--limit n]`
+let an agent in another pane query through a saved connection without ever holding its password.
+Only connections with `agentAccess: true` answer, which the connection dialog sets with a warning;
+each runs on its own session, which is read-only through the engine only for SQLite. PostgreSQL's
+read-only default is one a script can turn off, and SQL Server has no read-only mode, so for both
+the core refuses a script the classifier counts as a write (a data-modifying CTE included), and for
+PostgreSQL also session-control statements, `set_config`, and `U&` escapes. Results are capped at
+the row limit. Section 9 of the README and security.md section 9.2 cover the boundary.
 
 ### Settings
 
@@ -269,7 +347,12 @@ AGENTS.md. The pane's own keys are above.
   is a visible, per-connection choice.
 - Query results can hold anything. They render as text in the grid and in CodeMirror, never as
   HTML, and exports go only where the save dialog says.
-- `bb db` is off per connection until the user turns it on.
+- `bb db query` is off per connection until the user turns it on.
+- `bb db add` and `bb db import` only propose a connection: the user saves it in the dialog, so
+  an agent (or text injected into one) cannot point the pane at a host by itself. A proposed
+  `prod` connection starts read-only.
+- A password from a repo config file or `bb db add` stays in the core, as one typed in the dialog
+  does, and is wiped when the proposal is cancelled or left idle.
 
 ## Risks
 
@@ -298,5 +381,11 @@ Each step ships on its own behind the kind menu.
 5. **Export, write confirmations, and Fetch more and Fetch all.**
 6. **Discovery** from Files, Containers, and Ports.
 
-Steps 1 through 6 are the first release. After it: MySQL and MariaDB, repo config suggestions,
-`bb db`, and streaming an export of a whole result set straight to a file past `maxRows`.
+Steps 1 through 6 are the first release. After it:
+
+7. **Connection strings and `bb db add`,** with the parser, the dialog's proposed-connection flow,
+   and the bb skill updated to offer it when an agent finds credentials in a repo.
+8. **Repo config discovery,** as Import from repo in the pane and `bb db import`.
+9. **`bb db list` and `bb db query`,** with `agentAccess`.
+10. **MySQL and MariaDB,** and streaming an export of a whole result set straight to a file past
+    `maxRows`.

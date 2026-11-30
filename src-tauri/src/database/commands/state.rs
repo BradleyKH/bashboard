@@ -275,6 +275,21 @@ impl DatabaseState {
         self.inner.lock_or_recover().passwords.remove(connection_id);
     }
 
+    /// Holds a password for the session, as one typed on connect would be (a proposal's password
+    /// for Test, or one the user chose not to save).
+    pub fn remember_password(&self, connection_id: &str, password: Arc<Secret>) {
+        self.inner.lock_or_recover().passwords.insert(connection_id.to_string(), password);
+    }
+
+    /// Forgets `password` under `connection_id` only if it is still the one held there, so
+    /// dropping a proposal's copy never clobbers a password the user typed since.
+    pub fn forget_remembered(&self, connection_id: &str, password: &Arc<Secret>) {
+        let mut inner = self.inner.lock_or_recover();
+        if inner.passwords.get(connection_id).is_some_and(|held| Arc::ptr_eq(held, password)) {
+            inner.passwords.remove(connection_id);
+        }
+    }
+
     pub(super) fn remembered(&self, connection_id: &str) -> Option<Arc<Secret>> {
         self.inner.lock_or_recover().passwords.get(connection_id).cloned()
     }

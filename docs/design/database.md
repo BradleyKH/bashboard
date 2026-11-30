@@ -6,9 +6,10 @@ The Database pane connects to a saved database and runs SQL from an editor into 
 with a schema tree beside the editor. It opens PostgreSQL (including Azure Database for PostgreSQL
 and Amazon RDS), SQL Server (local, Azure SQL, and RDS), and SQLite. A saved MySQL record is kept
 and editable, and a connect refuses it with "This database engine is not supported yet." The
-proposal for the whole feature, including what is still proposed (MySQL and MariaDB, repo config
-suggestions, `bb db`, and streaming an export past `database.maxRows`), is
-[proposals/database-pane.md](proposals/database-pane.md).
+proposal for the whole feature, including what is still proposed (MySQL and MariaDB, and streaming
+an export past `database.maxRows`), is [proposals/database-pane.md](proposals/database-pane.md).
+Connection strings, a repo's config files, and `bb db` bring connections and queries to the pane
+from outside it; each is a paragraph of 3.36 and a section of 4.33.
 
 ## 3.36 Database (`src-tauri/src/database/`)
 
@@ -34,8 +35,8 @@ its connection behind a command queue, so `run` and `fetch_more` queue their wor
 **Records.** A `ConnectionRecord` has `id`, `name`, `engine` (`postgres`, `sqlserver`, `sqlite`,
 or `mysql`), `host`, `port`, `database`, `user`, `path` (SQLite's file), `auth` (`password`,
 `integrated`, `tokenCommand`, or `none`), `tokenCommand` (an argument list), `savePassword`, `tls`
-(`mode`, `caFile`, `trustServerCertificate`), `readOnly`, `tag` (`none`, `dev`, `test`, or
-`prod`), and `color`. It holds no secret. A connect validates the record first: it needs an id and
+(`mode`, `caFile`, `trustServerCertificate`), `readOnly`, `agentAccess` (whether `bb db query` may use the connection; written only when true),
+`tag` (`none`, `dev`, `test`, or `prod`), and `color`. It holds no secret. A connect validates the record first: it needs an id and
 a name; a SQLite record needs a `path`; any other engine needs a `host`, `tokenCommand` needs a
 command, and `integrated` applies only to SQL Server. A missing `auth` means `password` for the
 server engines and none for SQLite, whatever else the record says.
@@ -305,6 +306,180 @@ there, and returns its `path`, or `path: null` when the dialog was cancelled.
   `'\x..'::bytea`, `0x..`, or `X'..'`, and NULL. `table` names the target, split on `.` with each
   part quoted; `result` when absent.
 
+**Connection strings.** `conn_string.rs` turns a string into a `ConnectionRecord` and an optional
+password, with no Tauri and no I/O, so a string from a config file, a teammate, or an agent maps to
+fields the same way every time. `parse(input, engine_hint)` reads three grammars:
+
+- SqlClient keyword strings (SQL Server): `Server`, `Data Source`, or `Address` (a `tcp:` prefix and
+  a `,port` suffix are removed, and `host\instance` stays in the host), `Database` or `Initial
+  Catalog`, `User Id` or `UID`, `Password` or `PWD`, `Integrated Security` or `Trusted_Connection`
+  (`auth` `integrated`), `Encrypt` (true, yes, mandatory, and strict give TLS `verify`; false, no,
+  and optional give `prefer`, since SqlClient still encrypts when the server insists),
+  `TrustServerCertificate`, and `Authentication` (`Active Directory Default` and `Active Directory
+  Interactive` give the Azure SQL token command of the presets above; `SqlPassword` is `password`).
+- Npgsql keyword strings (PostgreSQL): `Host` or `Server`, `Port`, `Database`, `Username` or
+  `User Id`, `Password`, `SSL Mode` (`Disable`, `Allow`, and `None` give `disable`; `Prefer`;
+  `Require`; `VerifyCA`, `VerifyFull`, and `VerifyIdentity` give `verify`), `Trust Server
+  Certificate`, and `Root Certificate` (the CA file).
+- URLs: `postgres://` and `postgresql://` with user, password, host (a bracketed IPv6 address
+  works), port, database, and `sslmode`; the last `@` ends the user info, so a raw `@` in a
+  password still parses, and user, password, host, database, and query values are percent-decoded.
+  A `mysql://` URL parses to a MySQL record, which the pane keeps but cannot open.
+
+Keyword strings follow the ADO.NET rules: keywords without case or spaces, values trimmed, and a
+value quoted with `'` or `"` may hold `;`, with a doubled quote standing for one. Keywords only one
+driver knows settle the engine (`Host`, `Port`, `Username`, `SSL Mode`, and `Root Certificate` for
+Npgsql; `Data Source`, `Address`, `Initial Catalog`, `UID`, `PWD`, `Integrated Security`,
+`Trusted_Connection`, `Encrypt`, and `Authentication` for SqlClient). A string both could read
+(`Server=...;Database=...;User Id=...`) takes `engine_hint`, and the result is marked
+`engine_guessed`; with no hint it fails, saying to pass `--engine`, and a string that mixes the two
+drivers' keywords fails. Any other keyword or URL query parameter is skipped and listed in
+`ignored` by name, never with its value, so a pooling or timeout setting does not fail the parse.
+The record gets a fresh version 4 UUID, the name of its database (else its host), `auth` `password`
+unless the string says otherwise, and a TLS mode from the string, else `prefer` for a loopback host
+and `verify` for any other (the rule of the TLS paragraph above). `apply_tag` sets a tag and starts
+a `prod` record read-only. `from_fields` builds a record from separate fields the same way, or for
+SQLite from a path only, named after the file.
+
+A password comes back only as a `Secret`. Error messages name keywords and never values, since an
+unquoted `;` or `/` in a password can shift any value into any slot.
+
+**Proposals.** A proposal is a connection the core holds while the page asks the user about it:
+`bb db add`, `bb db import`, and the pane's Import from repo make them (`commands/proposals.rs`, in
+the managed `Proposals` state beside `DatabaseState`). Each is an entry `proposal-N` holding the
+draft record (with a fresh id), the password the string or file carried as an `Arc<Secret>`, the
+`ignored` keywords, the `source`, and whether the engine was guessed. The page receives a
+`ProposalView`, `{ proposalId, draft, passwordFound, ignored, source?, engineGuessed }`, which has
+no password field. `register_proposals` creates a waiter for each proposal before it emits one
+`db://proposal` event, `{ proposals, bulk }`, so no settle can arrive with nobody waiting; `bulk`
+is true for an import, which the page shows as a list (4.33). Three commands drive a proposal:
+
+- `db_proposal_settle(proposalId, connectionId | null, name | null, savePassword, allowFile?)` ends
+  it. A null `connectionId` cancels: the password is dropped, along with any copy attached for
+  Test. An id means the page saved the connection under that id and `name` (else the draft's name).
+  The core stores the password first: with `savePassword` in the credential store under
+  `bashboard:db/<connectionId>` (the draft's user, else a placeholder user name), and otherwise in
+  the typed passwords `DatabaseState` keeps for the session, so a connect does not ask. Only then
+  does it remove the proposal and wake `bb`. A store that fails, including the Linux file fallback's
+  `NEEDS_FILE_PERMISSION` (as `db_set_password`), leaves the proposal open so the page can ask and
+  call again with `allowFile`. A proposal already settled or swept answers "That proposed
+  connection is no longer open."
+- `db_proposal_attach(proposalId, connectionId?)` remembers the proposal's password for the
+  session under `connectionId` (the saved connection the dialog updates), else under the draft's
+  id, so the dialog's Test can connect before Save. A proposal with no password does nothing. The
+  attached ids are tracked so a cancel, a settle under another id, and the idle sweep forget
+  exactly the copies the proposal added and never a password the user typed since.
+- `db_proposals_pending() -> Proposal[]` returns the open proposals, oldest first, for a page that
+  loaded after their event.
+
+A proposal idle for 10 minutes (a read, attach, or settle attempt counts as activity) is cancelled
+by the same one-minute sweep that closes idle metadata sessions: its waiter is woken, its password
+is wiped, and its attached copies are forgotten.
+
+**Repo scan.** `repo_scan.rs` finds connection strings in a folder with filesystem reads only. It
+walks down to 8 levels, in name order, skipping `node_modules`, `bin`, `obj`, and `.git`, not
+following symlinks, and stopping after 50,000 directory entries so a vendored tree cannot stall the
+pane; a file over 1 MiB is not read. It reads:
+
+- `appsettings.json` and `appsettings.<Environment>.json` (JSON with comments and a byte order
+  mark allowed): every string under `ConnectionStrings`, nested objects joined as `A:B`.
+- `.env` and `.env.<name>`: `DATABASE_URL` and keys ending `_DATABASE_URL` or
+  `_CONNECTION_STRING`, with an `export ` prefix, quotes, and a trailing ` #` comment handled.
+- .NET user secrets: a `.csproj`'s `UserSecretsId` names
+  `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` (`~/.microsoft/usersecrets/<id>/secrets.json`
+  elsewhere; an id holding a path separator or `:` is refused), whose `ConnectionStrings:<name>`
+  keys are read the same way. They come after the repo's own files.
+
+A `.csproj` names its folder's project (its file name) and the engine hint for strings in that
+folder and below: `Npgsql` gives PostgreSQL; `Microsoft.Data.SqlClient`, `System.Data.SqlClient`, or
+`Microsoft.EntityFrameworkCore.SqlServer` gives SQL Server; both or neither gives none. A file with
+no project above it is named for its folder. Each string that parses (`conn_string`, with the hint)
+is a `Candidate` named `<project> <key>`, with a `source` (the root-relative path with `/`
+separators, or `user secrets (<project>)`) and a tag from the environment in the file name: any
+dot-separated segment of `development`, `dev`, or `local` gives `dev`; `test`, `testing`,
+`staging`, `stage`, or `qa` gives `test`; `production` or `prod` gives `prod`; the plain
+`appsettings.json` and `.env` give `none`, and user secrets give `dev`. A string that does not
+parse, including an ambiguous one with no hint, is dropped without its text. The scan logs and
+formats no value.
+
+`db_import_scan(root, register) -> Proposal[]` runs the scan on a blocking thread, with environment
+variables in `root` expanded. With `register`, each candidate becomes a proposal held with its
+password, but no `db://proposal` event is emitted, since the caller asked and has the answer.
+Without it nothing is held: each view has an empty `proposalId`, `passwordFound` still says whether
+the file held a password, and the password is wiped at once.
+
+**Agent queries.** `bb db query` runs one script on a connection the user marked `agentAccess`
+(`commands/agent_query.rs`). `find_connection` takes the saved record whose id is the argument,
+else the one whose name is exactly it; several with one name fail listing their ids, and no error
+repeats the argument, since an agent may pass a connection string where a name belongs. A record
+with `agentAccess` off fails ("Agent access is off for ..."). The script then goes through
+`refusal` before anything connects, and runs on a session of its own: a pane id `agent:N`, the
+record forced to `readOnly`, credentials resolved as for a pane (a saved or typed password, a token
+command, `integrated`), and closed when the run ends. A password the core does not hold is an
+error, not a prompt ("... needs a password the app does not hold. Connect to it once in a Database
+pane, or save its password in the connection dialog."), and a rejected one says the server refused
+it. The row limit is `database.rowLimit`, which `--limit` can lower but not raise, applied to
+`maxRows` as well, and `database.queryTimeoutSeconds` applies. The core reads the run's events to
+`done`, formats each kept result set with the export code (the Export paragraph above) as `csv`,
+`json`, or `md`, joins the results with a blank line, and appends the run's messages and any error
+(`Error: ...`) as text. The answer is `{ output, truncated, failed }`: `truncated` when a result
+stopped at the limit with rows left, `failed` when the engine reported an error, which `bb` turns
+into a nonzero exit.
+
+Only SQLite's read-only is enforced by the engine (the file opens with `SQLITE_OPEN_READ_ONLY`).
+PostgreSQL's `default_transaction_read_only` is a default a script can turn off, and SQL Server has
+no read-only mode, so for both engines the refusal is the guard:
+
+- `classify.rs`, a port of `writeClassifier.ts` and the splitting in `sqlDialect.ts` with offsets
+  in bytes, counts the statements of the script as the page does (the write confirmations of
+  4.33). Any statement that writes refuses the script ("Agents can only read: this script has a
+  statement that writes."). That includes a data-modifying CTE (`WITH x AS (DELETE ...) SELECT
+  ...`), whose body's keyword counts, and `SELECT ... INTO`.
+- A PostgreSQL script is also refused when a statement's first keyword is `SET`, `RESET`, `BEGIN`,
+  `START`, `COMMIT`, `ROLLBACK`, `END`, `DO`, or `CALL`, since those can leave the read-only
+  transaction the session starts in or run code the classifier cannot read; when the text contains
+  `set_config`; and when it contains a Unicode-escaped name or string (`U&"..."` or `U&'...'`),
+  which can spell `set_config` or any other name past the text match. PostgreSQL allows no space
+  between `U&` and the quote, so the plain match finds every one.
+
+The classifier is a seatbelt, not a parser: it misses a write hidden in a function call or in
+dynamic SQL, so a login with only read rights is the real guarantee on PostgreSQL and SQL Server.
+The connection dialog says so beside the agent access box (4.33).
+
+**The `/db` route.** `bb db` posts to `POST /db` on the hook receiver (3.3), handled by
+`db_route.rs`. It is admitted like `/ci` (the per-launch token and a live pane header; a bad token
+is a 403 and an unknown pane a 404) and answered from a thread of its own, since `add` and `import`
+wait for the user and `query` waits on a server. Its body cap is 1 MiB where `/ci`'s is 64 KiB,
+since a script can be long; a larger body is a 413. A request is a JSON object with an `op` of
+`add`, `import`, `list`, or `query`, camelCase fields, and no unknown fields. A bad request or a
+refused query is a 400 and an unreadable `connections.json` a 500, each `{ error }`; no error
+repeats request text (serde's own messages can quote a value, so only this route's field names
+appear), and no answer carries a password.
+
+| `op` | Request | Answer |
+| --- | --- | --- |
+| `add` | `cwd`; exactly one of `connectionString` and `fields` (`host`, `port`, `database`, `user`, `path`); `password` only with `fields`; `engine` (`postgres` or `sqlserver`); `name`; `tag` (`dev`, `test`, `prod`); `savePassword`; `wait` | `{ saved: { id, name } }`, `{ cancelled: true }`, or with no `wait` `{ opened: true }` |
+| `import` | `cwd`; `path`; `list`; `wait` | with `list`, or when the scan finds nothing, `{ candidates: [{ name, engine, host?, database?, source, tag, passwordFound }] }`; else as `add` |
+| `list` | none | `{ connections: [{ id, name, engine, tag }] }`, those with `agentAccess` |
+| `query` | `connection`; `sql`; `format` (`json`, `csv`, `md`); `limit` | `{ output, truncated, failed }`; every runner error is a 400 |
+
+For `add`, a connection string goes through `conn_string::parse` with `engine` as the hint. Fields
+build a record without one: a `path` makes a SQLite connection (the path resolved against `cwd`,
+and neither `engine` nor `password` accepted); anything else is a server connection whose engine
+is `engine`, or PostgreSQL when none is given, in which case the proposal is marked
+`engineGuessed` so the dialog says so. A password beside a connection string is refused, since it
+belongs inside the string. `name` replaces the parsed name and `savePassword` sets the draft's
+`savePassword`. The proposal is registered (`bulk` false) and, with `wait`, the request answers
+when the page settles it.
+
+For `import`, the folder is `path` from `cwd` (else `cwd`), widened to its git repository's root;
+a folder outside any repository is scanned as it is, bounded by the scan's entry cap. An empty
+scan opens nothing and answers an empty `candidates` list, whatever `list` and `wait` say. Without
+`list`, the candidates are registered as one bulk proposal (the dialog's list, 4.33). With
+`wait`, the request answers on the first candidate saved, without waiting for the rest, and
+answers `cancelled` once every candidate is cancelled, as when the list closes or the idle sweep
+runs. Candidates not saved are settled as cancelled when the list closes.
+
 **Containers.** `container_db_env(id)` (3.10) supplies the user and database a discovered
 container prefills; the commands in this section never read container state.
 
@@ -321,6 +496,10 @@ container prefills; the commands in this section never read container state.
 | `db_use_database(paneId, name)` | Switches the pane's database (above) |
 | `db_set_password(connectionId, password, allowFile?)`, `db_clear_password(connectionId)` | The credential store, as above |
 | `db_pick_file(current?, any?) -> path or null` | The native file picker, filtered to `db`, `sqlite`, `sqlite3`, and `db3` files unless `any` is true (a CA file), with an All files filter, starting in the folder of `current` when it has one; null when cancelled |
+| `db_proposal_settle(proposalId, connectionId, name, savePassword, allowFile?)` | Ends a proposal as saved or cancelled (above) |
+| `db_proposal_attach(proposalId, connectionId?)` | Remembers a proposal's password for the session, for Test |
+| `db_proposals_pending() -> Proposal[]` | The open proposals, oldest first |
+| `db_import_scan(root, register) -> Proposal[]` | The repo scan, with or without holding each candidate (above) |
 
 `connections_load`, `connections_save`, `query_save`, `query_load`, and `query_delete` are the
 workspace commands for the connections file and query pads (3.7).
@@ -338,7 +517,9 @@ validation in `connectionsModel.ts`), the core calls in `databaseApi.ts`, and th
 `databaseModel.ts` (run state, result shaping), `databasePaneModel.ts`, `sqlDialect.ts`
 (quoting, statement and `GO` splitting), and `writeClassifier.ts`. Connecting with the prompt is
 `databasePaneConnect.ts`, the Export menu `databasePaneExport.ts`, and discovery's drafts
-`databaseDiscovery.ts`. A Database pane has no folder.
+`databaseDiscovery.ts`. A connection proposed from outside the pane is handled by
+`connectionProposal.ts` (pure parts in `connectionProposalModel.ts`), and the repo candidate list
+is `repoImportDialog.ts` (pure parts in `repoImportModel.ts`). A Database pane has no folder.
 
 **Opening.** The `openDatabase` action (no default key), the kind menu, and the Launch menu (key
 `d`, 4.6) open one. It is not a singleton: each pane holds its own connection, editor text, and
@@ -347,7 +528,7 @@ of the focused pane (or beside the pane that offered Open in Database). Discover
 connection too (below).
 
 **Toolbar.** A button that shows or hides the schema tree, a connection picker, a database picker
-(PostgreSQL and SQL Server, while connected), **New**, **Edit**, **Connect** (**Disconnect** while
+(PostgreSQL and SQL Server, while connected), **New**, **Import from repo**, **Edit**, **Connect** (**Disconnect** while
 connected), **Run**, **Cancel**, an "In transaction" indicator while the session reports an open
 transaction, and a lock icon while the engine enforces read-only (SQLite only). The connection
 picker lists saved connections grouped under Production, Test, Development, and Other by tag, each
@@ -401,6 +582,9 @@ connection starts as SQLite. The fields follow the engine:
 - **Read only**, with a note per engine: SQLite opens the file without write access; PostgreSQL
   sets `default_transaction_read_only`, which a query can turn off; SQL Server confirms every write
   and suggests a login with only read rights.
+- **Allow agents to query (bb db query)**, off by default. Ticking it shows a warning: agents in any
+  pane can then read this database through `bb db query`, and writes are blocked only where the
+  engine enforces read only. It sets `agentAccess` (3.36).
 - **Tag** (none, dev, test, prod) and **Color** with "Use the tag color".
 
 Save needs what `validateConnection` asks for (a name; a file, or a host without spaces, a port from
@@ -486,7 +670,9 @@ offset of the run's start in the editor and scrolled into view; the first edit r
 
 **Write confirmations.** Before a run connects or sends anything, `writeClassifier.ts` reads each
 statement's first keyword (after comments and a leading `WITH ... AS (...)` list) and a few
-shapes, and the pane asks first for:
+shapes, and the pane asks first for the statements below. A read over a CTE whose body writes
+(`WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x`) counts as that body's write, with the
+body's own `WHERE`.
 
 - `UPDATE` or `DELETE` with no top-level `WHERE`, and `DROP`, `TRUNCATE`, and `ALTER`, on any
   connection, while `database.confirmWrites` is on;
@@ -575,6 +761,55 @@ container, or "program (port N)"; host `localhost`, TLS Prefer, password auth wi
 and for SQL Server Trust server certificate on, since the image's certificate is self-signed). Saving
 selects it and connects, which asks for the password; Cancel leaves the pane on its connection picker.
 The draft is never saved with the workspace.
+
+**Proposed connections.** `bb db add` and `bb db import` (3.36) hand the pane connections the core
+is holding. `appEvents.ts` listens for `db://proposal` and, at startup, reads `db_proposals_pending`
+for any that arrived while a reloaded page was not listening (several pending at once are taken as
+a scan's candidates). `handleProposals` runs each wire proposal through `normalizeProposal`, which
+passes the draft through the `connections.json` parser, since the core leaves out false and empty
+fields; a draft the dialog cannot show (no engine, or no host or file) is cancelled at once, so the
+core does not hold its password until the idle wipe. A proposal already taken up is skipped.
+
+A single proposal (`bulk` false, from `bb db add`) opens the connection dialog, one at a time, each
+after the one before it. The dialog opens prefilled as a new connection, or with no name when the
+proposal has none, and shows above its fields the `source` when there is one, "The engine was
+guessed from the connection string. Check it before saving." when the engine was guessed, and "Left
+out: ..." naming each keyword the parser skipped. When the core holds a password (`passwordFound`)
+the Password field is disabled with the placeholder "Password found in config", and the dialog
+never sends one: **Test** saves the draft, calls `db_proposal_attach` with the draft's id, and
+connects with the core's copy, and **Save password** decides what the settle does with it (the
+credential store, or the core's memory for the session). If a saved connection has the same engine,
+host (without case), port (the engine's default when absent), database, and user, or for SQLite the
+same file, the dialog is titled "Update connection" and edits that connection: where and how to
+connect come from the proposal, and the saved connection keeps its id, name, color, tag, read only,
+and agent access.
+
+Save and Cancel end in `db_proposal_settle`: the saved connection's id, name, and Save password
+choice, or null. On Linux with no keyring, a refused store (`NEEDS_FILE_PERMISSION`) asks the
+file-storage question once and retries with `allowFile`; declining settles with the password not
+saved, so the core keeps it for the session only. Each proposal's outcome reaches the waiting `bb`
+only after the core stored the password.
+
+**Import from repo.** The toolbar's **Import from repo** scans the open repo (the folder of the
+tab's repo; with none, a toast says "Open a repo in this tab to import its connection strings.")
+with `db_import_scan(root, true)` and opens a list titled "Import from repo". Each row shows the
+name, the engine, target, database, and tag, the source, "password found" when the file held one,
+and **Add**, or **Update** when a saved connection matches (as above). A row opens the connection
+dialog on that candidate; the list stays open so several can be taken in turn, with one dialog at
+a time. A Save settles that candidate and marks its row "saved as Name"; a Cancel in the dialog
+leaves the row pickable. Closing the list (**Close**, Escape, or a click outside) settles every
+candidate not saved as cancelled, so the core drops the passwords it held. With no candidates it
+says "No connection strings found in <folder>". `bb db import` opens this same list from a bulk
+proposal, with no folder in its empty text.
+
+**Unsaved-connections banner.** The first time a pane is shown with the saved connections loaded
+(once per pane), it scans the open repo with `db_import_scan(root, false)`: the core holds nothing,
+no password reaches the page, and nothing opens unprompted. Candidates that no saved connection
+matches make a slim bar under the toolbar, "2 connection strings in repo aren't saved." (singular
+"1 connection string in repo isn't saved."), with **Review** and **Dismiss**. Review opens the
+list above and then checks again, so what was saved stops counting. Dismiss hides the bar for that
+repo until the set of unsaved candidates changes, a fingerprint of their names and sources (never
+values) kept for the app session.
 
 **Persistence.** The pane saves `connectionId`, `queryId`, `divider`, `database` (the toolbar's
 choice, absent for the connection's own), and `treeCollapsed` with the workspace (section 7). The

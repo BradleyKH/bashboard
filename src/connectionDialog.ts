@@ -17,6 +17,7 @@ import {
   type Tag,
   type TlsMode,
 } from './connectionsModel';
+import { mergeForUpdate } from './connectionProposalModel';
 import { connectionsStore, type ConnectionsStore } from './connectionsStore';
 import {
   NEEDS_FILE_PERMISSION,
@@ -26,6 +27,7 @@ import {
   dbConnect,
   dbDisconnect,
   dbPickFile,
+  dbProposalAttach,
   dbSetPassword,
 } from './databaseApi';
 import { saveSetting } from './settings';
@@ -78,6 +80,37 @@ function option(value: string, text: string): HTMLOptionElement {
   return o;
 }
 
+/** What the dialog knows about a proposed connection (`bb db add`, a repo import). */
+export interface DraftOptions {
+  /** The core's handle on the proposal; empty for a candidate it is not holding. */
+  proposalId?: string;
+  /** The core holds the password; the dialog never sees it. */
+  passwordFound?: boolean;
+  /** Settings of the source the parser left out. */
+  ignored?: string[];
+  source?: string;
+  engineGuessed?: boolean;
+  /** A saved connection the draft duplicates: the dialog updates it in place. */
+  existing?: Connection;
+}
+
+/**
+ * Asks before the password goes to a file on Linux with no keyring, and records the answer in
+ * settings so it is asked once. False when the user declines.
+ */
+export async function askFileCredentials(): Promise<boolean> {
+  const ok = await new ConfirmDialog().open({
+    title: 'Store the password in a file?',
+    body: [
+      'No keyring is running, so the password can only be kept in a file that only you can read, in Bashboard\'s config folder.',
+    ],
+    confirmLabel: 'Allow',
+  });
+  if (!ok) return false;
+  await saveSetting(['linux', 'allowFileCredentials'], true);
+  return true;
+}
+
 function note(className = ''): HTMLParagraphElement {
   const p = document.createElement('p');
   p.className = `hook-dialog-line connection-dialog-note ${className}`.trim();
@@ -100,7 +133,9 @@ interface Field<C extends HTMLElement> {
  * need not.
  *
  * A typed password goes to the core only, as `dbConnect`'s argument on Test or `dbSetPassword`'s
- * on Save with Save password checked; it is never part of the record.
+ * on Save with Save password checked; it is never part of the record. A proposal's found password
+ * is the exception to typing: the core holds it, Test attaches it to the draft's id first, and
+ * the proposal's settle (connectionProposal.ts) stores it, so the dialog sends none.
  */
 export class ConnectionDialog {
   private backdrop: HTMLElement | null = null;
@@ -116,11 +151,21 @@ export class ConnectionDialog {
     return this.show(blank, null, false, store);
   }
 
-  /** New connection prefilled from an unsaved `draft` (a discovered server or file). */
-  openDraft(draft: Connection, store: ConnectionsStore = connectionsStore): Promise<Connection | null> {
+  /**
+   * New connection prefilled from an unsaved `draft` (a discovered server or file, or a proposal
+   * from the core). With `options.existing` it instead updates that saved connection, keeping
+   * what the draft cannot know.
+   */
+  openDraft(
+    draft: Connection,
+    options: DraftOptions = {},
+    store: ConnectionsStore = connectionsStore,
+  ): Promise<Connection | null> {
+    const { existing } = options;
+    if (existing) return this.show(mergeForUpdate(existing, draft), existing, true, store, options);
     // Cancel removes a new record by id, so a draft must not reuse a saved one's.
     const id = store.get(draft.id) ? newConnectionId() : draft.id;
-    return this.show({ ...draft, id, tls: { ...draft.tls } }, null, false, store);
+    return this.show({ ...draft, id, tls: { ...draft.tls } }, null, false, store, options);
   }
 
   private show(
@@ -128,6 +173,7 @@ export class ConnectionDialog {
     original: Connection | null,
     editing: boolean,
     store: ConnectionsStore,
+    proposal: DraftOptions = {},
   ): Promise<Connection | null> {
     this.finish(null);
     this.restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -138,6 +184,9 @@ export class ConnectionDialog {
     let tlsTouched = editing;
     let engine: Engine = base.engine;
     const hadSavedPassword = !!original && original.auth === 'password' && original.savePassword;
+    // The core holds a found password and stores it when the proposal settles, so the dialog
+    // neither asks for one nor sends one.
+    const found = proposal.passwordFound === true;
 
     return new Promise((resolve) => {
       this.settle = resolve;
@@ -158,7 +207,24 @@ export class ConnectionDialog {
       box.noValidate = true;
 
       const title = document.createElement('h2');
-      title.textContent = editing ? 'Edit connection' : 'New connection';
+      title.textContent = proposal.existing ? 'Update connection' : editing ? 'Edit connection' : 'New connection';
+
+      const intro: HTMLElement[] = [];
+      if (proposal.source) {
+        const line = note();
+        line.textContent = proposal.source;
+        intro.push(line);
+      }
+      if (proposal.engineGuessed) {
+        const line = note();
+        line.textContent = 'The engine was guessed from the connection string. Check it before saving.';
+        intro.push(line);
+      }
+      if (proposal.ignored && proposal.ignored.length > 0) {
+        const line = note();
+        line.textContent = `Left out: ${proposal.ignored.join(', ')}`;
+        intro.push(line);
+      }
 
       const fields = document.createElement('div');
       fields.className = 'connection-dialog-fields';
@@ -206,6 +272,7 @@ export class ConnectionDialog {
       const password = this.field('Password', 'input');
       password.control.type = 'password';
       password.control.autocomplete = 'new-password';
+      password.control.disabled = found;
       const savePassword = document.createElement('input');
       savePassword.type = 'checkbox';
       savePassword.checked = base.savePassword;
@@ -261,6 +328,14 @@ export class ConnectionDialog {
       readOnly.checked = base.readOnly;
       const readOnlyRow = this.checkRow(readOnly, 'Read only', '');
       const readOnlyNote = note();
+
+      const agentAccess = document.createElement('input');
+      agentAccess.type = 'checkbox';
+      agentAccess.checked = base.agentAccess === true;
+      const agentRow = this.checkRow(agentAccess, 'Allow agents to query (bb db query)', '');
+      const agentWarning = note('connection-dialog-warning');
+      agentWarning.textContent =
+        'Agents in any pane can then read this database through bb db query. Writes are blocked only where the engine enforces read only.';
 
       const tag = this.field('Tag', 'select');
       for (const t of TAGS) tag.control.append(option(t, t === 'none' ? 'None' : t));
@@ -363,6 +438,7 @@ export class ConnectionDialog {
           const ca = caFile.control.value.trim();
           if (ca) conn.tls.caFile = ca;
         }
+        if (agentAccess.checked) conn.agentAccess = true;
         if (color !== undefined) conn.color = color;
         return conn;
       };
@@ -428,6 +504,10 @@ export class ConnectionDialog {
       };
 
       const syncPasswordHint = (): void => {
+        if (found) {
+          password.control.placeholder = 'Password found in config';
+          return;
+        }
         password.control.placeholder = savePassword.checked
           ? hadSavedPassword
             ? 'Saved; type a new one to replace it'
@@ -455,6 +535,7 @@ export class ConnectionDialog {
         port.control.placeholder = String(defaultPort(engine) ?? '');
         readOnlyNote.textContent = READ_ONLY_NOTES[engine];
         readOnlyNote.hidden = readOnlyNote.textContent === '';
+        agentWarning.hidden = !agentAccess.checked;
         mysqlNote.hidden = engine !== 'mysql';
         test.disabled = engine === 'mysql';
         syncPasswordHint();
@@ -494,7 +575,7 @@ export class ConnectionDialog {
       for (const el of [name.control, file.control, port.control, user.control, database.control, tokenArgs]) {
         el.addEventListener('input', changed);
       }
-      for (const el of [savePassword, trust]) el.addEventListener('change', changed);
+      for (const el of [savePassword, trust, agentAccess]) el.addEventListener('change', changed);
 
       preset.control.addEventListener('change', () => {
         const p = presetById(preset.control.value);
@@ -537,7 +618,8 @@ export class ConnectionDialog {
           return;
         }
         const conn = draft();
-        const typed = conn.auth === 'password' && password.control.value !== '' ? password.control.value : null;
+        const typed =
+          !found && conn.auth === 'password' && password.control.value !== '' ? password.control.value : null;
         test.disabled = true;
         save.disabled = true;
         this.report(status, 'Testing...', false);
@@ -546,6 +628,8 @@ export class ConnectionDialog {
           try {
             wroteDraft = true;
             await store.upsert(conn);
+            // Attached under the id Save will use, so the core connects with the found password.
+            if (found && proposal.proposalId) await dbProposalAttach(proposal.proposalId, conn.id);
             const info = await dbConnect(paneId, conn.id, typed);
             this.report(status, `Connected. Server version ${info.serverVersion}.`, false);
           } catch (e) {
@@ -588,7 +672,7 @@ export class ConnectionDialog {
         e.preventDefault();
         if (save.disabled || !ready()) return;
         const conn = draft();
-        const typed = password.control.value;
+        const typed = found ? '' : password.control.value;
         save.disabled = true;
         this.report(status, 'Saving...', false);
         // Wait out a running Test so its save does not land after this one.
@@ -629,10 +713,12 @@ export class ConnectionDialog {
         tlsGroup,
         readOnlyRow,
         readOnlyNote,
+        agentRow,
+        agentWarning,
         tagColor,
         mysqlNote,
       );
-      box.append(title, fields, status, buttons);
+      box.append(title, ...intro, fields, status, buttons);
       fillAuth(base.auth);
       fillPresets();
       syncVisibility();
@@ -666,15 +752,7 @@ export class ConnectionDialog {
       return true;
     } catch (err) {
       if (message(err) !== NEEDS_FILE_PERMISSION) throw err;
-      const ok = await new ConfirmDialog().open({
-        title: 'Store the password in a file?',
-        body: [
-          'No keyring is running, so the password can only be kept in a file that only you can read, in Bashboard\'s config folder.',
-        ],
-        confirmLabel: 'Allow',
-      });
-      if (!ok) return false;
-      await saveSetting(['linux', 'allowFileCredentials'], true);
+      if (!(await askFileCredentials())) return false;
       // The setting reaches the core on the file watcher's schedule, so the retry says it too.
       await dbSetPassword(connectionId, password, true);
       return true;

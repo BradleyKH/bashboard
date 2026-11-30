@@ -28,6 +28,7 @@ fn record(id: &str, engine: Engine, auth: Option<Auth>) -> ConnectionRecord {
         save_password: false,
         tls: None,
         read_only: false,
+        agent_access: false,
         tag: Tag::None,
         color: None,
     }
@@ -594,4 +595,249 @@ fn live_servers_report_a_wrong_password_as_auth_failed() {
         assert!(!error.contains("wrong-pw-1234"), "{error}");
         assert_eq!(state.connect("p", rec, None, None, no_store).err().unwrap(), NEEDS_PASSWORD);
     }
+}
+
+fn agent(record: ConnectionRecord) -> ConnectionRecord {
+    ConnectionRecord { agent_access: true, ..record }
+}
+
+/// A SQLite file with three rows in `t`, removed on drop.
+struct AgentDb(std::path::PathBuf);
+
+impl AgentDb {
+    fn new(name: &str) -> AgentDb {
+        let path = std::env::temp_dir().join(format!("bashboard-db-agent-{name}-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(a INTEGER, b TEXT); INSERT INTO t VALUES (1, 'x'), (2, 'y'), (3, 'z');")
+            .unwrap();
+        AgentDb(path)
+    }
+    fn record(&self) -> ConnectionRecord {
+        agent(sqlite_file(&self.0))
+    }
+}
+
+impl Drop for AgentDb {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn query(
+    state: &DatabaseState,
+    record: ConnectionRecord,
+    sql: &str,
+    format: ExportFormat,
+    limit: Option<usize>,
+) -> Result<agent_query::AgentOutput, String> {
+    agent_query::run_agent_query(state, record, sql, format, limit, 1000, None, no_store)
+}
+
+#[test]
+fn an_agent_query_needs_agent_access() {
+    let f = fake(Config::default());
+    let error = query(&f.state, pg(Auth::None), "SELECT 1", ExportFormat::Csv, None).unwrap_err();
+    assert!(error.contains("agent access"), "{error}");
+    assert!(f.opens().is_empty());
+}
+
+#[test]
+fn an_agent_query_formats_each_result_and_closes_its_session() {
+    let db = AgentDb::new("formats");
+    let state = DatabaseState::default();
+    let sql = "SELECT a, b FROM t WHERE a < 3 ORDER BY a";
+    let csv = query(&state, db.record(), sql, ExportFormat::Csv, None).unwrap();
+    assert_eq!(csv, agent_query::AgentOutput { output: "a,b\r\n1,x\r\n2,y".into(), truncated: false, failed: false });
+    let json = query(&state, db.record(), sql, ExportFormat::Json, None).unwrap().output;
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, serde_json::json!([{ "a": 1, "b": "x" }, { "a": 2, "b": "y" }]));
+    let md = query(&state, db.record(), sql, ExportFormat::Markdown, None).unwrap().output;
+    assert!(md.starts_with("| a | b |"), "{md}");
+    assert!(md.contains("| 2 | y |"), "{md}");
+    let two = query(&state, db.record(), "SELECT 1 AS one; SELECT 2 AS two;", ExportFormat::Csv, None).unwrap();
+    assert_eq!(two.output, "one\r\n1\n\ntwo\r\n2");
+    assert!(state.inner.lock_or_recover().panes.is_empty());
+}
+
+#[test]
+fn an_agent_query_stops_at_the_limit_and_the_row_limit_caps_it() {
+    let db = AgentDb::new("limit");
+    let state = DatabaseState::default();
+    let sql = "SELECT a FROM t ORDER BY a";
+    let out = query(&state, db.record(), sql, ExportFormat::Csv, Some(2)).unwrap();
+    assert_eq!(out, agent_query::AgentOutput { output: "a\r\n1\r\n2".into(), truncated: true, failed: false });
+    let capped = agent_query::run_agent_query(&state, db.record(), sql, ExportFormat::Csv, Some(50), 1, None, no_store)
+        .unwrap();
+    assert_eq!(capped, agent_query::AgentOutput { output: "a\r\n1".into(), truncated: true, failed: false });
+    assert!(!query(&state, db.record(), sql, ExportFormat::Csv, None).unwrap().truncated);
+}
+
+#[test]
+fn an_agent_write_on_sqlite_fails_on_the_read_only_open() {
+    let db = AgentDb::new("write");
+    let state = DatabaseState::default();
+    let out = query(&state, db.record(), "DELETE FROM t", ExportFormat::Csv, None).unwrap();
+    assert!(out.output.starts_with("Error: "), "{}", out.output);
+    assert!(out.failed);
+    let count: i64 = rusqlite::Connection::open(&db.0)
+        .unwrap()
+        .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 3);
+}
+
+#[test]
+fn agent_writes_on_postgres_and_sql_server_are_refused_before_connecting() {
+    let f = fake(Config::default());
+    let pg = agent(pg(Auth::None));
+    let mssql = agent(mssql(Auth::Integrated));
+    for sql in [
+        "SET default_transaction_read_only = off; DELETE FROM t",
+        "set default_transaction_read_only = off",
+        "RESET ALL",
+        "BEGIN READ WRITE",
+        "START TRANSACTION READ WRITE",
+        "COMMIT",
+        "ROLLBACK",
+        "END",
+        "SELECT pg_catalog.SET_CONFIG('default_transaction_read_only', 'off', false)",
+        "DO $$ BEGIN END $$",
+        "CALL p()",
+        "SELECT 1; UPDATE t SET a = 1",
+    ] {
+        let error = query(&f.state, pg.clone(), sql, ExportFormat::Csv, None).expect_err(sql);
+        assert!(error.starts_with("Agents can only read"), "{sql}: {error}");
+    }
+    for sql in ["DELETE FROM t", "SELECT * INTO t2 FROM t", "EXEC sp_who", "SELECT 1\nGO\nDROP TABLE t"] {
+        let error = query(&f.state, mssql.clone(), sql, ExportFormat::Csv, None).expect_err(sql);
+        assert!(error.starts_with("Agents can only read"), "{sql}: {error}");
+    }
+    assert!(f.opens().is_empty());
+    // A read connects, runs, and closes its session.
+    assert!(query(&f.state, pg, "SELECT 1", ExportFormat::Csv, None).is_ok());
+    assert!(query(&f.state, mssql, "SET NOCOUNT ON; SELECT 1", ExportFormat::Csv, None).is_ok());
+    assert_eq!(f.opens().len(), 2);
+    assert!(f.state.inner.lock_or_recover().panes.is_empty());
+}
+
+#[test]
+fn agent_postgres_scripts_that_hide_a_write_or_set_config_are_refused_before_connecting() {
+    let f = fake(Config::default());
+    let pg = agent(pg(Auth::None));
+    let refused = |sql: &str| query(&f.state, pg.clone(), sql, ExportFormat::Csv, None).expect_err(sql);
+    // A data-modifying CTE under a read is a write.
+    for sql in [
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+        "with x as materialized (update t set a = 1 where id = 1 returning *) select 1",
+        "with a as (select 1), b as not materialized (insert into t values (1) returning *) select * from b",
+    ] {
+        assert!(refused(sql).contains("has a statement that writes"), "{sql}");
+    }
+    // Quoted and schema-qualified spellings are lowercased into the plain text match.
+    for sql in [
+        "SELECT \"set_config\"('default_transaction_read_only', 'off', false)",
+        "SELECT pg_catalog.\"SET_CONFIG\"('default_transaction_read_only', 'off', false)",
+        "SELECT pg_catalog.set_config('default_transaction_read_only', 'off', false)",
+    ] {
+        assert!(refused(sql).contains("set_config is not allowed"), "{sql}");
+    }
+    // A Unicode escape can spell any name, so none is allowed.
+    for sql in [
+        "SELECT U&\"\\0073et_config\"('default_transaction_read_only', 'off', false)",
+        "select u&\"!0073et_config\" UESCAPE '!'('default_transaction_read_only', 'off', false)",
+        "SELECT U&'\\0064' AS a",
+        "select u&'!0064' uescape '!'",
+    ] {
+        assert!(refused(sql).contains("Unicode-escaped"), "{sql}");
+    }
+    assert!(f.opens().is_empty());
+    // An ampersand elsewhere, and a plain string, still run.
+    assert!(query(&f.state, pg, "SELECT 1 & 3, 'u & x'", ExportFormat::Csv, None).is_ok());
+    assert_eq!(f.opens().len(), 1);
+}
+
+#[test]
+fn an_agent_query_without_a_held_password_says_how_to_give_one() {
+    let f = fake(Config::default());
+    let error = query(&f.state, agent(pg(Auth::Password)), "SELECT 1", ExportFormat::Csv, None).unwrap_err();
+    assert!(error.contains("Connect to it once in a Database pane"), "{error}");
+    let stored = |_: &str| Some("from-store".to_string());
+    agent_query::run_agent_query(&f.state, agent(pg(Auth::Password)), "SELECT 1", ExportFormat::Csv, None, 10, None, stored)
+        .unwrap();
+    assert_eq!(f.credentials(), [some("pw:from-store")]);
+}
+
+#[test]
+fn an_agent_names_a_connection_by_id_or_unique_name() {
+    let file = serde_json::json!({ "connections": [
+        { "id": "a1", "name": "Orders", "engine": "sqlite", "path": "a.db" },
+        { "id": "b2", "name": "Dup", "engine": "sqlite", "path": "b.db" },
+        { "id": "c3", "name": "Dup", "engine": "sqlite", "path": "c.db" },
+        { "id": "Orders", "name": "Other", "engine": "sqlite", "path": "d.db" },
+        { "id": "bad" }
+    ] });
+    let find = |c: &str| agent_query::find_connection(Some(&file), c);
+    assert_eq!(find("a1").unwrap().name, "Orders");
+    // An id wins over a name.
+    assert_eq!(find("Orders").unwrap().id, "Orders");
+    assert_eq!(find("Other").unwrap().id, "Orders");
+    let ambiguous = find("Dup").unwrap_err();
+    assert!(ambiguous.contains("b2, c3"), "{ambiguous}");
+    assert!(find("bad").is_err());
+    assert!(find("nothing").is_err());
+    // Neither error repeats what was asked for, which could be a pasted connection string.
+    assert!(!ambiguous.contains("Dup"), "{ambiguous}");
+    let missing = find("Server=h;Password=hunter2").unwrap_err();
+    assert!(!missing.contains("hunter2"), "{missing}");
+    assert!(agent_query::find_connection(None, "a1").is_err());
+}
+
+struct ScanDir(std::path::PathBuf);
+
+impl Drop for ScanDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scan_dir(name: &str) -> ScanDir {
+    let dir = std::env::temp_dir().join(format!("bashboard-db-import-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("repo")).unwrap();
+    std::fs::create_dir_all(dir.join("secrets")).unwrap();
+    std::fs::write(
+        dir.join("repo").join(".env"),
+        "DATABASE_URL=postgres://me:hunter2-secret@db.example:5432/orders\n",
+    )
+    .unwrap();
+    ScanDir(dir)
+}
+
+#[test]
+fn an_import_scan_without_register_holds_nothing() {
+    let dir = scan_dir("list");
+    let proposals = Proposals::default();
+    let views = import_scan(&proposals, &dir.0.join("repo"), Some(&dir.0.join("secrets")), false);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].proposal_id, "");
+    assert!(views[0].password_found);
+    assert_eq!(views[0].source.as_deref(), Some(".env"));
+    assert_eq!(views[0].draft.host.as_deref(), Some("db.example"));
+    assert!(!serde_json::to_string(&views).unwrap().contains("hunter2"));
+    assert!(proposals.pending().is_empty());
+}
+
+#[test]
+fn an_import_scan_with_register_holds_each_candidate_as_a_proposal() {
+    let dir = scan_dir("register");
+    let proposals = Proposals::default();
+    let views = import_scan(&proposals, &dir.0.join("repo"), Some(&dir.0.join("secrets")), true);
+    assert_eq!(views.len(), 1);
+    assert!(!views[0].proposal_id.is_empty());
+    assert_eq!(proposals.pending(), views);
+    let peek = proposals.peek(&views[0].proposal_id).unwrap();
+    assert_eq!(peek.password.map(|p| p.expose()).as_deref(), Some("hunter2-secret"));
+    assert!(import_scan(&proposals, &dir.0.join("missing"), None, true).is_empty());
 }

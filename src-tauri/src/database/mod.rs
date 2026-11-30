@@ -1,9 +1,12 @@
 //! The Database pane's core: one session per pane, each behind the `Session` trait, with one
 //! module per engine (docs/design/database.md section 3.36).
 
+pub mod classify;
 pub mod commands;
+pub mod conn_string;
 pub mod export;
 mod postgres;
+pub mod repo_scan;
 mod sqlite;
 mod sqlserver;
 mod tls;

@@ -7,7 +7,9 @@ import type { AppState } from './appState';
 import { onBrowserChord } from './browserChords';
 import { onCliCommand } from './cli';
 import { runCliCommand, type CliTarget } from './cliDispatch';
+import { handlePendingProposals, onProposalEvent } from './connectionProposal';
 import type { DashboardPanel } from './dashboardPanel';
+import { onDbProposal } from './databaseApi';
 import type { DebouncedSaver } from './debouncedSaver';
 import { openInEditor } from './editors';
 import { parseFavorites } from './favorites';
@@ -96,6 +98,10 @@ export function listenAppEvents(deps: AppEventsDeps): void {
     openLocalBrowser: (url, paneId, opts) => workspace.openLocalBrowser(url, { ...opts, fromPaneId: paneId }),
   };
   onCliCommand((cmd) => runCliCommand(cmd, cliTarget)).catch((e) => console.warn('pane CLI unavailable:', e));
+  // A proposed connection (bb db add) opens the connection dialog; the startup read catches ones
+  // that arrived while a reloaded page was not listening.
+  onDbProposal(onProposalEvent).catch((e) => console.warn('proposed connections unavailable:', e));
+  void handlePendingProposals();
   onWorktreeCreated((ev) => onWorktreeCreatedEvent(workspace, ev)).catch((e) =>
     console.warn('bb worktree new panes unavailable:', e),
   );

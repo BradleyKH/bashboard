@@ -30,6 +30,8 @@ export interface Connection {
   savePassword: boolean;
   tls: Tls;
   readOnly: boolean;
+  /** Lets `bb db query` run SQL on this connection; absent means no. */
+  agentAccess?: boolean;
   tag: Tag;
   color?: string;
 }
@@ -190,6 +192,10 @@ export function parseConnections(raw: unknown): { connections: Connection[]; war
       readOnly: r.readOnly === true,
       tag,
     };
+    if (r.agentAccess === true) conn.agentAccess = true;
+    else if (r.agentAccess != null && r.agentAccess !== false) {
+      warnings.push(`${label}: agentAccess must be true or false, ignored`);
+    }
     if (host) conn.host = host;
     if (port !== undefined) conn.port = port;
     const database = str(r.database);

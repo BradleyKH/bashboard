@@ -26,6 +26,28 @@
   border-bottom: 1px solid var(--db-border);
 }
 
+/* Connection strings in the open repo that are not saved; non-modal, above the editor. */
+.db-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--db-border);
+  background: var(--db-hover);
+  color: var(--content-muted);
+}
+
+.db-banner[hidden] {
+  display: none;
+}
+
+.db-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .db-picker {
   flex: 0 1 auto;
   min-width: 100px;

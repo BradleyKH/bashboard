@@ -4,9 +4,9 @@
 //! roster. Each agent's events map to a status through its own table in `status_for`. The
 //! same receiver takes `POST /cli` from the `bb` pane CLI (design section 3.13) and emits the
 //! resolved command as `cli://command`, `POST /ci` for `bb ci` (docs/design/ship.md section
-//! 3.23), `POST /size` for `bb pr size` (docs/design/git.md section 3.25), and `POST /worktree`
-//! for `bb worktree new` (docs/design/git.md section 3.27), each of which it answers from a
-//! thread of its own, and `POST /usage` for `bb statusline` (docs/design/sessions.md section
+//! 3.23), `POST /size` for `bb pr size` (docs/design/git.md section 3.25), `POST /worktree` for
+//! `bb worktree new` (docs/design/git.md section 3.27), and `POST /db` for `bb db`
+//! (docs/design/database.md section 3.36), each of which it answers from a thread of its own, and `POST /usage` for `bb statusline` (docs/design/sessions.md section
 //! 3.28). The overlay also keeps each session's
 //! `transcript_path`, which the transcript reader uses to find the session's JSONL file.
 
@@ -31,11 +31,13 @@ use tiny_http::Method;
 use self::http::Request;
 use crate::lock::LockExt;
 use crate::usage::{self, UsageWindow};
-use crate::{agents::AgentId, ci, cli, hook_client, pty::Ptys, roster, size_route, transcript, worktree_route};
+use crate::{agents::AgentId, ci, cli, db_route, hook_client, pty::Ptys, roster, size_route, transcript, worktree_route};
 
 const MAX_BODY: usize = hook_client::MAX_BODY;
 const MAX_CLI_BODY: usize = 1024 * 1024;
 const MAX_CI_BODY: usize = 64 * 1024;
+/// `/db` carries a SQL script for `bb db query`, which can be long.
+const MAX_DB_BODY: usize = 1024 * 1024;
 /// Connections read at once; past this a new one is answered 503, so stalled clients cannot
 /// pile up threads.
 const MAX_CONNECTIONS: usize = 32;
@@ -219,6 +221,7 @@ pub fn init(app: &AppHandle) {
                     let (code, json) = match route(&req) {
                         "/size" => size_route::handle(&app, &body),
                         "/worktree" => worktree_route::handle(&app, pty_id, &body),
+                        "/db" => db_route::handle(&app, &body),
                         _ => ci::handle(&app, &body),
                     };
                     respond_json(req, code, &json);
@@ -245,9 +248,9 @@ pub fn now_ms() -> u64 {
 }
 
 /// Answers requests until the listener fails, passing each accepted hook event to
-/// `on_event`, each accepted `/cli` command to `on_cli`, and each accepted `/ci`, `/size`, or
-/// `/worktree` request, unanswered, to `on_ci`, which must answer it off this thread, and each
-/// accepted `/usage` report to `on_usage`. `pane_live` says whether a pty id belongs to
+/// `on_event`, each accepted `/cli` command to `on_cli`, and each accepted `/ci`, `/size`,
+/// `/worktree`, or `/db` request, unanswered, to `on_ci`, which must answer it off this thread,
+/// and each accepted `/usage` report to `on_usage`. `pane_live` says whether a pty id belongs to
 /// a running pane. Nothing here waits on the front end, a forge, or a client: connections are
 /// read on threads of their own and only complete, admitted requests reach this loop.
 fn serve(
@@ -354,7 +357,7 @@ fn admit(token: &str, req: &Request, pane_live: &impl Fn(u32) -> bool) -> Result
     let token_header = req.header("X-Bashboard-Token");
     let pane_header = req.header("X-Bashboard-Pane");
     if is_ci_route(path) {
-        return check_ci(token, req.method(), token_header, pane_header, &[], declared, pane_live)
+        return check_ci(token, req.method(), token_header, pane_header, &[], declared, ci_body_cap(path), pane_live)
             .map_err(|(code, msg)| (code, Some(serde_json::json!({ "error": msg }).to_string())));
     }
     let cap = match path {
@@ -385,10 +388,19 @@ fn route(req: &Request) -> &str {
     req.url().split('?').next().unwrap_or("")
 }
 
-/// `/size` and `/worktree` share `/ci`'s admission and handoff; the handler in `init` tells
-/// them apart.
+/// `/size`, `/worktree`, and `/db` share `/ci`'s admission and handoff; the handler in `init`
+/// tells them apart.
 fn is_ci_route(path: &str) -> bool {
-    path == "/ci" || path == "/size" || path == "/worktree"
+    path == "/ci" || path == "/size" || path == "/worktree" || path == "/db"
+}
+
+/// The largest body a `/ci`-style route takes.
+fn ci_body_cap(path: &str) -> usize {
+    if path == "/db" {
+        MAX_DB_BODY
+    } else {
+        MAX_CI_BODY
+    }
 }
 
 /// The calling pane of an admitted `/ci`-style request, whose admission checked the header
@@ -422,6 +434,7 @@ fn answer(
             req.header("X-Bashboard-Pane"),
             &body,
             content_length,
+            ci_body_cap(&path),
             pane_live,
         ) {
             Ok(()) => on_ci(req, body),
@@ -629,7 +642,8 @@ fn handle_cli(
     }
 }
 
-/// Admits `POST /ci` on the same token and live-pane terms as `/cli`. Rejections carry a JSON
+/// Admits `POST /ci` (and the routes sharing its handoff, each with its own body `cap`) on the
+/// same token and live-pane terms as `/cli`. Rejections carry a JSON
 /// error, unlike `/cli`'s, because `bb ci` reports every non-200 by its `error`, and a bad
 /// token must not read like the `ship.cliWrites` refusal, which is also a 403.
 fn check_ci(
@@ -639,6 +653,7 @@ fn check_ci(
     pane_header: Option<&str>,
     body: &[u8],
     content_length: Option<usize>,
+    cap: usize,
     pane_live: &impl Fn(u32) -> bool,
 ) -> Result<(), (u16, &'static str)> {
     if *method != Method::Post {
@@ -650,7 +665,7 @@ fn check_ci(
     if !pane_header.and_then(|p| p.trim().parse::<u32>().ok()).is_some_and(pane_live) {
         return Err((404, "no live Bashboard pane for this shell"));
     }
-    if content_length.is_some_and(|n| n > MAX_CI_BODY) || body.len() > MAX_CI_BODY {
+    if content_length.is_some_and(|n| n > cap) || body.len() > cap {
         return Err((413, "request body too large"));
     }
     Ok(())
@@ -1430,7 +1445,7 @@ mod tests {
     }
 
     fn ci_check(token: Option<&str>, pane: Option<&str>, body: &[u8], len: Option<usize>) -> Result<(), u16> {
-        check_ci(TOKEN, &Method::Post, token, pane, body, len, &|id| id == 5).map_err(|(c, _)| c)
+        check_ci(TOKEN, &Method::Post, token, pane, body, len, MAX_CI_BODY, &|id| id == 5).map_err(|(c, _)| c)
     }
 
     #[test]
@@ -1440,11 +1455,24 @@ mod tests {
         assert_eq!(ci_check(Some("nope"), Some("5"), b"{}", None), Err(403));
         assert_eq!(ci_check(Some(TOKEN), None, b"{}", None), Err(404));
         assert_eq!(ci_check(Some(TOKEN), Some("6"), b"{}", None), Err(404));
-        let get = check_ci(TOKEN, &Method::Get, Some(TOKEN), Some("5"), b"{}", None, &|_| true);
+        let get = check_ci(TOKEN, &Method::Get, Some(TOKEN), Some("5"), b"{}", None, MAX_CI_BODY, &|_| true);
         assert_eq!(get.map_err(|(c, _)| c), Err(404));
         assert_eq!(ci_check(Some(TOKEN), Some("5"), b"{}", Some(MAX_CI_BODY + 1)), Err(413));
         let big = vec![b' '; MAX_CI_BODY + 1];
         assert_eq!(ci_check(Some(TOKEN), Some("5"), &big, None), Err(413));
+    }
+
+    #[test]
+    fn db_takes_a_larger_body_than_ci() {
+        assert_eq!(ci_body_cap("/db"), MAX_DB_BODY);
+        assert_eq!(ci_body_cap("/ci"), MAX_CI_BODY);
+        assert_eq!(ci_body_cap("/worktree"), MAX_CI_BODY);
+        let check = |len: usize| {
+            check_ci(TOKEN, &Method::Post, Some(TOKEN), Some("5"), b"{}", Some(len), ci_body_cap("/db"), &|id| id == 5)
+                .map_err(|(c, _)| c)
+        };
+        assert_eq!(check(MAX_CI_BODY + 1), Ok(()));
+        assert_eq!(check(MAX_DB_BODY + 1), Err(413));
     }
 
     fn ci_send(addr: std::net::SocketAddr, token: &str, pane: &str, body: &str) -> TcpStream {
@@ -1587,6 +1615,45 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[test]
+    fn db_is_admitted_and_handed_off_like_ci() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            serve(
+                server,
+                TOKEN,
+                |_| {},
+                |id| id == 5,
+                |_| panic!("/db must not reach the /cli path"),
+                |req, body| tx.send((req, body)).unwrap(),
+                |_| {},
+            )
+        });
+        let wait = std::time::Duration::from_secs(10);
+        // Past `/ci`'s cap, which `/db` does not share.
+        let sql = format!("select '{}'", "x".repeat(MAX_CI_BODY));
+        let sent = serde_json::json!({ "op": "query", "connection": "c", "sql": sql, "format": "md" }).to_string();
+        let mut pending = route_send(addr, "/db", TOKEN, "5", &sent);
+        let (req, body) = rx.recv_timeout(wait).expect("/db was not handed off");
+        assert_eq!(route(&req), "/db");
+        assert_eq!(body, sent.as_bytes());
+        respond_json(req, 200, &serde_json::json!({ "output": "", "truncated": false, "failed": false }));
+        let mut response = String::new();
+        pending.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        let mut refused = String::new();
+        route_send(addr, "/db", "wrong!", "5", "{}").read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert!(refused.contains("bad Bashboard token"), "{refused}");
+        let mut no_pane = String::new();
+        route_send(addr, "/db", TOKEN, "9", "{}").read_to_string(&mut no_pane).unwrap();
+        assert!(no_pane.starts_with("HTTP/1.1 404"), "{no_pane}");
+        assert!(rx.try_recv().is_err());
+    }
+
     fn send_head(addr: std::net::SocketAddr, head: &str) -> TcpStream {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
@@ -1621,6 +1688,9 @@ mod tests {
         let ci = read_all(send_head(addr, &head("/ci", TOKEN)));
         assert!(ci.starts_with("HTTP/1.1 413"), "{ci}");
         assert!(ci.contains(r#"{"error":"request body too large"}"#), "{ci}");
+        let db = read_all(send_head(addr, &head("/db", TOKEN)));
+        assert!(db.starts_with("HTTP/1.1 413"), "{db}");
+        assert!(db.contains(r#"{"error":"request body too large"}"#), "{db}");
         let chunked = "POST /hook HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
         assert!(read_all(send_head(addr, chunked)).starts_with("HTTP/1.1 411"));
         // The receiver is still up.

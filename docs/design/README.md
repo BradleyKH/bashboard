@@ -48,7 +48,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 3.33 Session history (`src-tauri/src/history/`) | [sessions.md](sessions.md) |
 | 3.34 Window size (`src-tauri/src/window_fit.rs`) | [app.md](app.md) |
 | 3.35 Credential store (`src-tauri/src/credential_store.rs`, `src-tauri/src/credential_store_linux.rs`) | [ship.md](ship.md) |
-| 3.36 Database (`src-tauri/src/database/`) | [database.md](database.md) |
+| 3.36 Database (`src-tauri/src/database/`, `src-tauri/src/db_route.rs`) | [database.md](database.md) |
 | 4.1 Layers | [workspace.md](workspace.md) |
 | 4.2 Pane layout | [workspace.md](workspace.md) |
 | 4.3 Collapsing | [workspace.md](workspace.md) |
@@ -81,7 +81,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 4.30 Tab transition and background tabs | [workspace.md](workspace.md) |
 | 4.31 Media section (`src/mediaModel.ts`, `src/mediaSection.ts`, `src/mediaSlider.ts`) | [dashboard.md](dashboard.md) |
 | 4.32 Sessions dialog (`src/sessionsDialog.ts`, `src/sessionHistoryModel.ts`) | [sessions.md](sessions.md) |
-| 4.33 Database pane (`src/databasePane.ts`, `src/queryEditor.ts`, `src/resultGrid.ts`) | [database.md](database.md) |
+| 4.33 Database pane (`src/databasePane.ts`, `src/queryEditor.ts`, `src/resultGrid.ts`, `src/connectionProposal.ts`, `src/repoImportDialog.ts`) | [database.md](database.md) |
 | 5 Readability | [README.md](README.md) |
 | 6 Backdrop | [backdrop.md](backdrop.md) |
 | 6.1 Modules | [backdrop.md](backdrop.md) |
@@ -96,6 +96,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 8 Settings | [data.md](data.md) |
 | 9 Security | [README.md](README.md) |
 | 9.1 Local Browser | [security.md](security.md) |
+| 9.2 Database agent access (`src-tauri/src/database/commands/agent_query.rs`, `src-tauri/src/db_route.rs`) | [security.md](security.md) |
 | 10 Testing | [README.md](README.md) |
 | 11 Risks | [README.md](README.md) |
 
@@ -215,7 +216,16 @@ Settings tab's Text size, through the `--text-scale` property (`font.size` over 
   already shows and writes (re-run, cancel) only when `ship.cliWrites` is on. Its `/size` path
   (3.25) only counts the changed lines of the caller's own repo, its `/worktree` path (3.27)
   creates a worktree only of the caller's own repo and runs a setup script only after the user
-  approves it, and its `/usage` path (3.28) only records an agent's usage report.
+  approves it, its `/db` path (3.36) only proposes connections (the user saves them in the
+  connection dialog) and queries only connections the user marked for agents, and its `/usage` path
+  (3.28) only records an agent's usage report.
+- `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, never
+  prompts for a password (it uses one the core already holds), and refuses a script that writes
+  before it connects. Only SQLite's read-only open is enforced by the engine; on PostgreSQL and
+  SQL Server the refusal is a seatbelt, so a login with only read rights is the real guarantee. A
+  password in a connection string, a repo config file, or `bb db add`'s standard input stays in the
+  core and never reaches the page, a log, an error, or `bb`'s output; see
+  [security.md](security.md) (9.2).
 - Tauri capabilities stay minimal: the app's own commands plus `core:default`,
   `core:window:allow-destroy` (closing the window after the workspace is saved),
   `core:window:allow-request-user-attention` (the taskbar flash), `core:window:allow-set-focus`,
