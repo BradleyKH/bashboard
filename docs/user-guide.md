@@ -268,6 +268,8 @@ ignoring case, and highlights every match. Enter and Shift+Enter step through th
 closes the bar and selects the current match, so the editor's caret lands on it. The − and +
 buttons beside Find zoom the preview, and the pair in the breadcrumb zooms the list; Ctrl+wheel
 over either one zooms it as well. A new Files pane starts at the zoom you last chose for each.
+In a code file, the **Wrap** button before the zoom buttons wraps long lines instead of scrolling
+sideways; plain text always wraps. A new Files pane starts with the Wrap choice you last made.
 
 In a code file, Ctrl+G (the `goToLine` action) opens a Line field beside Find: type a line
 number, or `line:column` as compilers print it, and the editor scrolls there as you type and
@@ -420,6 +422,7 @@ Click a file row to see its diff: the unstaged change for a row in Changes, or t
 a row in Staged. An untracked file shows its whole content as added. Click a commit to see its
 changes. A diff over 1 MiB is cut off with a note that it was truncated. The − and + buttons above
 the diff, or Ctrl+wheel over it, zoom it, and a new Git pane starts at the zoom you last chose.
+The **Wrap** button before them wraps long diff lines, and a new Git pane starts with your last choice.
 The divider between the lists and the diff can be dragged. Code in the diff is colored by the file's
 language, under the green and red of added and removed lines, unless the Code colors setting is None.
 
@@ -771,7 +774,8 @@ Right-click a row for the same two items plus Copy path and Insert path. A file 
 show, because it is binary or over 2 MiB, shows the same notice as the Files pane, with Open with
 default app and Open in editor buttons. The − and +
 buttons above the preview, or Ctrl+wheel over it, zoom its text, and a new Search pane starts at
-the zoom you last chose.
+the zoom you last chose. The **Wrap** button before them wraps long lines, and a new Search pane
+starts with your last choice.
 
 The pane's query and options are saved with the layout. A Search pane comes back on relaunch with
 its query and options, and a non-empty query runs again as soon as the pane loads.

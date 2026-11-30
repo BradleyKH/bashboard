@@ -181,6 +181,7 @@ export class SearchPane implements PaneView {
       dispatch: opts.dispatch,
       source: true,
       zoomKey: 'searchPreview',
+      wrapKey: 'searchPreview',
       emptyText: 'Select a result to preview its file.',
       // A link in rendered markdown shows its target here, though it may be no result; the list keeps its row.
       onOpenFile: (path) => void this.preview.show(path),

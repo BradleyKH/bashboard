@@ -640,6 +640,12 @@ describe('parseSavedWorkspace', () => {
     expect(parseSavedWorkspace({ ...v3([]), textZoom: 2 })).not.toHaveProperty('textZoom');
   });
 
+  it('keeps text wrap, reading anything but true as off', () => {
+    const raw = { ...v3([]), textWrap: { filePreview: true, gitDiff: 'yes' } };
+    expect(parseSavedWorkspace(raw)?.textWrap).toEqual({ filePreview: true, gitDiff: false, searchPreview: false });
+    expect(parseSavedWorkspace({ ...v3([]), textWrap: true })).not.toHaveProperty('textWrap');
+  });
+
   it('accepts the empty workspace', () => {
     expect(parseSavedWorkspace(EMPTY_WORKSPACE)).toEqual(EMPTY_WORKSPACE);
   });

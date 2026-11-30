@@ -18,6 +18,7 @@ import { parseFilesView, type FilesView } from './filesTreeModel';
 import { parseFilesSorts } from './filesSortStore';
 import { parseProfileId } from './profiles';
 import { type SearchOptions, parseSearchOptions } from './searchOptions';
+import { type TextWrap, parseTextWrap } from './textWrapStore';
 import { type TextZoom, parseTextZoom } from './textZoomStore';
 import { type AgentId, isAgentId, resumeCommandFor } from './agentTable';
 import { platformOs } from './platform';
@@ -162,6 +163,8 @@ export interface SavedWorkspace {
   appImageOfferShown?: boolean;
   /** The zoom new Files, Git, Search, Scratch, and Containers panes start at; absent means 1 for each. */
   textZoom?: TextZoom;
+  /** Whether new Files, Search, and Git panes wrap long lines in code and diffs; absent means off for each. */
+  textWrap?: TextWrap;
   /** The view a new Files pane starts in; absent means tree. */
   filesView?: FilesView;
   /** The sort a new Files pane starts at, by folder (`pathKey`); a folder absent means Modified, newest first. */
@@ -445,6 +448,7 @@ export function parseSavedWorkspace(raw: unknown): SavedWorkspace | null {
   if (raw.tourDone === true) saved.tourDone = true;
   if (raw.appImageOfferShown === true) saved.appImageOfferShown = true;
   if (isRecord(raw.textZoom)) saved.textZoom = parseTextZoom(raw.textZoom);
+  if (isRecord(raw.textWrap)) saved.textWrap = parseTextWrap(raw.textWrap);
   const filesView = parseFilesView(raw.filesView);
   if (filesView) saved.filesView = filesView;
   const filesSorts = parseFilesSorts(raw.filesSorts);

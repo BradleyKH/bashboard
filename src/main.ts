@@ -43,6 +43,7 @@ import { deleteWorktree } from './worktreeDelete';
 import { livePty } from './paneSpecModel';
 import { parseSavedWorkspace, type PtyRef } from './savedWorkspace';
 import { loadSessions } from './sessions';
+import { loadTextWrap, onTextWrapChange, textWrapSnapshot } from './textWrapStore';
 import { loadTextZoom, onTextZoomChange, textZoomSnapshot } from './textZoomStore';
 import { filesSortsSnapshot, loadFilesSorts, onFilesSortChange } from './filesSortStore';
 import { filesView, loadFilesView, onFilesViewChange } from './filesViewStore';
@@ -521,6 +522,7 @@ const saver = new DebouncedSaver(
     tourDone: state.tourDone || undefined,
     appImageOfferShown: state.appImageOfferShown || undefined,
     textZoom: textZoomSnapshot(),
+    textWrap: textWrapSnapshot(),
     filesView: filesView() === 'folder' ? ('folder' as const) : undefined,
     filesSorts: filesSortsSnapshot(),
     needsYouHides: needsYouStore.hides(),
@@ -565,6 +567,7 @@ workspace.onChange(() => {
   closeContextMenu();
 });
 onTextZoomChange(() => saver.schedule());
+onTextWrapChange(() => saver.schedule());
 onFilesViewChange(() => saver.schedule());
 onFilesSortChange(() => saver.schedule());
 listenAppEvents({ state, workspace, saver, refreshPanel, favorites, repo, appWindow });
@@ -597,6 +600,7 @@ try {
   if (saved?.tourDone) state.tourDone = true;
   if (saved?.appImageOfferShown) state.appImageOfferShown = true;
   if (saved?.textZoom) loadTextZoom(saved.textZoom);
+  if (saved?.textWrap) loadTextWrap(saved.textWrap);
   if (saved?.filesView) loadFilesView(saved.filesView);
   if (saved?.filesSorts) loadFilesSorts(saved.filesSorts);
   if (payload.settings.restore.enabled && saved && saved.tabs.length > 0) {

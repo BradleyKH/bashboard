@@ -463,11 +463,19 @@
 }
 
 /* Undo commit stays at the left; the zoom buttons hold the right end. */
+.git-diff-bar .wrap-toggle {
+  margin-left: auto;
+}
+
 .git-diff-bar .zoom-buttons {
   flex: none;
-  margin-left: auto;
   display: flex;
   gap: 2px;
+}
+
+.git-diff-bar .wrap-toggle[aria-pressed='true'] {
+  color: var(--git-ui-fg);
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 .git-diff-bar .git-row-btn:disabled {
@@ -497,6 +505,15 @@
   min-width: max-content;
   padding: 0 8px;
   white-space: pre;
+}
+
+/* Wrapped continuation lines hang one column in, past the row's +, -, or space prefix. */
+.git-diff-body.wrap .git-diff-line {
+  min-width: 0;
+  padding-left: calc(8px + 1ch);
+  text-indent: -1ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .git-diff-line.add {

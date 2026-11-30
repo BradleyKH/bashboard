@@ -316,6 +316,13 @@ a new Files pane starts at; other open panes keep their own. The Git diff (4.13)
 preview (4.14), scratch pads (4.15), and the Containers logs panel (4.16) zoom the same way,
 each under its own `textZoom` key.
 
+**Wrap.** On code (the line-numbered editor), a **Wrap** toggle before the zoom buttons wraps long
+lines in place of sideways scrolling, keeping the caret, selection, and scroll position. Plain text
+always wraps, and markdown and CSV lay out their own text, so their toolbars have no toggle. The
+choice holds while browsing the pane and is saved to `textWrap.filePreview` in workspace.json, the
+state a new Files pane starts in; other open panes keep their own. The Search preview (4.14) and
+the Git diff (4.13) have the same toggle under their own `textWrap` keys.
+
 **Expand.** The Expand preview button after the − and + buttons fills the pane with the
 preview on every preview but the binary notice (markdown, CSV, images, plain text, and code);
 a binary or too-large file has no button. Its icon is a side panel with a left-pointing arrow, kept
@@ -494,7 +501,7 @@ and marks it with a band, with the caret at its start; the list keeps focus, so 
 stepping. Stepping between matches in one file moves the band without re-reading the file; a new
 search makes the next selection read it again. The editor saves as it does in the Files pane, and
 Find, the preview menu, and the − and + zoom buttons work as there, the zoom saving to
-`textZoom.searchPreview`. The Search pane has no folder watch, so a file changed on disk while
+`textZoom.searchPreview`, and the Wrap toggle (4.12) saving to `textWrap.searchPreview`. The Search pane has no folder watch, so a file changed on disk while
 previewed is caught by the editor's save conflict check rather than a reload. Esc in the preview,
 when no find bar takes it, focuses the results list.
 

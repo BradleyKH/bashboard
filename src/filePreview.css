@@ -113,7 +113,8 @@
   border-radius: 0 3px 3px 0;
 }
 
-.preview-toolbar .markdown-mode button[aria-pressed='true'] {
+.preview-toolbar .markdown-mode button[aria-pressed='true'],
+.preview-toolbar .wrap-toggle[aria-pressed='true'] {
   position: relative;
   color: #e6e6e6;
   border-color: color-mix(in srgb, var(--accent) 70%, transparent);

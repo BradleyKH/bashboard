@@ -325,7 +325,8 @@ Diffs show in a panel beside the lists, unified, with added and removed lines co
 headers kept. Code in the diff takes the colors of its language (4.22), under the added and
 removed tints, unless the Code colors setting is None. A diff over the cap says so. The bar ends in − and + zoom buttons,
 and Ctrl+wheel over the diff panel steps them, as the Files pane's do (4.12), saving to
-`textZoom.gitDiff` in workspace.json.
+`textZoom.gitDiff` in workspace.json. A **Wrap** toggle before them wraps long diff lines, each
+continuation indented past the row's `+`, `-`, or space prefix, saving to `textWrap.gitDiff` (4.12).
 
 **Undo commit** sits at the start of that bar while the selected commit is the newest one and
 HEAD. It asks

@@ -37,8 +37,10 @@ export interface TextEditorOptions {
   settings: Settings;
   keymap: () => Keymap;
   dispatch: (action: Action) => boolean;
-  /** Code: a line-number gutter, and long lines scroll sideways instead of wrapping. */
+  /** Code: a line-number gutter. */
   lineNumbers?: boolean;
+  /** Long lines wrap instead of scrolling sideways; by default, only without line numbers. */
+  wrap?: boolean;
   /** The read was lossy (`FileText.lossy`); the editor opens read-only. */
   lossy?: boolean;
   /** A save reached the disk. */
@@ -158,6 +160,7 @@ export class TextEditor {
   private readonly readOnlyConf = new Compartment();
   private readonly languageConf = new Compartment();
   private readonly indentConf = new Compartment();
+  private readonly wrapConf = new Compartment();
   private language: LanguageId | null;
   private mode: CodeColorsMode;
   /** Bumped on every language or mode change, so a load that lands late is dropped. */
@@ -241,7 +244,7 @@ export class TextEditor {
       }),
     ];
     if (opts.lineNumbers) extensions.push(cmLineNumbers());
-    else extensions.push(EditorView.lineWrapping);
+    extensions.push(this.wrapConf.of((opts.wrap ?? !opts.lineNumbers) ? EditorView.lineWrapping : []));
 
     this.view = new EditorView({
       parent: this.field,
@@ -316,6 +319,13 @@ export class TextEditor {
 
   get lineCount(): number {
     return this.view.state.doc.lines;
+  }
+
+  /** Wraps long lines, or lets them scroll sideways; keeps the caret and selection. */
+  setWrap(wrap: boolean): void {
+    this.view.dispatch({ effects: this.wrapConf.reconfigure(wrap ? EditorView.lineWrapping : []) });
+    // Wrapping leaves nothing scrolled sideways for the gutter clip to cover.
+    if (wrap) this.field.style.setProperty('--gutter-clip', '0px');
   }
 
   /** Measures again after the text size changed (a zoom step). */

@@ -4,6 +4,7 @@ import { buildDiffColorModel, type DiffColorModel } from './code/diffColorModel'
 import { renderLine, tokenize, type Token } from './code/highlightStatic';
 import { languageIdFor } from './code/languages';
 import { diffLines, type DiffLine } from './gitModel';
+import { WrapToggle } from './wrapToggle';
 import { ZoomButtons } from './zoomButtons';
 
 /** Rows recolored per task, so one large file does not hold the UI for its whole run. */
@@ -55,13 +56,15 @@ export class GitDiffView {
       this.el.style.setProperty('--diff-zoom', String(z)),
       this.el,
     );
-    bar.append(this.undo, this.undoError, zoomButtons.el);
+    const wrap = new WrapToggle('git-row-btn', 'gitDiff', (on) => this.body.classList.toggle('wrap', on));
+    bar.append(this.undo, this.undoError, wrap.el, zoomButtons.el);
     this.note = document.createElement('div');
     this.note.className = 'git-diff-note';
     this.note.textContent = 'Diff truncated at 1 MiB';
     this.note.hidden = true;
     this.body = document.createElement('div');
     this.body.className = 'git-diff-body';
+    this.body.classList.toggle('wrap', wrap.wrap);
     this.el.append(bar, this.note, this.body);
     this.clear();
   }

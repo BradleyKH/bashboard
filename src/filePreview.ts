@@ -16,7 +16,9 @@ import { SaveIndicator } from './saveIndicator';
 import { classifyReadError, fsReadText, type FileText } from './repoFiles';
 import type { Settings } from './settings';
 import { TextEditor } from './textEditor';
+import type { TextWrapKey } from './textWrapStore';
 import { textZoom, type TextZoomKey } from './textZoomStore';
+import { WrapToggle } from './wrapToggle';
 import { ZoomButtons } from './zoomButtons';
 
 export interface FilePreviewOptions {
@@ -36,6 +38,8 @@ export interface FilePreviewOptions {
   source?: boolean;
   /** The `textZoom` key the zoom buttons save to; `filePreview` by default. */
   zoomKey?: TextZoomKey;
+  /** The `textWrap` key the Wrap button saves to; `filePreview` by default. */
+  wrapKey?: TextWrapKey;
   /** Shown while no file is previewed. */
   emptyText?: string;
   /** An edit in the preview was saved. */
@@ -64,6 +68,8 @@ export class FilePreview {
   private readonly opts: FilePreviewOptions;
   /** Kept across files, so the zoom holds while browsing. */
   private readonly zoom: ZoomButtons;
+  /** Code views only (plain text always wraps); kept across files, so the choice holds while browsing. */
+  private readonly wrap: WrapToggle;
   private readonly expand: ExpandPreviewButton;
   /** The file's name, shown on the toolbar while expanded. */
   private readonly nameEl: HTMLSpanElement;
@@ -98,6 +104,10 @@ export class FilePreview {
       },
       this.el,
     );
+    this.wrap = new WrapToggle('', opts.wrapKey ?? 'filePreview', (wrap) => {
+      const c = this.current;
+      if (c?.kind === 'code') c.view.setWrap(wrap);
+    });
     this.expand = new ExpandPreviewButton(() => this.opts.onToggleExpand?.());
     this.nameEl = document.createElement('span');
     this.nameEl.className = 'preview-file-name';
@@ -330,6 +340,7 @@ export class FilePreview {
         keymap,
         dispatch,
         lineNumbers,
+        wrap: lineNumbers ? this.wrap.wrap : true,
         onSaved: this.opts.onSaved,
         language,
         saveStatus: this.saveIndicator,
@@ -346,7 +357,10 @@ export class FilePreview {
         : null;
       this.current = { kind, path, view, find, goTo };
       const bars = goTo ? [find.bar, goTo.bar] : [find.bar];
-      this.el.replaceChildren(framed(view.el, find, bars, [this.zoom.el, ...modeEls, ...this.expandButton(), this.saveIndicator.el], this.fileName(path)));
+      const wrapEls = lineNumbers ? [this.wrap.el] : [];
+      this.el.replaceChildren(
+        framed(view.el, find, bars, [...wrapEls, this.zoom.el, ...modeEls, ...this.expandButton(), this.saveIndicator.el], this.fileName(path)),
+      );
     }
   }
 
@@ -419,7 +433,7 @@ export class FilePreview {
   }
 }
 
-/** A view under a toolbar holding the file name, its find button, its bars, then the zoom and expand buttons and the save indicator. */
+/** A view under a toolbar holding the file name, its find button, its bars, then the wrap, zoom, and expand buttons and the save indicator. */
 function framed(view: HTMLElement, find: PreviewFind, bars: HTMLElement[], trailing: HTMLElement[], name: HTMLElement): HTMLElement {
   const frame = document.createElement('div');
   frame.className = 'preview-frame';
