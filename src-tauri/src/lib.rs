@@ -18,6 +18,7 @@ mod config_dir;
 mod containers;
 mod crash_recovery;
 mod credential_store;
+mod database;
 mod desktop_entry;
 mod editor_bundles;
 mod editor_desktop;
@@ -237,6 +238,7 @@ pub fn run() {
         .manage(usage::Usage::default())
         .manage(forge::ForgeState::default())
         .manage(browser::BrowserState::default())
+        .manage(database::commands::DatabaseState::default())
         .manage(browser_files::FileServerState::default())
         .manage(second_instance::StartupFolder::from_args())
         .setup(|app| {
@@ -324,6 +326,20 @@ pub fn run() {
             workspace::scratch_delete,
             workspace::scratch_save_as,
             workspace::scrollback_save_all,
+            workspace::connections_load,
+            workspace::connections_save,
+            workspace::query_save,
+            workspace::query_load,
+            workspace::query_delete,
+            database::commands::db_connect,
+            database::commands::db_disconnect,
+            database::commands::db_run,
+            database::commands::db_cancel,
+            database::commands::db_fetch_more,
+            database::commands::db_cell,
+            database::commands::db_set_password,
+            database::commands::db_clear_password,
+            database::commands::db_pick_file,
             workspace::scrollback_save,
             page_watchdog::page_pong,
             app_log::frontend_error,

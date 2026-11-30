@@ -12,6 +12,7 @@ export type IconShape = { path: string } | { circle: [cx: number, cy: number, r:
 export const KIND_ICON_SHAPES: Readonly<Record<Exclude<PaneKind, 'ship'>, readonly IconShape[]>> = {
   terminal: [{ path: 'M5.5 3.5 10 8l-4.5 4.5' }],
   containers: [{ path: 'M8 2l5.2 3v6L8 14l-5.2-3V5Z' }],
+  database: [{ path: 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2ZM3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2' }],
   files: [{ path: 'M2 4.5c0-.6.4-1 1-1h3.2l1.5 1.5H13c.6 0 1 .4 1 1v6c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1Z' }],
   git: [
     { circle: [5, 3.5, 1.5] },

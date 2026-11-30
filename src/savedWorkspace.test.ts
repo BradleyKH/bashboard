@@ -456,6 +456,34 @@ describe('parseSavedTab', () => {
   });
 });
 
+describe('database panes', () => {
+  const db = (extra: Record<string, unknown> = {}) => ({
+    key: 'd',
+    kind: 'database' as const,
+    collapsed: true,
+    connectionId: 'c0ffee-12',
+    queryId: 'f1e2-d3c4',
+    ...extra,
+  });
+  const parse = (pane: unknown) => parseSavedTab({ panes: [pane], layout: null, focused: null })?.panes[0];
+
+  it('round-trips the connection, query, and divider', () => {
+    expect(parse(db({ divider: 0.6 }))).toEqual(db({ divider: 0.6 }));
+    expect(parse(db())).toEqual(db());
+  });
+
+  it('drops a bad connection or query id to null, keeping the pane', () => {
+    for (const bad of ['a b', '../x', 7, '', 'x'.repeat(65), null]) {
+      expect(parse(db({ connectionId: bad }))).toEqual(db({ connectionId: null }));
+      expect(parse(db({ queryId: bad }))).toEqual(db({ queryId: null }));
+    }
+  });
+
+  it('drops a divider that is not a finite number', () => {
+    for (const bad of ['0.5', NaN, Infinity, null]) expect(parse(db({ divider: bad }))).toEqual(db());
+  });
+});
+
 describe('resumeCommand', () => {
   it('adds the permission mode unless it is absent, default, or unsafe', () => {
     expect(resumeCommand('s1', 'bypassPermissions')).toBe('claude --resume s1 --permission-mode bypassPermissions');

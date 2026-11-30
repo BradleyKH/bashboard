@@ -86,6 +86,8 @@ export function restoredSpec(
       return { kind: 'containers' };
     case 'ports':
       return { kind: 'ports' };
+    case 'database':
+      return { kind: 'database', connectionId: p.connectionId, queryId: p.queryId, divider: p.divider };
     case 'browser':
       return { kind: 'browser', url: p.url, devtools: p.devtools, device: p.device };
   }
@@ -120,6 +122,8 @@ export function specForKind(
       return { kind: 'containers' };
     case 'ports':
       return { kind: 'ports' };
+    case 'database':
+      return { kind: 'database' };
     case 'browser':
       return { kind: 'browser' };
   }

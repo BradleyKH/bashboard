@@ -26,7 +26,7 @@ const TOUR: { title: string; paragraphs: string[] }[] = [
   {
     title: 'Pane kinds',
     paragraphs: [
-      "Besides terminals, a pane can be a scratch pad ({newScratch}), a Files browser ({openFiles}), a Git pane ({openGit}), a code search ({openSearch}), a Containers view, or a Ports list of listening dev servers. The kind menu at the left of every title strip turns a pane into another kind in place, and Launch ({openLaunch}) opens any of them.",
+      "Besides terminals, a pane can be a scratch pad ({newScratch}), a Files browser ({openFiles}), a Git pane ({openGit}), a code search ({openSearch}), a Containers view, a Database pane for running SQL, or a Ports list of listening dev servers. The kind menu at the left of every title strip turns a pane into another kind in place, and Launch ({openLaunch}) opens any of them.",
     ],
   },
   {

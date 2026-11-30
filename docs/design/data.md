@@ -19,11 +19,11 @@ fails.
 
 ## 3.7 Workspace and favorites (`src-tauri/src/workspace.rs`)
 
-Five app-owned files next to `settings.json`, each read and written whole through a pair of
+Six app-owned files next to `settings.json`, each read and written whole through a pair of
 commands. Every write the core makes to these and to the scrollback and pad files below goes to
 a temp file, is flushed to disk, and is renamed into place, so neither a crash nor a power cut
 leaves half a file (`src-tauri/src/atomic_file.rs`). On Unix the config folder and its
-`scratch/` and `scrollback/` subfolders are `0700`, and these files, their `.bak` copies, the
+`scratch/`, `scrollback/`, and `queries/` subfolders are `0700`, and these files, their `.bak` copies, the
 pads, and the scrollback are written `0600`, since scrollback can hold printed secrets:
 
 | File | Commands | Contents |
@@ -33,12 +33,15 @@ pads, and the scrollback are written `0600`, since scrollback can hold printed s
 | `layouts.json` | `layouts_load`, `layouts_save` | Named layouts (4.6) |
 | `repos.json` | `repos_load`, `repos_save` | Pinned files and folders per repo (4.12), and the branch worktrees are compared with (4.13) |
 | `pins.json` | `pins_load`, `pins_save` | Global command pins (4.6) |
+| `connections.json` | `connections_load`, `connections_save` | Saved database connections (3.36, 4.33), as `{ "connections": [...] }` |
 
-The core treats all five as opaque JSON, except that the worktree commands (3.9) read each repo's
-`primaryBranch` from `repos.json`; the front end owns their shape and validation.
-`favorites.json`, `layouts.json`, `repos.json`, and `pins.json` are hand-editable, so they are
-watched and hot-reloaded like `settings.json`, emitting `favorites://changed`, `layouts://changed`,
-`repos://changed`, and `pins://changed`. They are kept out of `settings.json` because the app rewrites them from the
+The core treats all six as opaque JSON, except that the worktree commands (3.9) read each repo's
+`primaryBranch` from `repos.json` and the database commands (3.36) read a connection's record from
+`connections.json` by id; the front end owns their shape and validation.
+`favorites.json`, `layouts.json`, `repos.json`, `pins.json`, and `connections.json` are
+hand-editable, so they are watched and hot-reloaded like `settings.json`, emitting
+`favorites://changed`, `layouts://changed`, `repos://changed`, `pins://changed`, and
+`connections://changed`. They are kept out of `settings.json` because the app rewrites them from the
 dashboard, and rewriting a hand-edited JSONC file would drop its comments.
 
 Each save first copies the file it replaces to `<name>.bak`, when that file parses, so a
@@ -50,6 +53,11 @@ leave an unparsable file alone, since it may be mid-edit.
 
 Scratch pads (4.15) live beside them as `scratch/<id>.txt`, written by `scratch_save(id, text)`
 and removed by `scratch_delete(id)`; `scratch_load(id)` reads one back on restore.
+
+A Database pane's query pad (4.33) lives in `queries/<id>.sql`, written by `query_save(id, text)`,
+read back by `query_load(id)` (an empty string when the file is missing), and removed by
+`query_delete(id)`, which succeeds when the file is already gone. Ids use the scratch pads'
+alphabet, and the files are written `0600` like the pads.
 
 Terminal scrollback (4.9) lives in `scrollback/<id>.txt`. `scrollback_save_all(entries)` writes
 each `{ id, text }` and deletes every other file in the folder, so it holds exactly the terminals
@@ -77,6 +85,7 @@ The TypeScript types are the shapes; this section holds the rules they do not sh
 | `ModelServersSnapshot`, `LoadedModel` | `src/modelServersApi.ts` | `model_servers_poll` (3.19) |
 | `ForgeRepo`, `Capabilities`, `Run`, `Job`, `Step`, `JobLog`, `PullList`, `PullRequest`, `Reviewer`, `OverviewRepo`, `PinnedRepo`, `ForgeError`, `HostAuth`, `AuthCheck`, `TokenSourceKind` | `src/forgeApi.ts` | The `forge_*` commands (3.20) and `forge://auth-changed`; the rules are under Ship payloads |
 | `ShellProfile` | `src/profiles.ts` | `shell_profiles` (3.1) |
+| `Connection` | `src/connectionsModel.ts` | `connections.json` (3.7, 3.36); parsing is lenient (4.33) |
 
 **Ship payloads.** The Rust types (`forge/types.rs`) serialize camelCase, with `Option` as null, and
 `src/forgeApi.ts` mirrors them field for field. Times are ISO 8601 strings.
@@ -210,11 +219,14 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   other being `pulls`; it is omitted from the file when it is `pipelines`. Its `thisBranch`, `thisBranchPulls`, and
   `allPulls`: false, and each omitted when false; any value but `true` reads as false. A Browser
   pane's `url`: none, the start page, which an empty or non-string value also reads as. Its
-  `devtools`: closed, with the drawer's defaults. Its `device`: none.
+  `devtools`: closed, with the drawer's defaults. Its `device`: none. A Database pane's
+  `connectionId` and `queryId` (the scratch id alphabet; anything else reads as null): null, so the
+  pane starts with no connection and a fresh query pad; its `divider` (a finite number, kept
+  within 0.15 to 0.85 by the pane): 0.45.
 
 **layouts.json.** Names are unique without regard to case. A layout holds one tab whose
-terminals carry no session ids, permission modes, scrollback ids, or ptys and whose scratch pads have a null
-`scratchId`, so they open fresh; the tab's own `name` is ignored, since it takes the layout's. An
+terminals carry no session ids, permission modes, scrollback ids, or ptys and whose scratch pads and Database panes have a null
+`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`); the tab's own `name` is ignored, since it takes the layout's. An
 entry whose `workspace` holds a version 1 workspace loads as that one tab.
 
 **repos.json.** Roots compare without regard to case on Windows and macOS and exactly on Linux, whose file systems tell case apart (`pathCompare.ts`). A pin's path is relative to the root, with
@@ -342,6 +354,11 @@ section keeps the file's shape with its defaults, and the rules a user does not 
     "cdnHosts": ["cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "fonts.googleapis.com", "fonts.gstatic.com"],
     "reloadOnChange": true
   },
+  // Section 3.36 and 4.33. rowLimit (1 to 100000) is the rows read per result set or fetch,
+  // maxRows (1 to 1000000) the rows a session keeps per result for the cell viewer, and
+  // queryTimeoutSeconds cancels a run after that long, 0 for never; an out-of-range value falls
+  // back to its default.
+  "database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0 },
   // Linux only. disableDmabufRenderer is read once at launch (3.31); allowFileCredentials on
   // each token save (3.35).
   "linux": { "disableDmabufRenderer": "auto", "allowFileCredentials": false },

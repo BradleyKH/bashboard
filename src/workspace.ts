@@ -37,6 +37,8 @@ import { BackgroundTabsLayer } from './backgroundTabsLayer';
 import { clusterDepth, recedeLeg, riseLeg } from './backgroundTabsModel';
 import type { PaneView } from './paneView';
 import { scratchDelete, type PtyActivity } from './persistence';
+import { queryDelete } from './databaseApi';
+import { DatabasePane } from './databasePane';
 import type { PtyRef, SavedTab, SavedWorkspace } from './savedWorkspace';
 import type { SearchOptions } from './searchOptions';
 import { SearchPane } from './searchPane';
@@ -574,9 +576,9 @@ export class Workspace {
     this.notify();
   }
 
-  /** Ctrl+W: a scratch pad with text asks through `onConfirmClosePane` first (design 4.15). */
+  /** Ctrl+W: a scratch pad or query with text asks through `onConfirmClosePane` first (design 4.15). */
   async requestClosePane(id: string): Promise<void> {
-    const pad = this.scratch(id);
+    const pad = this.pad(id);
     if (pad && !pad.isEmpty() && this.hooks.onConfirmClosePane) {
       if (!(await this.hooks.onConfirmClosePane(id))) {
         this.paneViews.get(this.store.focusedId)?.focus();
@@ -1204,6 +1206,12 @@ export class Workspace {
     return pane instanceof ScratchPane ? pane : undefined;
   }
 
+  /** A pane whose text is lost on close: a scratch pad or a Database pane's query. */
+  private pad(id: string): ScratchPane | DatabasePane | undefined {
+    const pane = this.paneViews.get(id);
+    return pane instanceof ScratchPane || pane instanceof DatabasePane ? pane : undefined;
+  }
+
   /** What the Accounts tab treats as known repos: resolved Ship pane hosts and terminal folders. */
   knownForgeSources(): { hosts: { provider: ProviderKind; host: string }[]; dirs: string[]; repos: string[] } {
     return forgeSourcesOf(this.paneViews.values());
@@ -1336,6 +1344,13 @@ export class Workspace {
     this.paneViews.delete(id);
     // The save starts before dispose, so pending editor text still reaches the disk.
     if (pane instanceof FilesPane || pane instanceof SearchPane) void pane.flush();
+    if (pane instanceof DatabasePane) {
+      const { queryId } = pane;
+      pane
+        .cancelSave()
+        .then(() => queryDelete(queryId))
+        .catch((e: unknown) => console.warn('query delete failed:', e));
+    }
     if (pane instanceof ScratchPane) {
       const { scratchId } = pane;
       pane

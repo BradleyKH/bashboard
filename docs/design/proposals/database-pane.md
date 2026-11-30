@@ -1,6 +1,7 @@
 # Proposal: a Database pane
 
-Status: proposed, not scheduled.
+Status: step 1 of the plan (connections and SQLite) is implemented and specified in
+[../database.md](../database.md); the remaining steps are proposed.
 
 ## Problem
 

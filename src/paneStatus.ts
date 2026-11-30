@@ -1,5 +1,6 @@
 import { cloudContextStore } from './cloudContextStore';
 import { isBusy, lastFolder, type PaneCardInput } from './dashboardModel';
+import { DatabasePane } from './databasePane';
 import { TerminalPane } from './pane';
 import type { PaneRun } from './paneRunModel';
 import { viewCardInput, viewTitle } from './paneInfo';
@@ -99,7 +100,11 @@ export class PaneStatus {
     const pane = this.ctx.paneViews.get(id);
     if (!strip || !pane) return false;
     if (!(pane instanceof TerminalPane)) {
-      strip.update({ title: this.title(id), path: pane.folder ?? '' });
+      strip.update({
+        title: this.title(id),
+        path: pane.folder ?? '',
+        ...(pane instanceof DatabasePane && { band: pane.band() }),
+      });
       return false;
     }
     const status = this.status(id);

@@ -48,6 +48,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 trash = "5.3.0"
 # Reads app bundles' Info.plist (XML or binary) to find macOS editors (editor_bundles.rs).
 plist = "1.10.3"
+# The Database pane's SQLite engine, bundled so every OS runs the same SQLite build.
+rusqlite = { version = "0.43.0", features = ["bundled", "column_decltype"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

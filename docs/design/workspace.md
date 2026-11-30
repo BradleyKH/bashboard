@@ -275,10 +275,11 @@ Every leaf of a tab's split tree is a pane of one kind:
 | `search` | Code search over a repo | 4.14 |
 | `scratch` | A plain text scratch pad | 4.15 |
 | `containers` | Docker and Podman containers grouped by Compose project | 4.16 |
+| `database` | A SQL editor over a saved connection, with a results grid | 4.33 |
 | `ports` | Listening TCP ports, their processes, and the panes that started them | 4.19 |
 | `browser` | A dev server's page on localhost, with a Console and Network drawer | 4.21 |
 
-Every kind but `scratch`, `containers`, `ports`, and `browser` has a folder: a terminal's working directory, or the
+Every kind but `scratch`, `containers`, `database`, `ports`, and `browser` has a folder: a terminal's working directory, or the
 folder another pane was opened for. A pane's repo is the repo (3.8) of its folder.
 
 - **Ids.** Pane ids come from a front-end counter: `p<n>` for terminals and `v<n>` for other
@@ -291,7 +292,7 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
   one replaces the pane in place: same spot in the tree, same folder. A pane with no folder passes on the Launch section's repo (4.6), except for
   Ship, which opens on the Overview (4.20) rather than on that repo. Replacing a
   terminal with a running command or a live Claude session asks first, as closing it does, and
-  so does replacing a scratch pad that is not empty. A terminal chosen from the menu runs the
+  so does replacing a scratch pad, or a Database pane, that is not empty (4.15, 4.33). A terminal chosen from the menu runs the
   default profile. The menu lists Containers only while a container engine is available (3.10),
   whatever `dashboard.sections.containers` says. It is drawn by the shared context menu module (4.4)
   below the button, with the current kind checked; choosing the current kind does nothing. The
@@ -299,16 +300,19 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
 - **Opening.** Ctrl+Shift+S, E, G, and H (4.5), Launch, and the Open menu on dashboard
   rows (4.6) open a pane as a split of the focused pane, the way a favorite does: when there is
   no room, a toast says so and the pane opens collapsed. A Git pane for a repo that already has
-  one in the active tab focuses that one instead.
+  one in the active tab focuses that one instead, while a Database pane (4.33) always opens a new one.
 - **Common behavior.** Every kind has the title strip, focus border, docking, collapsing,
   and closing that terminals have. Status, attention, and the WebGL budget apply to terminals
   only. A tab's status dot comes from its terminals; its name follows the focused pane's title,
-  which for other kinds is the folder's name, a scratch pad's first line, "Containers", or "Ports";
+  which for other kinds is the folder's name, a scratch pad's first line, "Containers", "Ports", or
+  a Database pane's connection name ("Database" with none);
   a Ship pane shows its repo's folder name ("Ship" on the Overview), and a Local Browser pane its
   page title, else the URL's host, else "Local Browser".
 - **Restore.** Each kind saves its state with the workspace (section 7): a Files pane's folder,
   selected file, sort, and whether its preview is expanded (4.12), a Git pane's repo and tab, a Ship pane's repo and tab (or the Overview), a Search pane's
-  repo, query, and options (rerun on restore), and a scratch pad's text. A pane whose folder no
+  repo, query, and options (rerun on restore), a scratch pad's text, and a Database pane's connection,
+  query text, and divider (a restored pane reconnects when first shown, 4.33). A pane whose folder no
   longer exists opens on a notice naming the path, with the kind menu still available. A Files
   pane restored expanded over a file that is missing or cannot be previewed as text shows its list.
-- **Layouts** save every kind. Scratch pads are saved empty, so a layout opens fresh pads.
+- **Layouts** save every kind. Scratch pads and Database queries are saved empty, so a layout opens
+  fresh pads; a Database pane keeps its connection.

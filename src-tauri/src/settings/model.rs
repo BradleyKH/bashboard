@@ -386,6 +386,22 @@ pub struct Keybinding {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Database {
+    /// Rows fetched per page in the Database pane's result grid, `DATABASE_ROW_LIMIT_RANGE`.
+    pub row_limit: u32,
+    /// Rows a single query may return before the result is cut off, `DATABASE_MAX_ROWS_RANGE`.
+    pub max_rows: u32,
+    /// Seconds before a running query is cancelled; 0 means no timeout.
+    pub query_timeout_seconds: u32,
+}
+
+/// Inclusive bounds for `database.rowLimit`.
+pub const DATABASE_ROW_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 1..=100_000;
+/// Inclusive bounds for `database.maxRows`.
+pub const DATABASE_MAX_ROWS_RANGE: std::ops::RangeInclusive<u32> = 1..=1_000_000;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub shell: Shell,
     pub font: Font,
@@ -420,6 +436,7 @@ pub struct Settings {
     pub local_models: LocalModels,
     pub ship: Ship,
     pub local_browser: LocalBrowser,
+    pub database: Database,
     pub linux: LinuxSettings,
     pub keybindings: Vec<Keybinding>,
 }
@@ -526,6 +543,7 @@ impl Default for Settings {
                 pinned_repos: Vec::new(),
                 cli_writes: false,
             },
+            database: Database { row_limit: 1000, max_rows: 100_000, query_timeout_seconds: 0 },
             local_browser: LocalBrowser {
                 bookmarks: Vec::new(),
                 home_url: String::new(),

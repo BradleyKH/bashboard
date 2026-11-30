@@ -114,6 +114,13 @@ describe('parseLayouts', () => {
     expect(out).toEqual([{ name: 'Dev', tab: mixed(null, null) }]);
   });
 
+  it('keeps a Database pane connection and empties its query', () => {
+    const pane = { key: 'd', kind: 'database' as const, collapsed: false, connectionId: 'c-1', queryId: 'q-1', divider: 0.3 };
+    const saved: SavedTab = { name: null, panes: [pane], layout: { kind: 'pane', paneId: 'd' }, focused: 'd' };
+    const out = parseLayouts([{ name: 'Dev', tab: saved }]);
+    expect(out[0].tab.panes).toEqual([{ ...pane, queryId: null }]);
+  });
+
   it('reads a version 2 tab of terminals', () => {
     const out = parseLayouts([{ name: 'Dev', tab: v2tab('abc-1', 'cmd') }]);
     expect(out).toEqual([{ name: 'Dev', tab: tab(null, 'cmd') }]);

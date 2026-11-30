@@ -20,8 +20,8 @@ export function closeTabConfirm(tabTitle: string, busy: PaneCard[]): ConfirmOpti
 
 export function closePadConfirm(card: PaneCard): ConfirmOptions {
   return {
-    title: 'Close scratch pad',
-    body: [`Closing ${card.title} deletes its text.`],
+    title: card.kind === 'database' ? 'Close query' : 'Close scratch pad',
+    body: [`Closing ${card.title} deletes its ${card.kind === 'database' ? 'query' : 'text'}.`],
     confirmLabel: 'Close',
   };
 }
@@ -35,6 +35,7 @@ const REPLACE_LOSES: Record<PaneKind, string> = {
   ship: 'closes it',
   search: 'closes it',
   containers: 'closes it',
+  database: 'deletes its query',
   ports: 'closes it',
   browser: 'closes it',
 };

@@ -1,0 +1,431 @@
+import './resultGrid.css';
+import { CellViewer, type FullCellValue } from './cellViewer';
+import { copyText } from './copyText';
+import { cellText, toTsv, type Cell, type CellRange, type ColumnInfo } from './databaseModel';
+import { primaryOnly } from './platform';
+import {
+  MIN_COLUMN_WIDTH,
+  alignsRight,
+  clampCell,
+  columnAt,
+  columnOffsets,
+  initialColumnWidth,
+  nextSort,
+  normalizeRange,
+  rangeContains,
+  sortOrder,
+  visibleColumns,
+  visibleRows,
+  type SortDirection,
+} from './resultGridModel';
+
+export interface ResultGridOptions {
+  /**
+   * Fetches a cut cell's full value. `sourceRow` is the row's arrival index, which is what the
+   * core's `db_cell` indexes, not its position after a local sort.
+   */
+  loadCell?: (sourceRow: number, col: number) => Promise<FullCellValue>;
+}
+
+const ROW_HEIGHT = 22;
+const HEADER_HEIGHT = 36;
+const ROW_OVERSCAN = 8;
+const COL_OVERSCAN = 2;
+// Layout cost grows with text length even when clipped, and a cut value can be 64 KiB.
+const MAX_DRAWN_CHARS = 400;
+const SAMPLE_ROWS = 50;
+
+interface Pos {
+  row: number;
+  col: number;
+}
+
+/**
+ * One result set as a virtualized grid (docs/design/database.md section 4.33). Only the rows
+ * and columns in view are in the DOM, so 100,000 rows scroll smoothly. Rows are shown in
+ * arrival order unless a header click sorts them locally; selection and keys use displayed
+ * positions, mapped through `order` to the arrival index the rows are stored under.
+ */
+export class ResultGrid {
+  readonly element: HTMLElement;
+  private readonly sortNote: HTMLElement;
+  private readonly viewport: HTMLElement;
+  private readonly content: HTMLElement;
+  private readonly header: HTMLElement;
+  private readonly body: HTMLElement;
+  private readonly viewer = new CellViewer();
+  private readonly resizeObserver: ResizeObserver;
+  private readonly cleanups: (() => void)[] = [];
+
+  private columns: ColumnInfo[] = [];
+  private rows: Cell[][] = [];
+  private widths: number[] = [];
+  private offsets: number[] = [0];
+  private order: number[] | null = null;
+  private sort: { col: number; direction: SortDirection } | null = null;
+  private anchor: Pos | null = null;
+  private focusPos: Pos | null = null;
+  private frame = 0;
+  private resortPending = false;
+  private disposed = false;
+  private endDrag: (() => void) | null = null;
+  private justResized = false;
+
+  constructor(private readonly opts: ResultGridOptions = {}) {
+    this.element = document.createElement('div');
+    this.element.className = 'result-grid';
+    this.element.tabIndex = 0;
+    this.element.setAttribute('role', 'grid');
+
+    this.sortNote = document.createElement('div');
+    this.sortNote.className = 'result-grid-sort-note';
+    this.sortNote.hidden = true;
+
+    this.viewport = document.createElement('div');
+    this.viewport.className = 'result-grid-viewport';
+    this.content = document.createElement('div');
+    this.content.className = 'result-grid-content';
+    this.header = document.createElement('div');
+    this.header.className = 'result-grid-header';
+    this.header.style.height = `${HEADER_HEIGHT}px`;
+    this.body = document.createElement('div');
+    this.body.className = 'result-grid-body';
+    this.content.append(this.header, this.body);
+    this.viewport.append(this.content);
+    this.element.append(this.sortNote, this.viewport);
+
+    this.listen(this.viewport, 'scroll', () => this.schedule());
+    this.listen(this.body, 'mousedown', (e) => this.onBodyMouseDown(e as MouseEvent));
+    this.listen(this.body, 'dblclick', (e) => this.onBodyDoubleClick(e as MouseEvent));
+    this.listen(this.element, 'keydown', (e) => this.onKeyDown(e as KeyboardEvent));
+    this.resizeObserver = new ResizeObserver(() => this.schedule());
+    this.resizeObserver.observe(this.viewport);
+  }
+
+  /** Shows a new result, clearing sort and selection. The rows are copied, not kept. */
+  setResult(result: { columns: ColumnInfo[]; rows: Cell[][] }): void {
+    this.columns = result.columns;
+    this.rows = result.rows.slice();
+    const sample = this.rows.slice(0, SAMPLE_ROWS);
+    this.widths = this.columns.map((c, i) => initialColumnWidth(c, sample.map((r) => r[i] ?? null)));
+    this.offsets = columnOffsets(this.widths);
+    this.sort = null;
+    this.order = null;
+    this.anchor = this.focusPos = null;
+    this.viewport.scrollTop = 0;
+    this.viewport.scrollLeft = 0;
+    this.renderHeader();
+    this.schedule();
+  }
+
+  /** Adds rows that arrived after `setResult`; a local sort takes them in on the next frame. */
+  appendRows(rows: Cell[][]): void {
+    for (const row of rows) this.rows.push(row);
+    if (this.sort) this.resortPending = true;
+    this.schedule();
+  }
+
+  focus(): void {
+    this.element.focus({ preventScroll: true });
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    cancelAnimationFrame(this.frame);
+    this.resizeObserver.disconnect();
+    for (const fn of this.cleanups) fn();
+    this.endDrag?.();
+    this.viewer.close();
+    this.element.remove();
+  }
+
+  // ---- Rendering ------------------------------------------------------------------------
+
+  private schedule(): void {
+    if (this.disposed || this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      if (this.resortPending && this.sort) this.order = sortOrder(this.rows, this.sort.col, this.sort.direction);
+      this.resortPending = false;
+      this.renderBody();
+    });
+  }
+
+  private sourceRow(displayRow: number): number {
+    return this.order ? this.order[displayRow] : displayRow;
+  }
+
+  private renderHeader(): void {
+    const total = this.offsets[this.offsets.length - 1];
+    this.content.style.width = `${total}px`;
+    this.header.style.width = `${total}px`;
+    const cells = this.columns.map((column, c) => {
+      const cell = document.createElement('div');
+      cell.className = 'result-grid-head';
+      cell.setAttribute('role', 'columnheader');
+      cell.style.left = `${this.offsets[c]}px`;
+      cell.style.width = `${this.widths[c]}px`;
+      const name = document.createElement('span');
+      name.className = 'result-grid-head-name';
+      name.textContent = column.name === '' ? '?column?' : column.name;
+      const type = document.createElement('span');
+      type.className = 'result-grid-head-type';
+      type.textContent = column.typeName;
+      if (this.sort?.col === c) {
+        const arrow = document.createElement('span');
+        arrow.className = 'result-grid-head-sort';
+        arrow.textContent = this.sort.direction === 'asc' ? ' ▲' : ' ▼';
+        name.append(arrow);
+        cell.setAttribute('aria-sort', this.sort.direction === 'asc' ? 'ascending' : 'descending');
+      }
+      cell.title = `${column.name} ${column.typeName}\nClick to sort the fetched rows`;
+      const handle = document.createElement('div');
+      handle.className = 'result-grid-resize';
+      handle.addEventListener('mousedown', (e) => this.startResize(e, c));
+      handle.addEventListener('click', (e) => e.stopPropagation());
+      cell.addEventListener('click', () => this.toggleSort(c));
+      cell.append(name, type, handle);
+      return cell;
+    });
+    this.header.replaceChildren(...cells);
+
+    if (this.sort) {
+      const column = this.columns[this.sort.col];
+      this.sortNote.textContent = `Sorted locally by ${column?.name ?? ''}, ${this.sort.direction === 'asc' ? 'ascending' : 'descending'}; only the fetched rows`;
+      this.sortNote.hidden = false;
+    } else {
+      this.sortNote.hidden = true;
+    }
+  }
+
+  private renderBody(): void {
+    const rowCount = this.rows.length;
+    this.content.style.height = `${HEADER_HEIGHT + rowCount * ROW_HEIGHT}px`;
+    const bodyHeight = Math.max(0, this.viewport.clientHeight - HEADER_HEIGHT);
+    const rowsInView = visibleRows(this.viewport.scrollTop, bodyHeight, ROW_HEIGHT, rowCount, ROW_OVERSCAN);
+    const colsInView = visibleColumns(this.offsets, this.viewport.scrollLeft, this.viewport.clientWidth, COL_OVERSCAN);
+    const range = this.anchor && this.focusPos ? this.selection() : null;
+
+    const lines: HTMLElement[] = [];
+    for (let r = rowsInView.start; r < rowsInView.end; r++) {
+      const row = this.rows[this.sourceRow(r)];
+      const line = document.createElement('div');
+      line.className = 'result-grid-row';
+      line.setAttribute('role', 'row');
+      line.style.top = `${HEADER_HEIGHT + r * ROW_HEIGHT}px`;
+      line.style.height = `${ROW_HEIGHT}px`;
+      for (let c = colsInView.start; c < colsInView.end; c++) {
+        line.append(this.cellElement(row[c] ?? null, r, c, range));
+      }
+      lines.push(line);
+    }
+    this.body.replaceChildren(...lines);
+  }
+
+  private cellElement(cell: Cell, r: number, c: number, range: CellRange | null): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'result-grid-cell';
+    el.setAttribute('role', 'gridcell');
+    el.style.left = `${this.offsets[c]}px`;
+    el.style.width = `${this.widths[c]}px`;
+    if (cell === null) {
+      el.classList.add('is-null');
+      el.textContent = 'NULL';
+    } else {
+      const text = cellText(cell);
+      el.textContent = text.length > MAX_DRAWN_CHARS ? text.slice(0, MAX_DRAWN_CHARS) : text;
+      if (text === '') el.classList.add('is-empty');
+      if (typeof cell === 'object') el.classList.add('is-cut');
+      if (typeof cell === 'boolean') el.classList.add('is-bool');
+    }
+    if (alignsRight(cell, this.columns[c])) el.classList.add('is-number');
+    if (range && rangeContains(range, r, c)) el.classList.add('is-selected');
+    if (this.focusPos && this.focusPos.row === r && this.focusPos.col === c) el.classList.add('is-focus');
+    return el;
+  }
+
+  // ---- Sort and resize -------------------------------------------------------------------
+
+  private toggleSort(col: number): void {
+    if (this.justResized) return;
+    this.sort = nextSort(this.sort, col);
+    this.order = this.sort ? sortOrder(this.rows, this.sort.col, this.sort.direction) : null;
+    this.resortPending = false;
+    // The selection named displayed rows, which now hold other data.
+    this.anchor = this.focusPos = null;
+    this.renderHeader();
+    this.schedule();
+  }
+
+  private startResize(e: MouseEvent, col: number): void {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = this.widths[col];
+    const move = (ev: MouseEvent): void => {
+      this.widths[col] = Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + ev.clientX - startX));
+      this.offsets = columnOffsets(this.widths);
+      this.renderHeader();
+      this.schedule();
+    };
+    this.element.classList.add('is-resizing');
+    this.trackDrag(move, () => {
+      this.element.classList.remove('is-resizing');
+      // The click that follows mouseup can land on a header cell, which must not sort.
+      this.justResized = true;
+      setTimeout(() => (this.justResized = false), 0);
+    });
+  }
+
+  // ---- Selection -------------------------------------------------------------------------
+
+  private selection(): CellRange {
+    const a = this.anchor!;
+    const f = this.focusPos!;
+    return normalizeRange({ row0: a.row, col0: a.col, row1: f.row, col1: f.col });
+  }
+
+  /** The cell under a mouse event, in displayed positions, clamped to the grid. */
+  private cellFromEvent(e: MouseEvent): Pos | null {
+    const rect = this.viewport.getBoundingClientRect();
+    const x = e.clientX - rect.left + this.viewport.scrollLeft;
+    const y = e.clientY - rect.top + this.viewport.scrollTop - HEADER_HEIGHT;
+    return clampCell(Math.floor(y / ROW_HEIGHT), columnAt(this.offsets, x), this.rows.length, this.columns.length);
+  }
+
+  private onBodyMouseDown(e: MouseEvent): void {
+    if (e.button !== 0) return;
+    const pos = this.cellFromEvent(e);
+    if (!pos) return;
+    e.preventDefault();
+    this.focus();
+    if (e.shiftKey && this.anchor) this.focusPos = pos;
+    else this.anchor = this.focusPos = pos;
+    this.schedule();
+
+    const move = (ev: MouseEvent): void => {
+      const p = this.cellFromEvent(ev);
+      if (!p || (p.row === this.focusPos?.row && p.col === this.focusPos?.col)) return;
+      this.focusPos = p;
+      this.scrollIntoView(p);
+      this.schedule();
+    };
+    this.trackDrag(move, () => {});
+  }
+
+  /** Follows the mouse on the window until the button is released or the grid is disposed. */
+  private trackDrag(move: (e: MouseEvent) => void, done: () => void): void {
+    this.endDrag?.();
+    const end = (): void => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', end);
+      this.endDrag = null;
+      done();
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', end);
+    this.endDrag = end;
+  }
+
+  private onBodyDoubleClick(e: MouseEvent): void {
+    const pos = this.cellFromEvent(e);
+    if (pos) this.openViewer(pos);
+  }
+
+  private moveFocus(dRow: number, dCol: number, extend: boolean): void {
+    const from = this.focusPos ?? { row: 0, col: 0 };
+    const pos = clampCell(from.row + dRow, from.col + dCol, this.rows.length, this.columns.length);
+    if (!pos) return;
+    if (!extend || !this.anchor) this.anchor = pos;
+    this.focusPos = pos;
+    this.scrollIntoView(pos);
+    this.schedule();
+  }
+
+  private scrollIntoView(pos: Pos): void {
+    const v = this.viewport;
+    const top = pos.row * ROW_HEIGHT;
+    const bodyHeight = v.clientHeight - HEADER_HEIGHT;
+    if (top < v.scrollTop) v.scrollTop = top;
+    else if (top + ROW_HEIGHT > v.scrollTop + bodyHeight) v.scrollTop = top + ROW_HEIGHT - bodyHeight;
+    const left = this.offsets[pos.col];
+    const right = this.offsets[pos.col + 1];
+    if (left < v.scrollLeft) v.scrollLeft = left;
+    else if (right > v.scrollLeft + v.clientWidth) v.scrollLeft = Math.min(left, right - v.clientWidth);
+  }
+
+  // ---- Keys, copy, viewer ----------------------------------------------------------------
+
+  private onKeyDown(e: KeyboardEvent): void {
+    if (e.target !== this.element) return;
+    const primary = primaryOnly(e);
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const page = Math.max(1, Math.floor((this.viewport.clientHeight - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+    let handled = true;
+    if (primary && !e.altKey && key === 'c') {
+      this.copySelection(e.shiftKey);
+    } else if (primary && !e.altKey && !e.shiftKey && key === 'a') {
+      const all = clampCell(this.rows.length - 1, this.columns.length - 1, this.rows.length, this.columns.length);
+      if (all) {
+        this.anchor = { row: 0, col: 0 };
+        this.focusPos = all;
+        this.schedule();
+      }
+    } else if (e.ctrlKey || e.metaKey || e.altKey) {
+      handled = false;
+    } else if (key === 'ArrowUp') this.moveFocus(-1, 0, e.shiftKey);
+    else if (key === 'ArrowDown') this.moveFocus(1, 0, e.shiftKey);
+    else if (key === 'ArrowLeft') this.moveFocus(0, -1, e.shiftKey);
+    else if (key === 'ArrowRight') this.moveFocus(0, 1, e.shiftKey);
+    else if (key === 'PageUp') this.moveFocus(-page, 0, e.shiftKey);
+    else if (key === 'PageDown') this.moveFocus(page, 0, e.shiftKey);
+    else if (key === 'Home') this.moveFocus(0, -this.columns.length, e.shiftKey);
+    else if (key === 'End') this.moveFocus(0, this.columns.length, e.shiftKey);
+    else if (key === 'Enter' && !e.shiftKey && this.focusPos) this.openViewer(this.focusPos);
+    else handled = false;
+    if (handled) {
+      // Keep the workspace keymap from also acting on a key the grid used.
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  private copySelection(withHeaders: boolean): void {
+    if (!this.anchor || !this.focusPos) return;
+    const range = this.selection();
+    // toTsv reads rows by index, so hand it the displayed rows of the range in displayed order.
+    const rows: Cell[][] = [];
+    for (let r = range.row0; r <= range.row1; r++) rows.push(this.rows[this.sourceRow(r)]);
+    const text = toTsv(
+      { columns: this.columns, rows },
+      { row0: 0, col0: range.col0, row1: rows.length - 1, col1: range.col1 },
+      withHeaders,
+    );
+    const count = (range.row1 - range.row0 + 1) * (range.col1 - range.col0 + 1);
+    void copyText(text, count === 1 ? 'cell' : 'cells');
+  }
+
+  private openViewer(pos: Pos): void {
+    const column = this.columns[pos.col];
+    const source = this.sourceRow(pos.row);
+    const row = this.rows[source];
+    if (!column || !row) return;
+    const cell = row[pos.col] ?? null;
+    const load = this.opts.loadCell;
+    this.viewer.open({
+      column: column.name,
+      typeName: column.typeName,
+      json: column.json,
+      displayRow: pos.row,
+      cell,
+      load: cell !== null && typeof cell === 'object' && load ? () => load(source, pos.col) : undefined,
+    });
+  }
+
+  private listen(target: EventTarget, type: string, fn: (e: Event) => void): void {
+    target.addEventListener(type, fn);
+    this.cleanups.push(() => target.removeEventListener(type, fn));
+  }
+}

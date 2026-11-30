@@ -346,6 +346,20 @@ body.agent-glow .pane.agent-working::after {
   visibility: hidden;
 }
 
+/* A Database pane's connection band (docs/design/database.md section 4.33); the color is inline. */
+.strip-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  pointer-events: none;
+}
+
+.strip-band[hidden] {
+  display: none;
+}
+
 .strip-clouds:empty {
   display: none;
 }

@@ -1,4 +1,5 @@
 import { ContainersPane } from './containersPane';
+import { DatabasePane } from './databasePane';
 import type { OtherCardInput } from './dashboardModel';
 import { FilesPane } from './filesPane';
 import type { ProviderKind } from './forgeApi';
@@ -37,6 +38,9 @@ export function viewCardInput(pane: PaneView, common: CardCommon): OtherCardInpu
   if (pane instanceof ContainersPane) {
     return { ...common, kind: 'containers', title: pane.title(), folder: null, confirmClose: false };
   }
+  if (pane instanceof DatabasePane) {
+    return { ...common, kind: 'database', title: pane.title(), folder: null, confirmClose: !pane.isEmpty() };
+  }
   if (pane instanceof PortsPane) {
     return { ...common, kind: 'ports', title: pane.title(), folder: null, confirmClose: false };
   }
@@ -55,6 +59,7 @@ export function viewTitle(pane: PaneView | undefined): string | null {
     pane instanceof ShipPane ||
     pane instanceof SearchPane ||
     pane instanceof ContainersPane ||
+    pane instanceof DatabasePane ||
     pane instanceof PortsPane ||
     pane instanceof LocalBrowserPane
   ) {

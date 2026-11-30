@@ -33,6 +33,21 @@ export interface TitleStripState {
   reason?: string;
   /** Cloud-context chips, terminals only (docs/design/terminal.md section 4.25). */
   cloud?: CloudChip[];
+  /** A Database pane's connection band color (docs/design/database.md section 4.33); null or absent for none. */
+  band?: string | null;
+}
+
+/** dev green, test amber, prod red: the band is a warning, so prod is the loudest. */
+const TAG_BANDS: Record<string, string> = { dev: '#6cc287', test: '#e0b050', prod: '#e5534b' };
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
+/**
+ * A connection's band color: its own `color` when that is `#rgb` or `#rrggbb` (anything else
+ * could inject CSS through the inline style), else its tag's; null for tag `none` with no color.
+ */
+export function bandColor(tag: string, color?: string | null): string | null {
+  if (color && HEX_COLOR.test(color)) return color;
+  return TAG_BANDS[tag] ?? null;
 }
 
 export interface TitleStripZoomState {
@@ -79,6 +94,7 @@ export class TitleStrip {
   private readonly cloud: HTMLElement;
   private readonly actionSlot: HTMLElement;
   private cloudKey = '';
+  private readonly band: HTMLElement;
   private readonly zoomButton: HTMLButtonElement;
   private kind: PaneKind;
   private zoom: TitleStripZoomState = { available: false, zoomed: false, attention: false };
@@ -145,7 +161,11 @@ export class TitleStrip {
       this.hooks.onClose();
     });
 
-    this.el.append(this.kindButton, this.dot, this.title, this.actions, collapse, this.zoomButton, close);
+    this.band = document.createElement('span');
+    this.band.className = 'strip-band';
+    this.band.hidden = true;
+
+    this.el.append(this.band, this.kindButton, this.dot, this.title, this.actions, collapse, this.zoomButton, close);
 
     // Keeps focus in xterm; pointer events and click handlers are unaffected.
     this.el.addEventListener('mousedown', (e) => e.preventDefault());
@@ -193,6 +213,13 @@ export class TitleStrip {
     this.title.textContent = state.title;
     this.title.title = state.path;
     this.setCloud(this.kind === 'terminal' ? (state.cloud ?? []) : []);
+    const band = state.band ?? '';
+    this.band.hidden = band === '';
+    // The style reads back normalized to rgb(), so the last color set is compared instead.
+    if (this.band.dataset.color !== band) {
+      this.band.dataset.color = band;
+      this.band.style.backgroundColor = band;
+    }
   }
 
   private setCloud(chips: CloudChip[]): void {

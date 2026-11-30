@@ -69,6 +69,13 @@ describe('restoredSpec', () => {
     ).toEqual({ kind: 'scratch' });
   });
 
+  it('restores a Database pane, with no query id for a layout', () => {
+    const pane = { key: 'd', collapsed: false, kind: 'database' as const, connectionId: 'c-1', queryId: 'q-1', divider: 0.3 };
+    const opts = { loadScratch: false, loadScrollback: false };
+    expect(restoredSpec(pane, opts, loaders())).toEqual({ kind: 'database', connectionId: 'c-1', queryId: 'q-1', divider: 0.3 });
+    expect(restoredSpec({ ...pane, queryId: null }, opts, loaders())).toMatchObject({ kind: 'database', queryId: null });
+  });
+
   it('defaults a Files pane to not expanded, in the Folder view', () => {
     const spec = restoredSpec(
       { key: 'v1', collapsed: false, kind: 'files', folder: 'C:\\r\\src', selected: null, root: 'C:\\r' },

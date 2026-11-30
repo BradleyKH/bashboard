@@ -15,6 +15,8 @@ function forLayoutPane(p: SavedPane): SavedPane {
     }
     case 'scratch':
       return { ...p, scratchId: null };
+    case 'database':
+      return { ...p, queryId: null };
     case 'files':
     case 'git':
     case 'ship':

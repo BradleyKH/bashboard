@@ -3,6 +3,7 @@ import { shellCommand, type Container } from './containers';
 import { ContainersPane } from './containersPane';
 import { deliverFixPrompt, type FixAgentHost } from './fixWithAgent';
 import { ContainersStore } from './containersStore';
+import { DatabasePane } from './databasePane';
 import type { DragSource } from './docking';
 import { FilesPane } from './filesPane';
 import { pinTarget, type FilesRequest } from './filesRouting';
@@ -243,6 +244,9 @@ export class PaneFactory {
       case 'ports':
         pane = this.createPorts(id, host, expanded);
         break;
+      case 'database':
+        pane = this.createDatabase(id, host, spec, expanded);
+        break;
       case 'browser':
         pane = this.createBrowser(id, host, spec, expanded);
         break;
@@ -435,6 +439,26 @@ export class PaneFactory {
   private openContainerShell(containersPaneId: string, container: Container): void {
     if (!this.ctx.store.isCollapsed(containersPaneId)) this.ctx.focusPane(containersPaneId);
     this.ctx.openPane({ kind: 'terminal', command: shellCommand(container), container: { name: container.name } });
+  }
+
+  private createDatabase(id: string, host: HTMLElement, spec: Extract<PaneSpec, { kind: 'database' }>, expanded: boolean): DatabasePane {
+    const { ctx } = this;
+    return new DatabasePane({
+      host,
+      paneId: id,
+      settings: ctx.paneSettings(),
+      expanded,
+      keymap: () => ctx.keymap(),
+      dispatch: (a) => ctx.dispatch(a),
+      onFocus: () => ctx.setFocused(id),
+      onChange: () => ctx.paneChanged(id),
+      restore: {
+        connectionId: spec.connectionId ?? null,
+        // A null id is a layout or a new pane, which starts a fresh query.
+        ...(spec.queryId ? { queryId: spec.queryId } : {}),
+        ...(spec.divider !== undefined ? { divider: spec.divider } : {}),
+      },
+    });
   }
 
   private createPorts(id: string, host: HTMLElement, expanded: boolean): PortsPane {

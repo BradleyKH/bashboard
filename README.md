@@ -34,6 +34,8 @@ AppImage), with macOS builds available for testing.
 - **Ports and Local Browser:** see and stop dev servers, preview `localhost` beside the
   terminal, and open local HTML files (such as a generated report) in the same pane.
 - **Containers:** start, stop, tail, and shell into Docker or Podman containers.
+- **Database:** run SQL against a SQLite file beside the terminal, with a results grid, a JSON
+  view, and a colored band on the title strip for the connection's environment.
 - **Tabs, layouts, and the command palette:** workspaces restore on relaunch, named layouts
   rebuild one in a click, and Ctrl+Shift+P reaches everything.
 - **Branch size meter:** a badge on the Git pane and session cards warns when an agent's branch
@@ -133,7 +135,7 @@ To build from source on any of them, see [Development](docs/development.md).
 ## Documentation
 
 - [User guide](docs/user-guide.md): tabs, panes, layouts, the dashboard, Files and the text
-  editor, pins, Git, code search, containers, ports, Local Browser, the Ship pane, local AI models, attention, and the
+  editor, pins, Git, code search, containers, ports, Local Browser, the Database pane, the Ship pane, local AI models, attention, and the
   `bb` pane CLI.
 - [Shell and coding agent setup](docs/setup.md): the `~/.bashrc` lines that let new panes open
   in the current folder, the hooks for Claude Code, Codex, and Copilot, and signing

@@ -115,7 +115,9 @@ pub fn decode_blob(bytes: &[u8]) -> Option<String> {
     } else {
         String::from_utf8(bytes.to_vec()).ok()?
     };
-    let text = text.trim_end_matches('\0').trim().to_string();
+    // Exact text: a database password may begin or end with spaces. Token callers trim through
+    // `read_token`.
+    let text = text.trim_end_matches('\0').to_string();
     (!text.is_empty()).then_some(text)
 }
 
@@ -247,7 +249,7 @@ mod imp {
         let mut bytes = get_generic_password(KEYCHAIN_SERVICE, target).ok()?;
         let text = std::str::from_utf8(&bytes)
             .ok()
-            .map(|t| t.trim().to_string())
+            .map(str::to_string)
             .filter(|t| !t.is_empty());
         bytes.fill(0);
         text
@@ -345,6 +347,16 @@ pub use imp::{
 };
 
 pub use imp::{delete, read};
+
+/// A stored token, trimmed: hand-pasted tokens can carry a stray newline or space, which `read`
+/// keeps because it also serves passwords.
+#[allow(dead_code)]
+pub fn read_token(target: &str) -> Option<String> {
+    let raw = read(target)?;
+    let token = raw.trim().to_string();
+    wipe(raw);
+    (!token.is_empty()).then_some(token)
+}
 // The app asks `location` and `list_located` instead; the tests use these.
 #[allow(unused_imports)]
 pub use imp::{exists, list_targets};
@@ -415,6 +427,7 @@ mod tests {
             .collect();
         assert_eq!(decode_blob(&utf16), Some("fake-token".into()));
         assert_eq!(decode_blob(b""), None);
+        assert_eq!(decode_blob(b" pass word "), Some(" pass word ".into()));
     }
 
     #[test]

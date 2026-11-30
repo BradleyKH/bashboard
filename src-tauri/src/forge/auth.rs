@@ -406,7 +406,7 @@ fn fetch(git: &Git, source: &TokenSource) -> Option<(String, Option<Instant>)> {
             path,
         } => git_credential(git, host, username.as_deref(), path.as_deref()),
         TokenSource::CredentialManager { target } => {
-            crate::credential_store::read(target).map(|t| (t, None))
+            crate::credential_store::read_token(target).map(|t| (t, None))
         }
         TokenSource::Env { var } => env_token(var).map(|t| (t, None)),
         TokenSource::AzCli => az_cli(),

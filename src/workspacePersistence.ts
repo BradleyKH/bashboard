@@ -10,6 +10,7 @@ import { reportError } from './errorReport';
 import { showToast } from './toast';
 import type { PaneView } from './paneView';
 import { scratchLoad, scrollbackLoad, scrollbackSave, scrollbackSaveAll, type ScrollbackEntry } from './persistence';
+import { DatabasePane } from './databasePane';
 import { PortsPane } from './portsPane';
 import { restoredTab, snapshotTabs, withoutPaneKinds } from './savedTabs';
 import { resumeCommand, type PtyRef, type SavedPane, type SavedTab, type SavedWorkspace } from './savedWorkspace';
@@ -69,6 +70,7 @@ export function snapshot(ctx: PersistenceContext): SavedWorkspace {
     if (pane instanceof ShipPane) return { key: id, collapsed, kind: 'ship', ...pane.saved() };
     if (pane instanceof SearchPane) return { key: id, collapsed, kind: 'search', ...pane.saved() };
     if (pane instanceof ContainersPane) return { key: id, collapsed, kind: 'containers' };
+    if (pane instanceof DatabasePane) return { key: id, collapsed, kind: 'database', ...pane.savedState() };
     if (pane instanceof PortsPane) return { key: id, collapsed, kind: 'ports' };
     if (pane instanceof LocalBrowserPane) return { key: id, collapsed, kind: 'browser', ...pane.state() };
     return null;
@@ -239,8 +241,8 @@ export async function saveChangedScrollback(ctx: PersistenceContext, idle: () =>
 /** Saves every pad's and Files editor's pending text now, for the window closing. */
 export async function flushPanes(ctx: PersistenceContext): Promise<void> {
   const panes = [...ctx.paneViews.values()].filter(
-    (p): p is ScratchPane | FilesPane | SearchPane =>
-      p instanceof ScratchPane || p instanceof FilesPane || p instanceof SearchPane,
+    (p): p is DatabasePane | ScratchPane | FilesPane | SearchPane =>
+      p instanceof DatabasePane || p instanceof ScratchPane || p instanceof FilesPane || p instanceof SearchPane,
   );
   await Promise.all(panes.map((p) => p.flush()));
 }

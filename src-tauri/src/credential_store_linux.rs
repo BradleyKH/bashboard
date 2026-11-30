@@ -63,7 +63,7 @@ pub(super) mod keyring {
             let bytes = item.get_secret().map_err(err)?;
             let text = std::str::from_utf8(&bytes)
                 .ok()
-                .map(|t| t.trim().to_string())
+                .map(str::to_string)
                 .filter(|t| !t.is_empty());
             wipe_bytes(bytes);
             if text.is_some() {
@@ -207,8 +207,8 @@ impl FileStore {
 
     pub fn read(&self, target: &str) -> Option<String> {
         let entries = self.load_or_empty();
-        let token = entries.get(target)?.token.trim();
-        (!token.is_empty()).then(|| token.to_string())
+        let token = &entries.get(target)?.token;
+        (!token.is_empty()).then(|| token.clone())
     }
 
     pub fn has(&self, target: &str) -> bool {

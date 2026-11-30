@@ -736,6 +736,29 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
         pinned_repos: parse_pinned_repos(&root, &mut w),
         cli_writes: pick(&root, &["ship", "cliWrites"], &mut w, Value::as_bool, d.ship.cli_writes),
     };
+    let database = Database {
+        row_limit: pick(
+            &root,
+            &["database", "rowLimit"],
+            &mut w,
+            |v| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| DATABASE_ROW_LIMIT_RANGE.contains(n)),
+            d.database.row_limit,
+        ),
+        max_rows: pick(
+            &root,
+            &["database", "maxRows"],
+            &mut w,
+            |v| v.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| DATABASE_MAX_ROWS_RANGE.contains(n)),
+            d.database.max_rows,
+        ),
+        query_timeout_seconds: pick(
+            &root,
+            &["database", "queryTimeoutSeconds"],
+            &mut w,
+            |v| v.as_u64().and_then(|n| u32::try_from(n).ok()),
+            d.database.query_timeout_seconds,
+        ),
+    };
     let local_browser = LocalBrowser {
         bookmarks: parse_bookmarks(&root, &mut w),
         home_url: pick(
@@ -801,6 +824,7 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
             local_models,
             ship,
             local_browser,
+            database,
             linux,
             keybindings,
         },
@@ -1139,6 +1163,29 @@ mod tests {
         assert_eq!(s.local_models, d);
         for field in ["localModels.ollamaUrl", "localModels.lmStudioUrl", "localModels.minContext"] {
             assert!(w.iter().any(|m| m.starts_with(field)), "missing warning for {field}: {w:?}");
+        }
+    }
+
+    #[test]
+    fn database_values_parse_and_out_of_range_values_fall_back_with_a_warning() {
+        let (s, w) = parse_settings(r#"{ "database": { "rowLimit": 500, "maxRows": 2000, "queryTimeoutSeconds": 30 } }"#);
+        assert_eq!(s.database, Database { row_limit: 500, max_rows: 2000, query_timeout_seconds: 30 });
+        assert!(w.is_empty(), "{w:?}");
+        let d = Settings::default().database;
+        for bad in ["0", "100001", "-1", "1.5", "\"1000\""] {
+            let (s, w) = parse_settings(&format!(r#"{{ "database": {{ "rowLimit": {bad} }} }}"#));
+            assert_eq!(s.database.row_limit, d.row_limit, "{bad}");
+            assert!(w.iter().any(|m| m.starts_with("database.rowLimit")), "{bad}: {w:?}");
+        }
+        for bad in ["0", "1000001", "-1"] {
+            let (s, w) = parse_settings(&format!(r#"{{ "database": {{ "maxRows": {bad} }} }}"#));
+            assert_eq!(s.database.max_rows, d.max_rows, "{bad}");
+            assert!(w.iter().any(|m| m.starts_with("database.maxRows")), "{bad}: {w:?}");
+        }
+        for bad in ["-1", "1.5", "\"30\""] {
+            let (s, w) = parse_settings(&format!(r#"{{ "database": {{ "queryTimeoutSeconds": {bad} }} }}"#));
+            assert_eq!(s.database.query_timeout_seconds, d.query_timeout_seconds, "{bad}");
+            assert!(w.iter().any(|m| m.starts_with("database.queryTimeoutSeconds")), "{bad}: {w:?}");
         }
     }
 

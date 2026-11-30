@@ -7,10 +7,10 @@ import { item, submenu, type MenuEntry } from './contextMenuModel';
 import { paneKindInfo, type PaneKind } from './paneKinds';
 import { safeModel, type AgentId } from './savedWorkspace';
 
-export type LaunchKind = Extract<PaneKind, 'terminal' | 'git' | 'files' | 'ship' | 'search' | 'containers' | 'ports' | 'browser' | 'scratch'>;
+export type LaunchKind = Extract<PaneKind, 'terminal' | 'git' | 'files' | 'ship' | 'search' | 'containers' | 'database' | 'ports' | 'browser' | 'scratch'>;
 
 /** Kinds with no folder: they open as they are, not at the launch root. */
-export type FolderlessLaunchKind = Extract<LaunchKind, 'containers' | 'ports' | 'browser' | 'scratch'>;
+export type FolderlessLaunchKind = Extract<LaunchKind, 'containers' | 'database' | 'ports' | 'browser' | 'scratch'>;
 
 export interface LaunchOption {
   kind: LaunchKind;
@@ -31,6 +31,7 @@ export interface LaunchOption {
 const OPTIONS: readonly LaunchOption[] = [
   { kind: 'terminal', label: 'Terminal', icon: paneKindInfo('terminal').icon, key: 't', title: 'Terminal at the repo root' },
   { kind: 'containers', label: 'Containers', icon: paneKindInfo('containers').icon, key: 'c', title: 'Docker and Podman containers', menuOnly: true },
+  { kind: 'database', label: 'Database', icon: paneKindInfo('database').icon, key: 'd', title: 'Run SQL against a saved connection', action: 'openDatabase', menuOnly: true },
   { kind: 'files', label: 'Files', icon: paneKindInfo('files').icon, key: 'f', title: 'Files at the repo root', action: 'openFiles' },
   { kind: 'git', label: 'Git', icon: paneKindInfo('git').icon, key: 'g', title: 'Git pane for the repo', action: 'openGit' },
   { kind: 'browser', label: 'Local Browser', icon: paneKindInfo('browser').icon, key: 'b', title: 'Browse a local dev server', menuOnly: true },
@@ -68,7 +69,7 @@ export function launchMenuOptions(ctx: LaunchContext): LaunchOption[] {
 }
 
 export function isFolderless(kind: LaunchKind): kind is FolderlessLaunchKind {
-  return kind === 'containers' || kind === 'ports' || kind === 'browser' || kind === 'scratch';
+  return kind === 'containers' || kind === 'database' || kind === 'ports' || kind === 'browser' || kind === 'scratch';
 }
 
 export function launchLabel(kind: LaunchKind): string {

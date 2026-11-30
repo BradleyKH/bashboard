@@ -108,6 +108,12 @@ export type SavedPane = { key: string; collapsed: boolean } & (
   | { kind: 'containers' }
   /** The Ports pane saves no state; its ports come from the OS. */
   | { kind: 'ports' }
+  /**
+   * `connectionId` is the saved connection the pane uses; `queryId` names the editor's text file
+   * in the core, null in layouts, which open fresh query pads. `divider` is the editor's share of
+   * the pane's height, absent meaning the default.
+   */
+  | { kind: 'database'; connectionId: string | null; queryId: string | null; divider?: number }
   /** `url` is the page, null on the start page; `device` is a preset id, with `:rotated` when on its side. */
   | { kind: 'browser'; url: string | null; devtools: DevtoolsState; device: string }
 );
@@ -298,6 +304,13 @@ const PANE_PARSERS: Record<PaneKind, (raw: Record<string, unknown>, base: PaneBa
   },
   containers: (_raw, base) => ({ ...base, kind: 'containers' }),
   ports: (_raw, base) => ({ ...base, kind: 'ports' }),
+  database: (raw, base) => ({
+    ...base,
+    kind: 'database',
+    connectionId: safeId(raw.connectionId),
+    queryId: safeId(raw.queryId),
+    ...(typeof raw.divider === 'number' && Number.isFinite(raw.divider) && { divider: raw.divider }),
+  }),
   browser: (raw, base) => ({
     ...base,
     kind: 'browser',

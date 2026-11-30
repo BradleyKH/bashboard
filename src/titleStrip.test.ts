@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { item, type MenuEntry, type MenuSubmenu } from './contextMenuModel';
-import { titleStripMenuItems } from './titleStrip';
+import { bandColor, titleStripMenuItems } from './titleStrip';
 
 function hooks() {
   return { onCollapse: vi.fn(), onClose: vi.fn(), onZoom: vi.fn() };
@@ -56,5 +56,28 @@ describe('titleStripMenuItems', () => {
     expect(h.onCollapse).toHaveBeenCalledOnce();
     expect(h.onZoom).toHaveBeenCalledOnce();
     expect(h.onClose).toHaveBeenCalledOnce();
+  });
+});
+
+describe('bandColor', () => {
+  it('gives each tag its color, prod red, and none no band', () => {
+    expect(bandColor('dev')).toBe('#6cc287');
+    expect(bandColor('test')).toBe('#e0b050');
+    expect(bandColor('prod')).toBe('#e5534b');
+    expect(bandColor('none')).toBeNull();
+  });
+
+  it('prefers a #rgb or #rrggbb color over the tag, even with no tag', () => {
+    expect(bandColor('prod', '#123')).toBe('#123');
+    expect(bandColor('dev', '#A1b2C3')).toBe('#A1b2C3');
+    expect(bandColor('none', '#abcdef')).toBe('#abcdef');
+  });
+
+  it('falls back to the tag for any other color string', () => {
+    for (const bad of ['red', '#12', '#1234', '#abcdefg', 'rgb(1,2,3)', '#123;background:url(x)', '']) {
+      expect(bandColor('prod', bad)).toBe('#e5534b');
+      expect(bandColor('none', bad)).toBeNull();
+    }
+    expect(bandColor('test', null)).toBe('#e0b050');
   });
 });

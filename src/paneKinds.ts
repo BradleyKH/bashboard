@@ -1,6 +1,6 @@
 // Pane kinds (docs/design/workspace.md section 4.11). Pure data, no DOM.
 
-export type PaneKind = 'terminal' | 'scratch' | 'files' | 'git' | 'ship' | 'search' | 'containers' | 'ports' | 'browser';
+export type PaneKind = 'terminal' | 'scratch' | 'files' | 'git' | 'ship' | 'search' | 'containers' | 'database' | 'ports' | 'browser';
 
 export interface PaneKindInfo {
   kind: PaneKind;
@@ -22,6 +22,7 @@ export const SHIP_ICON = '\u{1F680}\u{FE0E}';
 export const PANE_KINDS: readonly PaneKindInfo[] = [
   { kind: 'terminal', label: 'Terminal', icon: '❯', hasFolder: true },
   { kind: 'containers', label: 'Containers', icon: '⬡', hasFolder: false },
+  { kind: 'database', label: 'Database', icon: '⛁', hasFolder: false },
   { kind: 'files', label: 'Files', icon: '🗀', hasFolder: true },
   { kind: 'git', label: 'Git', icon: '⎇', hasFolder: true },
   // U+FE0E keeps the globe a text glyph rather than a color emoji.

@@ -1,4 +1,4 @@
-//! Workspace, favorites, named layouts, and repo pins persistence (design section 3.7). The core stores
+//! Workspace, favorites, named layouts, repo pins, and database connections persistence (design section 3.7). The core stores
 //! each file's JSON verbatim and never inspects it; the front end owns the shape and repairs bad
 //! data.
 
@@ -21,6 +21,7 @@ const FAVORITES_FILE: &str = "favorites.json";
 const LAYOUTS_FILE: &str = "layouts.json";
 const REPOS_FILE: &str = "repos.json";
 const PINS_FILE: &str = "pins.json";
+const CONNECTIONS_FILE: &str = "connections.json";
 
 /// Files the watcher reloads and the event each one emits.
 const WATCHED: &[(&str, &str)] = &[
@@ -28,6 +29,7 @@ const WATCHED: &[(&str, &str)] = &[
     (LAYOUTS_FILE, "layouts://changed"),
     (REPOS_FILE, "repos://changed"),
     (PINS_FILE, "pins://changed"),
+    (CONNECTIONS_FILE, "connections://changed"),
 ];
 
 enum Loaded {
@@ -186,6 +188,33 @@ pub async fn pins_save(app: AppHandle, data: Value) -> Result<(), String> {
     save_blocking(config_file(&app, PINS_FILE)?, data).await
 }
 
+#[tauri::command]
+pub fn connections_load(app: AppHandle) -> Result<Option<Value>, String> {
+    Ok(load_recovering(&config_file(&app, CONNECTIONS_FILE)?))
+}
+
+#[tauri::command]
+pub async fn connections_save(app: AppHandle, data: Value) -> Result<(), String> {
+    save_blocking(config_file(&app, CONNECTIONS_FILE)?, data).await
+}
+
+/// The saved connection record with this id (docs/design/database.md section 3.36). The database
+/// commands resolve a connection here rather than trusting a record from the page, so a pane can
+/// only reach hosts the user's own `connections.json` names.
+pub(crate) fn connection_by_id(app: &AppHandle, id: &str) -> Result<Value, String> {
+    let data = load_file(&config_file(app, CONNECTIONS_FILE)?)
+        .ok_or_else(|| "no saved connections".to_string())?;
+    connection_in(&data, id)
+}
+
+fn connection_in(data: &Value, id: &str) -> Result<Value, String> {
+    data.get("connections")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(id)))
+        .cloned()
+        .ok_or_else(|| format!("no saved connection with id {id:?}"))
+}
+
 /// The `primaryBranch` repos.json sets for the repo whose main worktree is `main_root`
 /// (design section 4.3).
 pub(crate) fn configured_primary_branch(app: &AppHandle, main_root: &Path) -> Option<String> {
@@ -218,11 +247,15 @@ fn primary_branch_in(data: &Value, root: &str) -> Option<String> {
 /// Path of `<dir>/<sub>/<id>.txt`. The id alphabet excludes separators and dots, so the result
 /// can never leave `<dir>/<sub>`.
 fn id_path(dir: &Path, sub: &str, id: &str) -> Result<PathBuf, String> {
+    id_path_ext(dir, sub, id, "txt")
+}
+
+fn id_path_ext(dir: &Path, sub: &str, id: &str, ext: &str) -> Result<PathBuf, String> {
     let ok = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if !ok {
         return Err(format!("invalid {sub} id: {id:?}"));
     }
-    Ok(dir.join(sub).join(format!("{id}.txt")))
+    Ok(dir.join(sub).join(format!("{id}.{ext}")))
 }
 
 fn scratch_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
@@ -244,6 +277,32 @@ fn scratch_read(dir: &Path, id: &str) -> Result<String, String> {
 
 fn scratch_remove(dir: &Path, id: &str) -> Result<(), String> {
     match std::fs::remove_file(scratch_path(dir, id)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// A database pane's query pad, kept beside the scratch pads and with the same id alphabet.
+fn query_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    id_path_ext(dir, "queries", id, "sql")
+}
+
+fn query_write(dir: &Path, id: &str, text: &str) -> Result<(), String> {
+    let path = query_path(dir, id)?;
+    with_file_lock(&path, || write_atomic_private(&path, text))
+}
+
+fn query_read(dir: &Path, id: &str) -> Result<String, String> {
+    match std::fs::read_to_string(query_path(dir, id)?) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn query_remove(dir: &Path, id: &str) -> Result<(), String> {
+    match std::fs::remove_file(query_path(dir, id)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
@@ -307,6 +366,26 @@ pub fn scratch_delete(app: AppHandle, id: String) -> Result<(), String> {
     scratch_remove(&config_root(&app)?, &id)
 }
 
+/// Async, with the write on a blocking thread, so the flush stays off the main thread.
+#[tauri::command]
+pub async fn query_save(app: AppHandle, id: String, text: String) -> Result<(), String> {
+    let dir = config_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || query_write(&dir, &id, &text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// An empty string when the pad has no saved text.
+#[tauri::command]
+pub fn query_load(app: AppHandle, id: String) -> Result<String, String> {
+    query_read(&config_root(&app)?, &id)
+}
+
+#[tauri::command]
+pub fn query_delete(app: AppHandle, id: String) -> Result<(), String> {
+    query_remove(&config_root(&app)?, &id)
+}
+
 #[tauri::command]
 pub fn scrollback_save_all(app: AppHandle, entries: Vec<ScrollbackEntry>) -> Result<(), String> {
     scrollback_write_all(&config_root(&app)?, &entries)
@@ -361,10 +440,10 @@ pub struct WorkspaceState {
 }
 
 /// Watches the config directory and emits `favorites://changed`, `layouts://changed`,
-/// `repos://changed`, or `pins://changed` with the reloaded file.
+/// `repos://changed`, `pins://changed`, or `connections://changed` with the reloaded file.
 pub fn init(app: &AppHandle) {
     let Some(dir) = config_file(app, FAVORITES_FILE).ok().and_then(|p| p.parent().map(Path::to_path_buf)) else {
-        return eprintln!("workspace: no config directory, favorites, layouts, repos, and pins will not hot reload");
+        return eprintln!("workspace: no config directory, favorites, layouts, repos, pins, and connections will not hot reload");
     };
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
     // Watch the directory: editors save by replacing the file, which drops a file-level watch.
@@ -517,6 +596,63 @@ world");
         }
         assert!(scratch_path(&dir, &"a".repeat(64)).is_ok());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn query_pads_round_trip_missing_loads_empty_and_delete_is_idempotent() {
+        let dir = temp_dir("query");
+        assert_eq!(query_read(&dir, "abc-1").unwrap(), "");
+        query_write(&dir, "abc-1", "select 1;\nselect 2;").unwrap();
+        assert_eq!(query_read(&dir, "abc-1").unwrap(), "select 1;\nselect 2;");
+        assert!(dir.join("queries").join("abc-1.sql").exists());
+        assert!(!dir.join("queries").join("abc-1.sql.tmp").exists());
+        query_remove(&dir, "abc-1").unwrap();
+        query_remove(&dir, "abc-1").unwrap();
+        assert_eq!(query_read(&dir, "abc-1").unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn query_ids_outside_the_alphabet_are_refused() {
+        let dir = temp_dir("query-ids");
+        let long = "a".repeat(65);
+        for id in ["../x", "a/b", "a.sql", "", long.as_str()] {
+            assert!(query_write(&dir, id, "x").is_err(), "{id:?}");
+            assert!(query_read(&dir, id).is_err(), "{id:?}");
+            assert!(query_remove(&dir, id).is_err(), "{id:?}");
+        }
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn connections_round_trip_and_a_corrupt_file_falls_back_to_the_backup() {
+        let dir = temp_dir("connections");
+        let path = dir.join(CONNECTIONS_FILE);
+        assert_eq!(load_recovering(&path), None);
+        let first = json!({ "connections": [{ "id": "a-1", "name": "Local", "engine": "postgres" }] });
+        let second = json!({ "connections": [{ "id": "b-2", "name": "Other", "engine": "sqlite" }] });
+        save_file(&path, &first).unwrap();
+        assert_eq!(load_recovering(&path), Some(first.clone()));
+        save_file(&path, &second).unwrap();
+        assert_eq!(load_recovering(&path), Some(second));
+        std::fs::write(&path, "{ \"connections\": [").unwrap();
+        assert_eq!(load_recovering(&path), Some(first));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connection_lookup_finds_by_id_and_misses_cleanly() {
+        let data = json!({ "connections": [
+            { "id": "a-1", "name": "Local", "engine": "postgres", "host": "localhost" },
+            { "id": "b-2", "name": "File", "engine": "sqlite", "path": "C:/x.db" },
+        ] });
+        assert_eq!(connection_in(&data, "b-2").unwrap()["name"], "File");
+        assert!(connection_in(&data, "c-3").is_err());
+        assert!(connection_in(&json!({ "connections": [] }), "a-1").is_err());
+        for odd in [json!([]), json!(null), json!({ "connections": 3 }), json!({ "connections": [{ "id": 1 }] })] {
+            assert!(connection_in(&odd, "a-1").is_err(), "{odd}");
+        }
     }
 
     #[test]

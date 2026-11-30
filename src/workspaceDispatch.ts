@@ -171,6 +171,9 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
       // Re-rendering from inside the focused pane's key handler leaves xterm mid-event.
       queueMicrotask(() => ctx.openPane({ kind: 'scratch' }));
       return true;
+    case 'openDatabase':
+      queueMicrotask(() => ctx.openPane({ kind: 'database' }));
+      return true;
     case 'openFiles':
       queueMicrotask(() => void openFilesForFocused(ctx));
       return true;

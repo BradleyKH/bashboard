@@ -48,6 +48,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 3.33 Session history (`src-tauri/src/history/`) | [sessions.md](sessions.md) |
 | 3.34 Window size (`src-tauri/src/window_fit.rs`) | [app.md](app.md) |
 | 3.35 Credential store (`src-tauri/src/credential_store.rs`, `src-tauri/src/credential_store_linux.rs`) | [ship.md](ship.md) |
+| 3.36 Database (`src-tauri/src/database/`) | [database.md](database.md) |
 | 4.1 Layers | [workspace.md](workspace.md) |
 | 4.2 Pane layout | [workspace.md](workspace.md) |
 | 4.3 Collapsing | [workspace.md](workspace.md) |
@@ -80,6 +81,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 4.30 Tab transition and background tabs | [workspace.md](workspace.md) |
 | 4.31 Media section (`src/mediaModel.ts`, `src/mediaSection.ts`, `src/mediaSlider.ts`) | [dashboard.md](dashboard.md) |
 | 4.32 Sessions dialog (`src/sessionsDialog.ts`, `src/sessionHistoryModel.ts`) | [sessions.md](sessions.md) |
+| 4.33 Database pane (`src/databasePane.ts`, `src/queryEditor.ts`, `src/resultGrid.ts`) | [database.md](database.md) |
 | 5 Readability | [README.md](README.md) |
 | 6 Backdrop | [backdrop.md](backdrop.md) |
 | 6.1 Modules | [backdrop.md](backdrop.md) |

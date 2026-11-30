@@ -240,9 +240,9 @@ focused pane outlined and the new pane's share of it shaded and labeled, the exi
 Files or Git would bring forward, the whole pane area of an empty tab, or the focused pane with
 "opens collapsed: no room".
 
-The **Launch menu** lists the same options plus Containers and Ports, which open as they are
+The **Launch menu** lists the same options plus Containers, Database, and Ports, which open as they are
 rather than at the repo root, in kind menu order (4.11), with their icons and a letter each (t, c,
-f, g, b, r, p, s, o); Containers is left out while no container engine is installed, as in the kind
+d, f, g, b, r, p, s, o); Database opens a new Database pane (4.33), as `openDatabase` does; Containers is left out while no container engine is installed, as in the kind
 menu. A letter chooses its entry, and the highlighted entry shows the same preview. The menu has
 an accent border and dims the window behind it, under the preview; a click on the dimmed area
 only closes the menu. While the

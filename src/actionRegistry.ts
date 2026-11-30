@@ -33,6 +33,7 @@ export const ACTION_REGISTRY = [
   { name: 'closePane', arg: 'none', label: 'Close pane', section: 'Panes' },
   { name: 'newScratch', arg: 'none', label: 'New scratch pad', section: 'Panes' },
   { name: 'openFiles', arg: 'none', label: 'Open files for the repo', section: 'Panes' },
+  { name: 'openDatabase', arg: 'none', label: 'Open a Database pane', section: 'Panes' },
   {
     name: 'toggleFilesView',
     arg: 'none',

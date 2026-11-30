@@ -1,0 +1,119 @@
+/* The connection popup (docs/design/database.md section 4.33); the box is a .hook-dialog and the
+   text fields reuse .command-pin-field. */
+
+.connection-dialog {
+  width: min(520px, 90vw);
+}
+
+.connection-dialog select {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 3px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  background: rgba(6, 12, 18, 0.94);
+  color: #eef3f5;
+  font: inherit;
+  outline: none;
+}
+
+.connection-dialog select:focus {
+  border-color: var(--accent);
+}
+
+.connection-dialog select:disabled {
+  opacity: 0.6;
+}
+
+/* The path input takes the row, with Browse beside it under the label. */
+.connection-dialog-file {
+  position: relative;
+}
+
+.connection-dialog-file input {
+  padding-right: 64px;
+}
+
+.connection-dialog-file button {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  background: transparent;
+  color: #d6dde2;
+  font: inherit;
+  cursor: pointer;
+}
+
+.connection-dialog-file button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.connection-dialog-file button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.connection-dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #9aa6ad;
+}
+
+.connection-dialog-color {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.connection-dialog-color-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.connection-dialog-color-controls input[type='color'] {
+  width: 36px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* No color chosen: the swatch is dimmed, since the tag's color is what the band will use. */
+.connection-dialog-color-controls input.connection-dialog-color-unset {
+  opacity: 0.35;
+}
+
+.connection-dialog-color-controls button {
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  background: transparent;
+  color: #d6dde2;
+  font: inherit;
+  cursor: pointer;
+}
+
+.connection-dialog-color-controls button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.connection-dialog-status {
+  min-height: 1.3em;
+}
+
+/* Test sits at the left of the button row, apart from Cancel and Save. */
+.hook-dialog-buttons .connection-dialog-test {
+  margin-right: auto;
+}
+
+.connection-dialog [hidden] {
+  display: none;
+}

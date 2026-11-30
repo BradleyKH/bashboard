@@ -20,6 +20,7 @@
   - [Containers](#containers)
   - [Ports](#ports)
 - [Local Browser](#local-browser)
+- [Database pane](#database-pane)
 - [Codex, Copilot, and local AI models (preview)](#codex-copilot-and-local-ai-models-preview)
   - [Local AI models](#local-ai-models)
 - [Attention and status](#attention-and-status)
@@ -99,7 +100,7 @@ keystrokes. Shift+Enter sends a newline
 without submitting, for multi-line prompts in Claude Code.
 
 Each title strip starts with the kind menu, which turns the pane into another kind in place
-(asking first when a scratch pad has text or a terminal is running a command), and ends with
+(asking first when a scratch pad or Database pane has text or a terminal is running a command), and ends with
 collapse, zoom, and close buttons, in that order. The close button closes the pane as Ctrl+W
 does. Right-click a title strip for the same actions, plus **Move to new tab** (see
 [Tabs](#tabs)) and, on a terminal, **New pin** (see [Pins](#pins)).
@@ -851,10 +852,10 @@ highlighted, or the Files or Git pane it would bring forward, or a note that it 
 when there is no room. Like the other sections it can be dragged elsewhere or turned off; it does
 not collapse.
 
-Ctrl+Shift+L (the `openLaunch` action) opens the same choices, plus Containers and Ports, as a
+Ctrl+Shift+L (the `openLaunch` action) opens the same choices, plus Containers, Database, and Ports, as a
 menu over the focused pane, outlined in your accent color with the rest of the window dimmed:
 press a letter (**t** Terminal, **g** Git, **f** Files, **o** Ship, **s** Search, **c**
-Containers, **r** Ports, **b** Local Browser, **p** Scratch), or use the arrows and Enter, with the same preview as you
+Containers, **d** Database, **r** Ports, **b** Local Browser, **p** Scratch), or use the arrows and Enter, with the same preview as you
 move. Containers appears once Docker or Podman is installed. While Launch is turned
 off, a **+** button at the far left of the top bar drops this menu. Ctrl+Shift+X (the `openEditor`
 action) opens the focused pane's repo in your editor directly, or its folder outside a repo.
@@ -1152,6 +1153,61 @@ except the terminal's copy and paste, which the page keeps. A page keeps its sta
 where you scrolled) while its tab is hidden, the pane is collapsed, or another pane is zoomed. The
 page, drawer, and device size are restored on relaunch; a pane closed on its start page reopens on
 it.
+
+## Database pane
+
+A **Database** pane runs SQL against a saved database beside your terminals, to check what a
+migration did or what a failing test saw. It opens SQLite files; PostgreSQL, SQL Server, and MySQL
+are not supported. Open one from Launch (Ctrl+Shift+L, then **d**), from the kind menu at the left
+of any title strip, or with the `openDatabase` action, which has no default key (bind one in
+Settings or the Shortcuts tab). Each pane is its own connection and query, so two can sit side by
+side, and opening one always makes a new pane.
+
+The toolbar has a connection picker, **New**, **Edit**, **Connect** (**Disconnect** while
+connected), **Run**, and **Cancel**. **New** asks for a name and a SQLite file (**Browse** picks it)
+and offers **Read only**, which opens the file so it cannot be changed, a **Tag** (dev, test, or
+prod), and a **Color**; **Test** opens the file and reports the SQLite version. The tag, or the
+color when you set one, draws a band across the top of the pane's title strip (green for dev,
+amber for test, red for prod), so a pane on the wrong database is hard to miss. Connections are
+saved in `connections.json` beside the settings file, shared by every pane, and hold no
+passwords. The pane connects when you pick a connection, and again on relaunch.
+
+Type SQL in the editor and press:
+
+- **Ctrl+Enter** or **F5** to run the selection, or with none the statement the cursor is in
+  (statements end at a `;`)
+- **Ctrl+Shift+Enter**, or the **Run** button, to run everything in the editor
+- **Esc** to cancel a running query
+
+Several statements run in order; the script stops at its first error, and the word where SQLite
+reports it is underlined in the editor. Transactions carry across runs in the same pane, and an
+"In transaction" marker shows while one is open. The editor's text is saved as you type and comes
+back on relaunch.
+
+Each statement that returns rows gets a result tab, beside a **Messages** tab with notices such as
+"3 rows affected", errors, and how long the run took. A result shows as a **Grid** or as **JSON**
+(an array of objects); the toggle is per result. In the grid:
+
+- Click a header to sort the fetched rows (ascending, descending, then back to the original
+  order), and drag its edge to resize the column. Sorting is local, so it reorders only the rows
+  fetched, and a note says so.
+- Click a cell, drag or Shift+click a range, or use the arrow keys. **Ctrl+C** copies the
+  selection as tab-separated text, which pastes into a spreadsheet, and **Ctrl+Shift+C** adds the
+  column names. **Ctrl+A** selects every fetched cell.
+- Double-click a cell, or press **Enter** on it, to read its whole value, formatted when it is
+  JSON, with a **Copy** button. Long text and binary values are cut in the grid (binary shows as
+  hex), and the viewer loads the whole value.
+- `NULL` is drawn apart from an empty string.
+
+The footer shows the row count, "more available" when rows remain, and the run's time. A result
+reads 1,000 rows at first; **Fetch more** reads the next 1,000. Only a script's last result can
+fetch more, since the connection holds its place for that one. Set the page size, the most rows
+kept for the viewer, and a query timeout in the Database section of Settings
+(`database.rowLimit`, `database.maxRows`, and `database.queryTimeoutSeconds`).
+
+Ctrl+W on a pane whose editor has text asks first, since closing deletes the query; closing a
+tab lists such panes too, and the kind menu asks before replacing one. A layout opens its Database
+panes with the same connection and an empty editor.
 
 ## Codex, Copilot, and local AI models (preview)
 

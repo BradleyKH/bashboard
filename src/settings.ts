@@ -118,6 +118,11 @@ export interface Settings {
     reloadOnChange: boolean;
   };
   /**
+   * Database pane limits: `rowLimit` rows per page (1 to 100000), `maxRows` per query (1 to 1000000),
+   * `queryTimeoutSeconds` before a running query is cancelled (0 means none).
+   */
+  database: { rowLimit: number; maxRows: number; queryTimeoutSeconds: number };
+  /**
    * Linux only; other OSes ignore it (docs/settings.md). The core reads `disableDmabufRenderer` once
    * at launch and `allowFileCredentials` on each token save; the Accounts tab sets the latter.
    */
@@ -181,6 +186,7 @@ export const DEFAULT_SETTINGS: Settings = {
     cdnHosts: ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'unpkg.com', 'fonts.googleapis.com', 'fonts.gstatic.com'],
     reloadOnChange: true,
   },
+  database: { rowLimit: 1000, maxRows: 100000, queryTimeoutSeconds: 0 },
   linux: { disableDmabufRenderer: 'auto', allowFileCredentials: false },
   keybindings: DEFAULT_KEYBINDINGS,
 };

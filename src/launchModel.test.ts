@@ -20,12 +20,12 @@ describe('launchOptions', () => {
 describe('launchMenuOptions', () => {
   it('adds Containers and Ports to the row options, in kind menu order', () => {
     expect(launchMenuOptions(GIT).map((o) => o.kind)).toEqual([
-      'terminal', 'containers', 'files', 'git', 'browser', 'ports', 'scratch', 'search', 'ship',
+      'terminal', 'containers', 'database', 'files', 'git', 'browser', 'ports', 'scratch', 'search', 'ship',
     ]);
   });
 
   it('keeps Containers and Ports outside a git repo', () => {
-    expect(launchMenuOptions(NO_GIT).map((o) => o.kind)).toEqual(['terminal', 'containers', 'files', 'browser', 'ports', 'scratch', 'search']);
+    expect(launchMenuOptions(NO_GIT).map((o) => o.kind)).toEqual(['terminal', 'containers', 'database', 'files', 'browser', 'ports', 'scratch', 'search']);
   });
 
   it('drops Containers while no container engine is installed', () => {
@@ -74,9 +74,9 @@ describe('launchMenuItems local models', () => {
   const labels = (e: ReturnType<typeof launchMenuItems>) => e.map((x) => ('label' in x ? x.label : ''));
 
   it('adds nothing without local state or without models', () => {
-    expect(launchMenuItems(GIT, noop, noop)).toHaveLength(9);
-    expect(launchMenuItems(GIT, noop, noop, { agents: ['claude'], models: [], onRun: noop })).toHaveLength(9);
-    expect(launchMenuItems(GIT, noop, noop, { agents: [], models: ['m'], onRun: noop })).toHaveLength(9);
+    expect(launchMenuItems(GIT, noop, noop)).toHaveLength(10);
+    expect(launchMenuItems(GIT, noop, noop, { agents: ['claude'], models: [], onRun: noop })).toHaveLength(10);
+    expect(launchMenuItems(GIT, noop, noop, { agents: [], models: ['m'], onRun: noop })).toHaveLength(10);
   });
 
   it('adds one submenu per agent listing the models, running the command', () => {

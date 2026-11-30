@@ -48,6 +48,7 @@ export type Action =
   | { type: 'newTab' }
   | { type: 'newScratch' }
   | { type: 'openFiles' }
+  | { type: 'openDatabase' }
   | { type: 'openGit' }
   | { type: 'openSearch' }
   | { type: 'openEditor' }

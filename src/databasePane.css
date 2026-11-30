@@ -1,0 +1,193 @@
+/* The Database pane (docs/design/database.md section 4.33). */
+
+.db-body {
+  --db-border: rgba(255, 255, 255, 0.1);
+  --db-hover: rgba(255, 255, 255, 0.06);
+
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+  font: 12px system-ui, sans-serif;
+  color: var(--content-fg);
+}
+
+.db-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--db-border);
+}
+
+.db-picker {
+  flex: 0 1 auto;
+  min-width: 100px;
+  max-width: 260px;
+}
+
+.db-btn,
+.db-tab {
+  padding: 0 6px;
+  border: 1px solid var(--db-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--content-muted);
+  font: 11px system-ui, sans-serif;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.db-btn:hover:not(:disabled),
+.db-tab:hover {
+  background: var(--db-hover);
+  border-color: var(--accent);
+  color: var(--content-fg);
+}
+
+.db-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.db-btn[hidden],
+.db-txn[hidden],
+.db-lock[hidden],
+.db-mode[hidden] {
+  display: none;
+}
+
+.db-txn {
+  padding: 0 6px;
+  border: 1px solid var(--system-warn);
+  border-radius: 999px;
+  color: var(--system-warn);
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.db-lock {
+  display: inline-flex;
+  color: var(--content-muted);
+}
+
+.db-lock svg {
+  width: 14px;
+  height: 14px;
+}
+
+.db-split {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-editor {
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.db-divider {
+  flex: none;
+  height: 5px;
+  cursor: row-resize;
+  border-top: 1px solid var(--db-border);
+  touch-action: none;
+}
+
+.db-divider:hover,
+.db-divider.dragging {
+  background: color-mix(in srgb, var(--accent) 40%, transparent);
+}
+
+.db-results {
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-results-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--db-border);
+}
+
+.db-tabs {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.db-mode {
+  flex: none;
+  display: flex;
+  gap: 2px;
+}
+
+.db-tab.active {
+  border-color: var(--accent);
+  color: var(--content-fg);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.db-panels {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.db-panel[hidden],
+.db-messages[hidden] {
+  display: none;
+}
+
+.db-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 8px;
+  outline: none;
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.db-message.error {
+  color: var(--system-error);
+}
+
+.db-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-top: 1px solid var(--db-border);
+  color: var(--content-muted);
+  font-size: 11px;
+}
+
+.db-footer-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

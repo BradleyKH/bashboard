@@ -95,7 +95,7 @@ export interface WorkspaceHooks {
   newTabDropAt?: (x: number, y: number) => DOMRect | null;
   /** Asks before closing a tab whose `busy` panes would lose work; true closes it. */
   onConfirmCloseTab?: (tabId: string, busy: PaneCardInput[]) => Promise<boolean>;
-  /** Asks before Ctrl+W closes a scratch pad that has text; true closes it. */
+  /** Asks before Ctrl+W closes a scratch pad or query that has text; true closes it. */
   onConfirmClosePane?: (paneId: string) => Promise<boolean>;
   /** Asks before the kind menu replaces a busy terminal or a pad with text; true replaces it. */
   onConfirmReplace?: (paneId: string, kind: PaneKind) => Promise<boolean>;
@@ -209,5 +209,7 @@ export type PaneSpec =
   | { kind: 'search'; root: string; query?: string; options?: SearchOptions }
   | { kind: 'containers' }
   | { kind: 'ports' }
+  /** No `queryId` starts a fresh query pad. */
+  | { kind: 'database'; connectionId?: string | null; queryId?: string | null; divider?: number }
   /** No `url` opens the start page. */
   | { kind: 'browser'; url?: string | null; devtools?: Partial<DevtoolsState>; device?: string };

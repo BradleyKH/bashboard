@@ -225,6 +225,9 @@ Run through this in a `pnpm tauri dev` session or the built app:
   confirm WebView2 does not take Ctrl+Tab
 - Alt+Shift+T opens the shell picker
 - Ctrl+Shift+S opens a scratch pad, and Ctrl+Enter in it sends to the tab's last terminal
+- in a Database pane's editor, Ctrl+Enter and F5 run the selection or statement at the cursor,
+  Ctrl+Shift+Enter runs everything, and Esc cancels a running query; confirm WebView2 does not
+  take F5 or Ctrl+Enter
 - Ctrl+Shift+E opens a Files pane at the focused pane's repo root, or focuses the tab's existing
   one for that repo
 - Ctrl+Shift+G opens a Git pane at the focused pane's repo root, or focuses the tab's

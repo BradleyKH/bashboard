@@ -1,0 +1,226 @@
+/* The Database pane's result grid and cell viewer (docs/design/database.md section 4.33). */
+
+.result-grid {
+  --grid-border: rgba(255, 255, 255, 0.1);
+  --grid-head-bg: rgba(6, 12, 18, 0.92);
+  --grid-selected: color-mix(in srgb, var(--accent) 22%, transparent);
+
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  outline: none;
+  font: 12px ui-monospace, Consolas, monospace;
+  color: var(--content-fg);
+}
+
+.result-grid.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.result-grid-sort-note {
+  flex: none;
+  padding: 2px 8px;
+  font: 11px system-ui, sans-serif;
+  color: var(--content-muted);
+  border-bottom: 1px solid var(--grid-border);
+}
+
+.result-grid-sort-note[hidden] {
+  display: none;
+}
+
+.result-grid-viewport {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.result-grid-content {
+  position: relative;
+  min-width: 100%;
+}
+
+/* Sticky, so it scrolls sideways with the cells but stays put vertically. */
+.result-grid-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--grid-head-bg);
+  border-bottom: 1px solid var(--grid-border);
+  box-sizing: border-box;
+}
+
+.result-grid-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 8px;
+  border-right: 1px solid var(--grid-border);
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+
+.result-grid-head:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.result-grid-head-name,
+.result-grid-head-type {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-grid-head-name {
+  color: #eef3f5;
+  font-weight: 600;
+}
+
+.result-grid-head-type {
+  font-size: 10px;
+  color: var(--content-faint);
+}
+
+.result-grid-head-sort {
+  color: var(--accent);
+}
+
+.result-grid-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 1;
+}
+
+.result-grid-resize:hover {
+  background: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
+.result-grid-body {
+  position: absolute;
+  inset: 0;
+  user-select: none;
+}
+
+.result-grid-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.result-grid-row:hover .result-grid-cell {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.result-grid-cell {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  padding: 0 8px;
+  line-height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--grid-border);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.result-grid-cell.is-number {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* NULL reads as a marker, not as the text "NULL". */
+.result-grid-cell.is-null {
+  color: var(--content-faint);
+  font-style: italic;
+  font-size: 11px;
+}
+
+/* An empty string draws a faint pair of quotes so it does not look like a missing value. */
+.result-grid-cell.is-empty::before {
+  content: '\'\'';
+  color: var(--content-faint);
+  opacity: 0.6;
+}
+
+.result-grid-cell.is-bool {
+  color: var(--accent);
+}
+
+/* A value cut for size: a corner mark, with the full value in the cell viewer. */
+.result-grid-cell.is-cut {
+  padding-right: 14px;
+}
+
+.result-grid-cell.is-cut::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 7px 7px 0;
+  border-color: transparent var(--system-warn, #e0b050) transparent transparent;
+}
+
+.result-grid .result-grid-row .result-grid-cell.is-selected {
+  background: var(--grid-selected);
+}
+
+.result-grid-cell.is-focus {
+  outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: -1px;
+}
+
+.result-grid:focus .result-grid-cell.is-focus {
+  outline-color: var(--accent);
+}
+
+/* The cell viewer; the box itself is a .hook-dialog. */
+.cell-viewer {
+  width: min(760px, 90vw);
+  max-height: 76vh;
+}
+
+.cell-viewer-meta {
+  font-size: 11px;
+}
+
+.cell-viewer-body {
+  flex: 1 1 auto;
+  min-height: 60px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.25);
+  color: #eef3f5;
+  font: 12px ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  outline: none;
+}
+
+.cell-viewer-body:focus {
+  border-color: var(--accent);
+}
+
+.cell-viewer-body.cell-viewer-null {
+  color: var(--content-faint);
+  font-style: italic;
+}

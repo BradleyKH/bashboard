@@ -496,6 +496,21 @@ Settings tab.
 }
 ```
 
+## Database
+
+`database.rowLimit` (default 1000, 1 to 100000) is the number of rows the Database pane reads from
+a result before stopping, and the number each **Fetch more** reads. `database.maxRows` (default
+100000, 1 to 1000000) is the most rows of a result the core keeps so the cell viewer can show a
+full value; rows past it still show in the grid, but the viewer can then show only the kept part of a
+long text or binary value.
+`database.queryTimeoutSeconds` (default 0, whole seconds) cancels a query that runs longer than
+that; 0 never cancels one. All three apply to the next run or fetch and are in the Database
+section of the Settings tab.
+
+```jsonc
+"database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0 }
+```
+
 ## Local Browser
 
 The Local Browser exists only on Windows. On macOS and Linux these settings have no effect and the
@@ -580,10 +595,11 @@ go and how `bb auth` decides. It has no field in the Settings tab, and other OSe
 
 ## Other files
 
-Bashboard also keeps `favorites.json`, `layouts.json`, `repos.json`, `pins.json`, and
-`workspace.json` next to `settings.json`. Bashboard rewrites `workspace.json` itself (version 3,
-holding every tab); `favorites.json`, `layouts.json`, `repos.json`, and `pins.json` are plain JSON
-you can edit by hand, and the panel updates when you save them.
+Bashboard also keeps `favorites.json`, `layouts.json`, `repos.json`, `pins.json`,
+`connections.json`, and `workspace.json` next to `settings.json`. Bashboard rewrites
+`workspace.json` itself (version 3, holding every tab); `favorites.json`, `layouts.json`,
+`repos.json`, `pins.json`, and `connections.json` (the Database pane's saved connections, which
+hold no passwords) are plain JSON you can edit by hand, and the panel updates when you save them.
 
 The default keys are in [docs/design/keys.md](design/keys.md) section 4.5, and the schema in
 [docs/design/data.md](design/data.md) section 8.
