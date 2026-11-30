@@ -94,6 +94,7 @@ the same folder, and Alt+Shift+D splits it along its longer side. A plain split 
 shell; Alt+Shift+T asks which shell to split with (see
 [PowerShell, Windows PowerShell, and Command Prompt](setup.md#powershell-windows-powershell-and-command-prompt)).
 A pane too small to split shows a toast instead. Alt+Arrow moves focus to the neighboring pane,
+Ctrl+Alt+Right and Ctrl+Alt+Left to the next and previous one in reading order, and
 Alt+Shift+Arrow moves the focused pane's border, and Ctrl+W closes it. Closing a tab's last pane
 closes the tab, and closing the window's last pane closes the window. F11 toggles full screen.
 
@@ -118,8 +119,11 @@ focused pane, whatever its kind, and the same again restores the layout. The zoo
 appears when the tab has two or more expanded panes, and it pulses while a hidden pane in the
 zoomed tab needs attention. Hidden panes keep their state, and terminals release their WebGL
 contexts until the zoom ends. Zoom is per tab and is not saved. Splitting, closing, collapsing,
-docking, expanding, or moving focus ends the zoom; moving focus ends it and then moves focus as
-usual. Resizing does nothing while zoomed, and a tab with one pane cannot zoom.
+docking, or expanding ends the zoom, and so does Alt+Arrow, which then moves focus as usual.
+Ctrl+Alt+Right and Ctrl+Alt+Left move focus to the next and previous pane in reading order,
+wrapping, and in a zoomed tab the zoom follows focus, so the tab stays zoomed on the new pane.
+The zoom button on a zoomed pane shows its place among the tab's panes, such as 2/4. Resizing
+does nothing while zoomed, and a tab with one pane cannot zoom.
 
 Drag a title strip, a card, or a favorite or recent folder over a pane to dock it: each edge
 splits that pane on that side, and the center swaps two terminals (a favorite or recent folder
@@ -1398,8 +1402,9 @@ first hook.
 Ctrl+Shift+N jumps to the next thing that needs you, across all tabs, in the order of the
 dashboard's Needs you list: waiting terminals first, oldest first, then failed terminals and
 broken branches and pull requests, then finished terminals, approved pull requests, review
-requests, and a sign-in. It switches to a terminal's tab, expands a collapsed card, and ends a zoom
-in the way; for a branch or pull request it opens the repo in a Ship pane, and for a sign-in the
+requests, and a sign-in. It switches to a terminal's tab and expands a collapsed card (which ends
+that tab's zoom); when the terminal is hidden by a zoom, the zoom moves to it and the tab stays
+zoomed. For a branch or pull request it opens the repo in a Ship pane, and for a sign-in the
 Accounts tab. Rows you hid are skipped. Repeated presses walk the list. Set `needsYou.walkAll` to
 `false` to visit only terminals. When nothing needs you, it cycles through the terminals running an
 agent session (Claude Code, Codex, or Copilot) instead.
@@ -1703,6 +1708,7 @@ The splits and pane keys follow iTerm2.
 | Split auto, split with a chosen shell | Alt+Shift+D, Alt+Shift+T | Cmd+Option+D, Cmd+Option+T |
 | Close pane | Ctrl+W | Cmd+W |
 | Move focus | Alt+Arrow | Cmd+Option+Arrow |
+| Next pane, previous pane | Ctrl+Alt+Right, Ctrl+Alt+Left | Cmd+], Cmd+[ |
 | Resize pane | Alt+Shift+Arrow | Cmd+Ctrl+Arrow |
 | Zoom pane | Ctrl+Shift+Z | Cmd+Shift+Enter |
 | New tab, close tab | Ctrl+Shift+T, Ctrl+Shift+W | Cmd+T, Cmd+Shift+W |

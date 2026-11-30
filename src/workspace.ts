@@ -17,6 +17,7 @@ import { forget, recentTerminal, touch } from './focusHistory';
 import { lookup, type Action } from './keymap';
 import { stableKey, type TerminalItem } from './needsYouModel';
 import { needsYouStore } from './needsYouStore';
+import { cyclePane } from './zoom';
 import { autoDir, close, computeRects, findPath, insertAtEdge, leaves, neighbor, resizePane } from './layout';
 import type { CellSize, Direction, Layout, Rect } from './layout';
 import { LiveSettings } from './liveSettings';
@@ -236,6 +237,7 @@ export class Workspace {
       scratchSavedAs: (id, path) => this.scratchSavedAs(id, path),
       split: (side) => this.split(side),
       moveFocus: (direction) => this.moveFocus(direction),
+      cyclePaneFocus: (step) => this.cyclePaneFocus(step),
       resizePane: (direction) => this.resizePane(direction),
       newTab: (cwd?: string) => this.newTab(cwd),
       switchTab: (id) => this.switchTab(id),
@@ -447,8 +449,9 @@ export class Workspace {
   /**
    * Design 4.28: goes to the next Needs you row after the current one, in any tab: the row the
    * last walk landed on while focus has not moved since, else the focused terminal. With nothing
-   * to walk it cycles the agent terminals. A hidden pane of a zoomed tab needs no explicit unzoom:
-   * focusing it changes the tab's focused pane, which drops the zoom.
+   * to walk it cycles the agent terminals. The walk never ends a zoom (design 4.2): a target
+   * hidden by its tab's zoom becomes the zoomed pane, and the tab it leaves keeps its zoom. A
+   * collapsed target is expanded, which changes its tree and so ends that tab's zoom.
    */
   nextAttention(): void {
     this.feedNeedsYou();
@@ -463,7 +466,7 @@ export class Workspace {
       this.walking = true;
       try {
         // A terminal is ours to reveal, so the walk works before main.ts sets the store's opener.
-        if (item.kind === 'terminal') this.revealPane(item.paneId);
+        if (item.kind === 'terminal') this.revealPane(item.paneId, true);
         else needsYouStore.activate(item);
       } finally {
         this.walking = false;
@@ -486,13 +489,18 @@ export class Workspace {
       return;
     }
     this.walkAt = null;
-    this.revealPane(target);
+    this.revealPane(target, true);
   }
 
-  /** Focuses the pane in whatever tab holds it, expanding it when collapsed. */
-  revealPane(paneId: string): void {
+  /**
+   * Focuses the pane in whatever tab holds it, expanding it when collapsed. With `keepZoom` (the
+   * Needs you walk), a zoomed tab moves its zoom to the pane instead of ending it.
+   */
+  revealPane(paneId: string, keepZoom = false): void {
     if (!this.paneViews.has(paneId)) return;
+    const tab = this.store.tabOf(paneId);
     if (this.store.isCollapsed(paneId)) this.expandPane(paneId);
+    else if (keepZoom && tab) this.tabView.moveZoom(tab.id, tab.tree, paneId, () => this.focusPane(paneId));
     else this.focusPane(paneId);
   }
 
@@ -984,6 +992,15 @@ export class Workspace {
     const id = neighbor(this.store.tree, this.store.focusedId, direction, this.containerRect());
     if (!id) return;
     this.setFocused(id);
+    this.paneViews.get(id)?.focus();
+  }
+
+  /** Design 4.2: focuses the next or previous expanded pane in reading order; a zoomed tab stays zoomed on it. */
+  cyclePaneFocus(step: 1 | -1): void {
+    const tree = this.store.tree;
+    const id = cyclePane(tree, this.store.focusedId, step);
+    if (id === null) return;
+    this.tabView.moveZoom(this.store.activeId, tree, id, () => this.setFocused(id));
     this.paneViews.get(id)?.focus();
   }
 

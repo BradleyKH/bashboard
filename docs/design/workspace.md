@@ -56,10 +56,19 @@ type Layout =
   focused pane, as Windows Terminal's pane zoom does, and the same again restores the layout.
   The tree is unchanged; the other panes leave the DOM as a background tab's do (4.10) and
   release their WebGL contexts. Zoom is per tab and is not saved. It ends before anything that
-  changes the tab's tree (split, close, collapse, dock, expand, opening a pane into the tab) and
-  before moving focus, which then moves as usual; resizing does nothing while zoomed. A tab with
-  one expanded pane cannot zoom. While a hidden pane in the zoomed tab is marked for attention
-  (4.7), the zoom button pulses.
+  changes the tab's tree (split, close, collapse, dock, expand, opening a pane into the tab),
+  before the directional move-focus keys, which then move focus as usual, and before revealing a
+  pane from the dashboard (a Needs you row, a pane card); resizing does nothing while zoomed. A
+  tab with one expanded pane cannot zoom. While a hidden pane in the zoomed tab is marked for
+  attention (4.7), the zoom button pulses.
+  `focusNextPane` (Ctrl+Alt+Right) and `focusPrevPane` (Ctrl+Alt+Left) move focus through the
+  tab's expanded panes in reading order, wrapping, and in a zoomed tab they move the zoom with
+  focus, so the tab stays zoomed on the new pane. The Needs you walk (Ctrl+Shift+N, 4.7) never
+  ends a zoom: when its target is a hidden pane of a zoomed tab, in the active tab or another,
+  the zoom moves to that pane, so switching to that tab shows the target zoomed, and the tab the
+  walk leaves keeps its zoom. A collapsed target is expanded, which changes the tab's tree and
+  ends that tab's zoom. A zoomed pane's zoom button shows its position among the tab's expanded
+  panes ("2/4"), with the tooltip "Pane 2 of 4, restore panes".
 
 **Duplicating the working directory.** A new pane or tab starts in the focused pane's current
 directory, read from OSC 9;9 (what Windows Terminal uses) or OSC 7 sequences that xterm.js

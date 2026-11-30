@@ -47,6 +47,20 @@ export const ACTION_REGISTRY = [
   { name: 'collapsePane', arg: 'none', label: 'Collapse pane', section: 'Panes' },
   { name: 'togglePaneZoom', arg: 'none', label: 'Zoom or unzoom pane', section: 'Panes' },
   { name: 'moveFocus', arg: 'direction', label: 'Move focus', section: 'Panes' },
+  {
+    name: 'focusNextPane',
+    arg: 'none',
+    label: 'Next pane',
+    section: 'Panes',
+    note: 'In reading order, wrapping; a zoomed tab stays zoomed on the new pane',
+  },
+  {
+    name: 'focusPrevPane',
+    arg: 'none',
+    label: 'Previous pane',
+    section: 'Panes',
+    note: 'In reading order, wrapping; a zoomed tab stays zoomed on the new pane',
+  },
   { name: 'resizePane', arg: 'direction', label: 'Resize pane', section: 'Panes' },
 
   { name: 'newTab', arg: 'none', label: 'New tab', section: 'Tabs' },

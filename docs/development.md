@@ -239,6 +239,10 @@ Run through this in a `pnpm tauri dev` session or the built app:
   highlighted entry previews where its pane will open; confirm WebView2 does not take Ctrl+Shift+L
 - Ctrl+Shift+Z zooms the focused pane, restores the layout on a second press, and does nothing
   in a tab with one pane
+- Ctrl+Alt+Left and Ctrl+Alt+Right move focus to the previous and next pane and reach the app,
+  not the graphics driver, WebView2, or xterm.js; with `BASHBOARD_KEYLOG` set, confirm bash
+  does not receive them. Some Windows machines with older Intel graphics drivers bind
+  Ctrl+Alt+Arrow to screen rotation; rebinding in the driver's hotkey settings covers it
 - Ctrl+=, Ctrl+numpad +, Ctrl+-, and Ctrl+0 change the text size; confirm WebView2 does not take
   Ctrl+=
 - in the file preview editor (Files or Search), Ctrl+Z undoes, Ctrl+Y redoes, and Tab moves focus

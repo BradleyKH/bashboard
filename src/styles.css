@@ -455,6 +455,8 @@ body.agent-glow .pane.agent-working::after {
   font: inherit;
   font-size: 13px;
   line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: pointer;
 }
 

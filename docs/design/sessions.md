@@ -606,7 +606,8 @@ means, since opening a Ship pane would otherwise lose the place. `waiting` does 
 repeated presses walk the whole list; `done` and `failed` clear on focus, so they drop out as they are
 visited, and a walk whose row left the list resumes at the row now in its place.
 
-Each row it lands on acts as clicking that row does (4.28). When the walk is empty, the chord cycles the terminals with a bound agent session (3.4)
+Each row it lands on acts as clicking that row does (4.28), except that a terminal hidden by its
+tab's zoom keeps the zoom, which moves to it (4.2). When the walk is empty, the chord cycles the terminals with a bound agent session (3.4)
 instead, in reading order within each tab (collapsed cards last) and tab order across tabs, with the
 same after-the-focused-one rule. With no agent terminals either, it shows a toast, "Nothing needs
 you, and no agent sessions are open".

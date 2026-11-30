@@ -1,5 +1,5 @@
 import type { FindBar } from './findBar';
-import { clampRatio, leaves, setRatio, type CellSize, type Rect } from './layout';
+import { clampRatio, leaves, setRatio, type CellSize, type Layout, type Rect } from './layout';
 import { LayoutView } from './layoutView';
 import type { PaneView } from './paneView';
 import type { TabState } from './tabs';
@@ -77,6 +77,8 @@ export class TabView {
     if (zoomed !== null) {
       this.view.render({ kind: 'pane', paneId: zoomed }, ctx.hosts, ctx.store.focusedId);
       const set = hidden ?? new Set<string>();
+      // A zoom moved onto a pane it had hidden (moveZoom) brings that pane back.
+      if (set.delete(zoomed)) ctx.paneViews.get(zoomed)?.setExpanded(true);
       for (const id of leaves(tree)) {
         if (id === zoomed || set.has(id)) continue;
         set.add(id);
@@ -107,6 +109,21 @@ export class TabView {
     return true;
   }
 
+  /**
+   * Design 4.2 Zoom: runs `focus`, which must make `paneId` the tab's focused pane, with the tab's
+   * zoom moved to that pane first, so a zoomed tab stays zoomed. A tab not zoomed on its current
+   * tree just runs `focus`. The render comes after `focus`, never between: render drops a zoom
+   * whose pane is not the focused one. The cache is updated first so `focusPane` sees `paneId` as
+   * the zoomed pane and keeps the zoom. A background tab is drawn when it is switched to.
+   */
+  moveZoom(tabId: string, tree: Layout | null, paneId: string, focus: () => void): void {
+    const active = tabId === this.ctx.store.activeId;
+    const moved = this.zoom.retarget(tabId, tree, paneId);
+    if (moved && active) this.zoomed = paneId;
+    focus();
+    if (moved && active) this.render();
+  }
+
   /** Ends the tab's zoom and renders. */
   endZoom(tabId: string): void {
     this.zoom.end(tabId);
@@ -126,11 +143,13 @@ export class TabView {
     const ids = leaves(tree);
     const z = this.zoomed;
     const hiddenAttention = z !== null && ids.some((o) => o !== z && this.ctx.hasAttention(o));
+    const position = z !== null ? { index: ids.indexOf(z) + 1, count: ids.length } : undefined;
     for (const id of ids) {
       this.ctx.strip(id)?.setZoom({
         available: tree.kind === 'split',
         zoomed: id === z,
         attention: id === z && hiddenAttention,
+        position,
       });
     }
   }

@@ -14,6 +14,8 @@ export type Action =
   | { type: 'splitAuto' }
   | { type: 'closePane' }
   | { type: 'moveFocus'; direction: Direction }
+  | { type: 'focusNextPane' }
+  | { type: 'focusPrevPane' }
   | { type: 'resizePane'; direction: Direction }
   | { type: 'copy' }
   | { type: 'paste' }

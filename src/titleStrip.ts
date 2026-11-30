@@ -58,6 +58,8 @@ export interface TitleStripZoomState {
    * A hidden pane in the zoomed tab is marked for attention (docs/design/workspace.md section 4.2).
    */
   attention: boolean;
+  /** The zoomed pane's place among the tab's expanded panes (index is 1-based); only shown while zoomed. */
+  position?: { index: number; count: number };
 }
 
 const DRAG_THRESHOLD_PX = 4;
@@ -200,8 +202,14 @@ export class TitleStrip {
     this.zoomButton.hidden = !state.available;
     this.zoomButton.classList.toggle('zoomed', state.zoomed);
     this.zoomButton.classList.toggle('attention', state.attention);
-    this.zoomButton.textContent = state.zoomed ? '⧉' : '⤢';
-    setHintedTitle(this.zoomButton, state.zoomed ? 'Restore panes' : 'Zoom pane', 'togglePaneZoom');
+    const place = state.zoomed ? state.position : undefined;
+    this.zoomButton.textContent = state.zoomed ? (place ? `⧉ ${place.index}/${place.count}` : '⧉') : '⤢';
+    const label = state.zoomed ? 'Restore panes' : 'Zoom pane';
+    setHintedTitle(
+      this.zoomButton,
+      place ? `Pane ${place.index} of ${place.count}, ${label.toLowerCase()}` : label,
+      'togglePaneZoom',
+    );
   }
 
   update(state: TitleStripState): void {

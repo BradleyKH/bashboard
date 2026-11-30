@@ -34,6 +34,7 @@ export interface DispatchContext {
   collapsePane(id: string): void;
   toggleZoom(): void;
   moveFocus(direction: Direction): void;
+  cyclePaneFocus(step: 1 | -1): void;
   resizePane(direction: Direction): void;
   newTab(): void;
   openPane(spec: PaneSpec, opts?: OpenPaneOptions): void;
@@ -86,6 +87,11 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
       return true;
     case 'moveFocus':
       ctx.moveFocus(action.direction);
+      return true;
+    case 'focusNextPane':
+    case 'focusPrevPane':
+      // A zoomed tab re-renders, which must not detach hosts inside xterm's key handler.
+      queueMicrotask(() => ctx.cyclePaneFocus(action.type === 'focusNextPane' ? 1 : -1));
       return true;
     case 'resizePane':
       ctx.resizePane(action.direction);

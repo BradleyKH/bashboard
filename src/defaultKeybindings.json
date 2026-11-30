@@ -9,6 +9,8 @@
   { "keys": "alt+right", "action": "moveFocus", "direction": "right" },
   { "keys": "alt+up", "action": "moveFocus", "direction": "up" },
   { "keys": "alt+down", "action": "moveFocus", "direction": "down" },
+  { "keys": "ctrl+alt+right", "action": "focusNextPane" },
+  { "keys": "ctrl+alt+left", "action": "focusPrevPane" },
   { "keys": "alt+shift+left", "action": "resizePane", "direction": "left" },
   { "keys": "alt+shift+right", "action": "resizePane", "direction": "right" },
   { "keys": "alt+shift+up", "action": "resizePane", "direction": "up" },

@@ -571,7 +571,7 @@ percent and, when known, its reset time ("Resets Fri 3:00 PM"). Ages refresh onc
 minute.
 
 Clicking a row goes to the thing. A terminal's row focuses its pane: it switches to the pane's tab, expands a collapsed card (4.3), and unzooms a zoomed tab
-(4.2). A branch's row opens that repo's Pipelines in a Ship pane, and a pull request's its Pull
+(4.2); the Ctrl+Shift+N walk lands on the row without unzooming (4.2). A branch's row opens that repo's Pipelines in a Ship pane, and a pull request's its Pull
 requests (4.20 says which pane). The sign-in row opens the Accounts tab (4.18) on the host, straight
 to the token form for Bitbucket and Azure DevOps (with the organization filled in when every such
 pin shares one). A usage row has nowhere to go, so clicking it does nothing.
@@ -580,7 +580,9 @@ pin shares one). A usage row has nowhere to go, so clicking it does nothing.
 list in place; "Show fewer" collapses it again. The choice is not saved. With nothing to act on, one
 muted row with a check icon reads "All good", so the element is never blank while enabled.
 
-**Walk.** Ctrl+Shift+N walks the list in this order (4.7 has the walk and `needsYou.walkAll`).
+**Walk.** Ctrl+Shift+N walks the list in this order (4.7 has the walk and `needsYou.walkAll`). A
+walk that lands on a hidden pane of a zoomed tab moves that tab's zoom to the pane instead of
+ending it (4.2).
 
 **Hide.** Right-clicking a row that is not a terminal offers "Hide until it changes", which removes
 it from the list, the walk, and the toasts until its state changes. A hide is keyed to the row's

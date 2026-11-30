@@ -7,6 +7,8 @@
   { "keys": "cmd+option+right", "action": "moveFocus", "direction": "right" },
   { "keys": "cmd+option+up", "action": "moveFocus", "direction": "up" },
   { "keys": "cmd+option+down", "action": "moveFocus", "direction": "down" },
+  { "keys": "cmd+]", "action": "focusNextPane" },
+  { "keys": "cmd+[", "action": "focusPrevPane" },
   { "keys": "cmd+ctrl+left", "action": "resizePane", "direction": "left" },
   { "keys": "cmd+ctrl+right", "action": "resizePane", "direction": "right" },
   { "keys": "cmd+ctrl+up", "action": "resizePane", "direction": "up" },
