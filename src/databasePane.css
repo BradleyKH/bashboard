@@ -58,6 +58,8 @@
 }
 
 .db-btn[hidden],
+.db-picker[hidden],
+.db-side[hidden],
 .db-txn[hidden],
 .db-lock[hidden],
 .db-mode[hidden] {
@@ -84,10 +86,45 @@
   height: 14px;
 }
 
+.db-tree-toggle.active {
+  border-color: var(--accent);
+  color: var(--content-fg);
+}
+
+.db-main {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.db-side {
+  flex: 0 0 220px;
+  max-width: 40%;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--db-border);
+}
+
+/* A narrow pane shows the tree over the editor, so the editor keeps its width. */
+.db-side.overlay {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(260px, 80%);
+  max-width: none;
+  background: rgba(6, 12, 18, 0.96);
+  box-shadow: 4px 0 12px rgba(0, 0, 0, 0.4);
+}
+
 .db-split {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 

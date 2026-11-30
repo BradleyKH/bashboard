@@ -1,3 +1,6 @@
+import { connectionsStore } from './connectionsStore';
+import { isSqliteFile } from './databaseDiscovery';
+import { DatabasePane } from './databasePane';
 import { samePath } from './favorites';
 import { FilesPane } from './filesPane';
 import { nameInsertText, pathInsertText, pathProfileFor, type PathProfile } from './filesRouting';
@@ -32,7 +35,7 @@ export interface PathDropContext {
  * Paths and text going into panes: the in-app path drag (docs/design/files.md section 4.12) with
  * its drop highlights, Insert path and Insert name from Files, Git, and Search panes, and a
  * scratch pad's Send (docs/design/files.md section 4.15), each into a tab's most recently
- * focused terminal.
+ * focused terminal, and a SQLite file dropped on a Database pane.
  */
 export class PathDrop {
   private readonly layer: PathDragLayer;
@@ -59,12 +62,16 @@ export class PathDrop {
     this.layer.begin(e, { paths, move });
   }
 
-  /** The expanded terminal or scratch pad in the active tab under the point, or null. */
+  /**
+   * The expanded terminal, scratch pad, or Database pane in the active tab under the point, or
+   * null. A Database pane takes any drag, since the highlight is asked without the paths; one
+   * that is not a SQLite file gets a toast on drop.
+   */
   pathTargetAt(x: number, y: number): string | null {
     const at = this.paneAtPoint(x, y);
     if (!at) return null;
     const view = this.ctx.paneViews.get(at.id);
-    return view instanceof TerminalPane || view instanceof ScratchPane ? at.id : null;
+    return view instanceof TerminalPane || view instanceof ScratchPane || view instanceof DatabasePane ? at.id : null;
   }
 
   setPathHighlight(id: string | null): void {
@@ -81,6 +88,8 @@ export class PathDrop {
    */
   async insertPaths(targetId: string, paths: string[], baseRoot?: string | null): Promise<void> {
     const { ctx } = this;
+    const db = ctx.paneViews.get(targetId);
+    if (db instanceof DatabasePane) return this.openInDatabase(targetId, db, paths);
     if (ctx.terminal(targetId)) {
       const text = await this.pathTextFor(targetId, paths, baseRoot);
       const term = ctx.terminal(targetId);
@@ -100,6 +109,25 @@ export class PathDrop {
     if (text === null) return unquotable('path');
     pad.insertAtCaret(text);
     ctx.focusPane(targetId);
+  }
+
+  /**
+   * A SQLite file dropped on a Database pane opens it there (docs/design/database.md section
+   * 4.33), through the saved connection for that path or a new one named after the file.
+   */
+  private async openInDatabase(targetId: string, pane: DatabasePane, paths: string[]): Promise<void> {
+    const path = paths.find(isSqliteFile);
+    if (!path) {
+      showToast('Only a SQLite database file (.db, .sqlite, .sqlite3, .db3) opens in a Database pane');
+      return;
+    }
+    try {
+      const conn = await connectionsStore.ensureSqlite(path);
+      pane.useConnection(conn.id);
+      this.ctx.focusPane(targetId);
+    } catch (e) {
+      showToast(`Could not open the database: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** Insert path from a Files, Git, or Search pane: into the tab's most recently focused terminal. */

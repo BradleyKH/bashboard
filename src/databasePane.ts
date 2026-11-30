@@ -8,8 +8,34 @@ import { codeColorsMode } from './code/schemes';
 import { ConnectionDialog } from './connectionDialog';
 import type { Connection, Tag } from './connectionsModel';
 import { connectionsStore } from './connectionsStore';
-import { dbCancel, dbCell, dbConnect, dbDisconnect, dbFetchMore, dbRun, queryLoad, querySave, type SessionInfo } from './databaseApi';
+import {
+  dbCancel,
+  dbCell,
+  dbDisconnect,
+  dbFetchMore,
+  dbRun,
+  dbSchema,
+  dbUseDatabase,
+  queryLoad,
+  querySave,
+  type SchemaNode,
+  type SessionInfo,
+} from './databaseApi';
 import { applyRunEvent, footerText, newRunState, toJsonView, type RunEvent, type RunState } from './databaseModel';
+import { connectWithPrompt, PasswordDeclined } from './databasePaneConnect';
+import { openExportMenu, type ExportSource } from './databasePaneExport';
+import {
+  appendPlan,
+  confirmOptionsFor,
+  databaseNames,
+  databaseSwitch,
+  fetchAllLimit,
+  generatedStatement,
+  insertTableName,
+  schemaDatabaseArg,
+} from './databasePaneModel';
+import { DatabasePicker } from './databasePicker';
+import { DatabaseSidebar } from './databaseSidebar';
 import { DebouncedSaver } from './debouncedSaver';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
@@ -21,9 +47,12 @@ import { wholeTarget } from './queryEditorModel';
 import { ResultGrid } from './resultGrid';
 import { isScratchEmpty, newScratchId, SCRATCH_SAVE_DELAY_MS } from './scratchModel';
 import type { Settings } from './settings';
+import { dialectFor, type Dialect } from './sqlDialect';
 import { textFieldOwns } from './textPaneKeys';
 import { bandColor } from './titleStrip';
 import { showToast } from './toast';
+import { confirmationsFor } from './writeClassifier';
+import { confirmWrites } from './writeConfirmDialog';
 
 /** What a Database pane keeps in the saved workspace; results are never saved. */
 export interface DatabasePaneState {
@@ -31,6 +60,10 @@ export interface DatabasePaneState {
   queryId: string;
   /** The editor's share of the editor and results height. */
   divider: number;
+  /** The database picked in the toolbar, overriding the connection's own; null or absent for the connection's. */
+  database?: string | null;
+  /** Whether the user hid the schema tree. */
+  treeCollapsed?: boolean;
 }
 
 export interface DatabasePaneOptions {
@@ -45,6 +78,8 @@ export interface DatabasePaneOptions {
   /** The connection, divider, query id, or title changed. */
   onChange: () => void;
   restore?: Partial<DatabasePaneState>;
+  /** An unsaved connection (a discovered server): the connection dialog opens prefilled with it when the pane is first shown. */
+  draft?: Connection;
 }
 
 const DIVIDER_MIN = 0.15;
@@ -65,11 +100,6 @@ interface ResultTab {
 }
 
 type Shown = { kind: 'result'; index: number } | { kind: 'messages' };
-
-/** No prompt for a password: one the core stores or remembers, Windows sign-in, a token command, or none. */
-function needsPrompt(conn: Connection): boolean {
-  return conn.auth === 'password' && !conn.savePassword;
-}
 
 function clampDivider(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.min(DIVIDER_MAX, Math.max(DIVIDER_MIN, v)) : DEFAULT_DIVIDER;
@@ -132,13 +162,25 @@ export class DatabasePane implements PaneView {
   private readonly messagesPanel: HTMLElement;
   private readonly footerTextEl: HTMLElement;
   private readonly fetchMoreBtn: HTMLButtonElement;
+  private readonly fetchAllBtn: HTMLButtonElement;
+  private readonly exportBtn: HTMLButtonElement;
   private readonly editor: QueryEditor;
+  private readonly sidebar: DatabaseSidebar;
+  private readonly dbPicker: DatabasePicker;
   private readonly saver: DebouncedSaver<string>;
   private settings: Settings;
   private connectionId: string | null;
   private divider: number;
+  /** The toolbar's database choice, passed to every connect; null for the connection's own. */
+  private database: string | null;
+  private dialect: Dialect = 'sqlite';
+  /** The connection whose tree is loaded, so a reconnect keeps the tree and another connection clears it. */
+  private treeConnectionId: string | null = null;
+  private draft: Connection | null;
   private session: SessionInfo | null = null;
   private connecting = false;
+  /** The write confirmation is open; no other run starts meanwhile. */
+  private confirming = false;
   private storeLoaded = false;
   private shown = false;
   private autoConnect: boolean;
@@ -169,6 +211,8 @@ export class DatabasePane implements PaneView {
     this.queryId = opts.restore?.queryId ?? newScratchId();
     this.connectionId = opts.restore?.connectionId ?? null;
     this.divider = clampDivider(opts.restore?.divider);
+    this.database = typeof opts.restore?.database === 'string' && opts.restore.database ? opts.restore.database : null;
+    this.draft = opts.draft ?? null;
     this.autoConnect = this.connectionId !== null;
 
     this.host.style.display = 'flex';
@@ -195,7 +239,8 @@ export class DatabasePane implements PaneView {
     this.lock.className = 'db-lock';
     this.lock.title = 'Read-only, enforced by the database';
     this.lock.append(lockIcon());
-    bar.append(this.picker, newBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.txn, this.lock);
+    this.dbPicker = new DatabasePicker((name) => void this.switchDatabase(name));
+    bar.append(this.picker, this.dbPicker.element, newBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.txn, this.lock);
 
     this.split = document.createElement('div');
     this.split.className = 'db-split';
@@ -232,8 +277,12 @@ export class DatabasePane implements PaneView {
     footer.className = 'db-footer';
     this.footerTextEl = document.createElement('span');
     this.footerTextEl.className = 'db-footer-text';
-    this.fetchMoreBtn = this.button('Fetch more', 'Fetch the next rows of this result', () => this.fetchMore());
-    footer.append(this.footerTextEl, this.fetchMoreBtn);
+    this.fetchMoreBtn = this.button('Fetch more', 'Fetch the next rows of this result', () => this.fetchMore(false));
+    this.fetchAllBtn = this.button('Fetch all', 'Fetch the rest of this result, up to database.maxRows rows', () => this.fetchMore(true));
+    this.exportBtn = this.button('Export', 'Copy or save this result as CSV, JSON, Markdown, or SQL INSERT', () =>
+      openExportMenu(this.exportBtn, () => this.exportSource()),
+    );
+    footer.append(this.footerTextEl, this.fetchMoreBtn, this.fetchAllBtn, this.exportBtn);
     results.append(head, this.panels, footer);
 
     this.editor = new QueryEditor({
@@ -250,7 +299,24 @@ export class DatabasePane implements PaneView {
     });
     this.editorBox.append(this.editor.el);
     this.split.append(this.editorBox, handle, results);
-    this.body.append(bar, this.split);
+    this.sidebar = new DatabaseSidebar({
+      collapsed: opts.restore?.treeCollapsed === true,
+      dialect: this.dialect,
+      load: (path) => this.loadSchema(path),
+      onInsert: (text) => {
+        this.editor.insert(text);
+        this.editor.focus();
+      },
+      onRun: (sql) => this.runGenerated(sql),
+      onError: (message) => showToast(message),
+      onSchemaChange: () => this.editor.setSchema(this.sidebar.tree.loadedSchema()),
+      onCollapsedChange: () => opts.onChange(),
+    });
+    bar.prepend(this.sidebar.toggle);
+    const main = document.createElement('div');
+    main.className = 'db-main';
+    main.append(this.sidebar.element, this.split);
+    this.body.append(bar, main);
     this.host.appendChild(this.body);
     this.applyDivider();
 
@@ -274,6 +340,8 @@ export class DatabasePane implements PaneView {
       this.maybeAutoConnect();
     });
 
+    this.sidebar.observe(this.body);
+    this.applyDialect();
     this.renderPicker();
     this.renderToolbar();
     this.applySettings(opts.settings);
@@ -300,7 +368,20 @@ export class DatabasePane implements PaneView {
   }
 
   savedState(): DatabasePaneState {
-    return { connectionId: this.connectionId, queryId: this.queryId, divider: this.divider };
+    return {
+      connectionId: this.connectionId,
+      queryId: this.queryId,
+      divider: this.divider,
+      database: this.database,
+      treeCollapsed: this.sidebar.collapsed,
+    };
+  }
+
+  /** Selects a saved connection and connects, as picking it does (a dropped or discovered SQLite file). */
+  useConnection(connectionId: string): void {
+    if (this.disposed) return;
+    if (connectionId !== this.connectionId) void this.pick(connectionId);
+    else if (!this.session && !this.connecting) void this.connect();
   }
 
   /** Saves pending editor text now. */
@@ -325,6 +406,9 @@ export class DatabasePane implements PaneView {
   setExpanded(expanded: boolean): void {
     if (!expanded || this.disposed) return;
     this.shown = true;
+    const draft = this.draft;
+    this.draft = null;
+    if (draft) void this.openDraft(draft);
     this.maybeAutoConnect();
   }
 
@@ -373,6 +457,7 @@ export class DatabasePane implements PaneView {
     void this.saver.flush().catch(() => undefined);
     void dbDisconnect(this.paneId).catch(() => undefined);
     this.clearTabs();
+    this.sidebar.dispose();
     this.editor.dispose();
     this.body.remove();
   }
@@ -385,16 +470,33 @@ export class DatabasePane implements PaneView {
 
   private connectionsChanged(): void {
     if (this.disposed) return;
+    this.applyDialect();
     this.renderPicker();
     this.renderToolbar();
     this.opts.onChange();
   }
 
+  /** The editor, tree, and classifier follow the connection's engine; another engine clears the tree. */
+  private applyDialect(): void {
+    const dialect = dialectFor(this.connection()?.engine ?? 'sqlite');
+    this.editor.setDialect(dialect);
+    if (dialect === this.dialect) return;
+    this.dialect = dialect;
+    this.sidebar.tree.setDialect(dialect);
+    this.resetTree();
+  }
+
+  private resetTree(): void {
+    this.treeConnectionId = null;
+    this.sidebar.tree.clear();
+    this.dbPicker.clear();
+  }
+
   private maybeAutoConnect(): void {
     if (!this.autoConnect || !this.shown || !this.storeLoaded) return;
     this.autoConnect = false;
-    const conn = this.connection();
-    if (conn && !needsPrompt(conn)) void this.connect();
+    // Quiet: a password the core remembers from earlier still connects, but nothing is asked.
+    if (this.connection()) void this.connect(false);
   }
 
   private async pick(id: string | null): Promise<void> {
@@ -403,11 +505,14 @@ export class DatabasePane implements PaneView {
     const wasConnected = this.session !== null;
     this.dropSession();
     this.connectionId = id;
+    this.database = null;
+    this.resetTree();
+    this.applyDialect();
+    this.renderPicker();
     this.renderToolbar();
     this.opts.onChange();
     if (wasConnected) await dbDisconnect(this.paneId).catch(() => undefined);
-    const conn = this.connection();
-    if (conn && !needsPrompt(conn)) await this.connect();
+    if (this.connection()) await this.connect();
   }
 
   private async newConnection(): Promise<void> {
@@ -417,6 +522,15 @@ export class DatabasePane implements PaneView {
       await this.pick(conn.id);
       this.renderPicker();
     }
+  }
+
+  /** The dialog prefilled with a discovered connection; saving it selects and connects it. */
+  private async openDraft(draft: Connection): Promise<void> {
+    // openDraft checks the draft's id against the saved ones, so the list must be in.
+    await connectionsStore.load();
+    if (this.disposed) return;
+    const saved = await new ConnectionDialog().openDraft(draft);
+    if (saved && !this.disposed) this.useConnection(saved.id);
   }
 
   private async editConnection(): Promise<void> {
@@ -440,24 +554,44 @@ export class DatabasePane implements PaneView {
     }
   }
 
-  /** True once connected. A password connection without a saved password cannot prompt yet. */
-  private async connect(): Promise<boolean> {
+  /**
+   * True once connected. With `prompt`, a missing or refused password opens the password prompt;
+   * without it (a restored pane), the pane stays unconnected and says Connect will ask.
+   */
+  private async connect(prompt = true): Promise<boolean> {
     const conn = this.connection();
     if (!conn || this.connecting) return false;
     this.connecting = true;
     const gen = ++this.runGen;
     this.renderToolbar();
+    const database = conn.engine === 'sqlite' ? null : this.database;
     try {
-      const info = await dbConnect(this.paneId, conn.id, null);
+      const info = await connectWithPrompt({
+        paneId: this.paneId,
+        conn,
+        database,
+        prompt,
+        isCurrent: () => gen === this.runGen && !this.disposed,
+      });
       if (gen !== this.runGen || this.disposed) return false;
       this.session = info;
       const where = info.database ? `${info.database}, ` : '';
       this.message(`Connected to ${conn.name} (${where}${info.serverVersion}).`);
+      this.afterConnect(conn, info);
       return true;
     } catch (e) {
       if (gen !== this.runGen || this.disposed) return false;
+      if (e instanceof PasswordDeclined) {
+        this.message(prompt ? 'Not connected: no password was given.' : `${conn.name} needs a password; Connect asks for it.`);
+        return false;
+      }
       this.message(`Could not connect to ${conn.name}: ${e}`, true);
-      if (needsPrompt(conn)) this.message('Asking for a password is not supported yet; save the password with the connection.', true);
+      if (database !== null) {
+        // A picked database that is gone would fail every connect; the next one uses the connection's own.
+        this.database = null;
+        this.opts.onChange();
+        this.message(`Connect again to use the connection's own database instead of ${database}.`);
+      }
       this.show({ kind: 'messages' });
       return false;
     } finally {
@@ -468,6 +602,61 @@ export class DatabasePane implements PaneView {
     }
   }
 
+  private afterConnect(conn: Connection, info: SessionInfo): void {
+    const current = info.databases ? info.database || null : null;
+    this.dbPicker.setCurrent(current);
+    this.sidebar.tree.setActiveDatabase(current);
+    if (this.treeConnectionId === conn.id) return;
+    this.treeConnectionId = conn.id;
+    void this.sidebar.tree.refresh();
+  }
+
+  /** One level of the tree, on the core's metadata session for the level's database, never the pane's. */
+  private async loadSchema(path: string[]): Promise<SchemaNode[]> {
+    const conn = this.connection();
+    if (!conn) return [];
+    const nodes = await dbSchema(conn.id, schemaDatabaseArg(conn.engine, path), path);
+    if (path.length === 0 && conn.id === this.connectionId && conn.engine !== 'sqlite') {
+      this.dbPicker.setNames(databaseNames(nodes));
+    }
+    return nodes;
+  }
+
+  /** The toolbar's database picker: Postgres reconnects with the override, SQL Server runs `USE`. */
+  private async switchDatabase(name: string): Promise<void> {
+    const conn = this.connection();
+    const how = conn ? databaseSwitch(conn.engine) : null;
+    if (!conn || !how || !this.session || this.running || this.fetching || this.connecting || this.confirming) {
+      this.dbPicker.revert();
+      return;
+    }
+    if (how === 'use') {
+      const gen = this.runGen;
+      try {
+        await dbUseDatabase(this.paneId, name);
+      } catch (e) {
+        if (gen !== this.runGen) return;
+        this.message(`Could not switch to ${name}: ${e}`, true);
+        this.dbPicker.revert();
+        return;
+      }
+      if (gen !== this.runGen || !this.session) return;
+      this.database = name;
+      this.session = { ...this.session, database: name };
+      this.dbPicker.setCurrent(name);
+      this.sidebar.tree.setActiveDatabase(name);
+      this.message(`Switched to ${name}.`);
+      this.opts.onChange();
+      return;
+    }
+    this.database = name;
+    this.dropSession();
+    this.renderToolbar();
+    this.opts.onChange();
+    await dbDisconnect(this.paneId).catch(() => undefined);
+    await this.connect();
+  }
+
   /** Forgets the session and any run on it; the caller closes it in the core. */
   private dropSession(): void {
     this.runGen++;
@@ -476,6 +665,7 @@ export class DatabasePane implements PaneView {
     this.running = this.fetching = false;
     this.runId = null;
     this.editor.setRunning(false);
+    this.dbPicker.setCurrent(null);
   }
 
   // ---- Running -----------------------------------------------------------------------------
@@ -486,7 +676,9 @@ export class DatabasePane implements PaneView {
   }
 
   private async run(sql: string, start: number): Promise<void> {
-    if (this.running || this.fetching || this.connecting) return;
+    if (this.running || this.fetching || this.connecting || this.confirming) return;
+    const conn = this.connection();
+    if (!conn || !(await this.confirmRun(conn, sql))) return;
     if (!this.session && !(await this.connect())) return;
     const gen = ++this.runGen;
     this.runId = null;
@@ -515,15 +707,48 @@ export class DatabasePane implements PaneView {
     }
   }
 
+  /** True when nothing needs asking, or the user chose Run in the write confirmation. */
+  private async confirmRun(conn: Connection, sql: string): Promise<boolean> {
+    const statements = confirmationsFor(sql, dialectFor(conn.engine), confirmOptionsFor(conn, this.settings.database.confirmWrites));
+    if (statements.length === 0) return true;
+    this.confirming = true;
+    this.renderToolbar();
+    try {
+      const ok = await confirmWrites({ connectionName: conn.name, tag: conn.tag, color: conn.color, statements });
+      if (this.disposed || this.connectionId !== conn.id) return false;
+      if (!ok) this.message('Not run: the write was not confirmed.');
+      return ok;
+    } finally {
+      this.confirming = false;
+      if (!this.disposed) this.renderToolbar();
+    }
+  }
+
+  /** A query from the tree (Select top, Count rows): added to the editor on its own paragraph, then run. */
+  private runGenerated(sql: string): void {
+    const text = generatedStatement(sql);
+    const plan = appendPlan(this.editor.getText(), text);
+    this.editor.insert(plan.insert, { from: plan.from, to: plan.to });
+    if (this.running || this.fetching || this.connecting || this.confirming) {
+      showToast('A query is running; the new one was added to the editor');
+      return;
+    }
+    void this.run(text, plan.start);
+  }
+
   private cancel(): void {
     if (!this.running && !this.fetching) return;
     if (this.runId) void dbCancel(this.runId).catch((e: unknown) => this.message(`Could not cancel: ${e}`, true));
     else this.cancelPending = true;
   }
 
-  private fetchMore(): void {
+  /** Fetch more reads `database.rowLimit` rows; Fetch all the rest, up to `database.maxRows` in all. */
+  private fetchMore(all: boolean): void {
     if (this.current.kind !== 'result' || !this.runId || this.running || this.fetching) return;
     const index = this.current.index;
+    const rowCount = this.state.results[index]?.rowCount ?? 0;
+    const limit = all ? fetchAllLimit(this.settings.database.maxRows, rowCount) : this.settings.database.rowLimit;
+    if (limit <= 0) return;
     const gen = this.runGen;
     this.fetching = true;
     this.cancelPending = false;
@@ -531,11 +756,24 @@ export class DatabasePane implements PaneView {
     this.editor.setRunning(true);
     this.renderToolbar();
     this.renderResults();
-    dbFetchMore(this.runId, index, this.settings.database.rowLimit).catch((e: unknown) => {
+    dbFetchMore(this.runId, index, limit).catch((e: unknown) => {
       if (gen !== this.runGen) return;
       this.message(String(e), true);
       this.finish();
     });
+  }
+
+  /** The shown result for Export; null while a run or fetch is going, since the core's copy is still growing. */
+  private exportSource(): ExportSource | null {
+    const tab = this.currentTab();
+    const result = tab ? this.state.results[tab.index] : undefined;
+    if (!tab || !result || !this.runId || this.running || this.fetching) return null;
+    return {
+      runId: this.runId,
+      resultIndex: tab.index,
+      rows: result.rowCount,
+      table: insertTableName(this.sidebar.tree.lastBrowsed()),
+    };
   }
 
   private onEvent(gen: number, ev: RunEvent): void {
@@ -697,6 +935,15 @@ export class DatabasePane implements PaneView {
     }
     this.fetchMoreBtn.hidden = !result?.more;
     this.fetchMoreBtn.disabled = busy || !this.runId;
+    const rest = result ? fetchAllLimit(this.settings.database.maxRows, result.rowCount) : 0;
+    this.fetchAllBtn.hidden = !result?.more;
+    this.fetchAllBtn.disabled = busy || !this.runId || rest <= 0;
+    this.fetchAllBtn.title =
+      rest > 0
+        ? `Fetch the rest of this result, up to ${this.settings.database.maxRows.toLocaleString()} rows in all (database.maxRows)`
+        : `This result holds database.maxRows (${this.settings.database.maxRows.toLocaleString()}) rows already`;
+    this.exportBtn.hidden = !result;
+    this.exportBtn.disabled = busy || !this.runId;
   }
 
   private message(text: string, error = false): void {
@@ -736,12 +983,13 @@ export class DatabasePane implements PaneView {
   private renderToolbar(): void {
     const conn = this.connection();
     const busy = this.running || this.fetching;
-    this.picker.disabled = busy || this.connecting;
+    this.picker.disabled = busy || this.connecting || this.confirming;
+    this.dbPicker.element.disabled = busy || this.connecting || this.confirming;
     this.editBtn.disabled = !conn;
     this.connectBtn.textContent = this.session ? 'Disconnect' : this.connecting ? 'Connecting…' : 'Connect';
     this.connectBtn.title = this.session ? 'Close this session' : 'Open a session on this connection';
-    this.connectBtn.disabled = !conn || this.connecting || busy;
-    this.runBtn.disabled = !conn || busy || this.connecting;
+    this.connectBtn.disabled = !conn || this.connecting || busy || this.confirming;
+    this.runBtn.disabled = !conn || busy || this.connecting || this.confirming;
     this.cancelBtn.disabled = !busy;
     this.txn.hidden = !this.session?.inTransaction;
     this.lock.hidden = !this.session?.readOnlyEnforced;

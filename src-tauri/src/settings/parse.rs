@@ -758,6 +758,13 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
             |v| v.as_u64().and_then(|n| u32::try_from(n).ok()),
             d.database.query_timeout_seconds,
         ),
+        confirm_writes: pick(
+            &root,
+            &["database", "confirmWrites"],
+            &mut w,
+            Value::as_bool,
+            d.database.confirm_writes,
+        ),
     };
     let local_browser = LocalBrowser {
         bookmarks: parse_bookmarks(&root, &mut w),
@@ -1168,8 +1175,8 @@ mod tests {
 
     #[test]
     fn database_values_parse_and_out_of_range_values_fall_back_with_a_warning() {
-        let (s, w) = parse_settings(r#"{ "database": { "rowLimit": 500, "maxRows": 2000, "queryTimeoutSeconds": 30 } }"#);
-        assert_eq!(s.database, Database { row_limit: 500, max_rows: 2000, query_timeout_seconds: 30 });
+        let (s, w) = parse_settings(r#"{ "database": { "rowLimit": 500, "maxRows": 2000, "queryTimeoutSeconds": 30, "confirmWrites": false } }"#);
+        assert_eq!(s.database, Database { row_limit: 500, max_rows: 2000, query_timeout_seconds: 30, confirm_writes: false });
         assert!(w.is_empty(), "{w:?}");
         let d = Settings::default().database;
         for bad in ["0", "100001", "-1", "1.5", "\"1000\""] {
@@ -1186,6 +1193,11 @@ mod tests {
             let (s, w) = parse_settings(&format!(r#"{{ "database": {{ "queryTimeoutSeconds": {bad} }} }}"#));
             assert_eq!(s.database.query_timeout_seconds, d.query_timeout_seconds, "{bad}");
             assert!(w.iter().any(|m| m.starts_with("database.queryTimeoutSeconds")), "{bad}: {w:?}");
+        }
+        for bad in ["0", "1", "\"false\"", "null"] {
+            let (s, w) = parse_settings(&format!(r#"{{ "database": {{ "confirmWrites": {bad} }} }}"#));
+            assert!(s.database.confirm_writes, "{bad}");
+            assert!(w.iter().any(|m| m.starts_with("database.confirmWrites")), "{bad}: {w:?}");
         }
     }
 

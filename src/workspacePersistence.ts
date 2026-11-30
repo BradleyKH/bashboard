@@ -70,7 +70,11 @@ export function snapshot(ctx: PersistenceContext): SavedWorkspace {
     if (pane instanceof ShipPane) return { key: id, collapsed, kind: 'ship', ...pane.saved() };
     if (pane instanceof SearchPane) return { key: id, collapsed, kind: 'search', ...pane.saved() };
     if (pane instanceof ContainersPane) return { key: id, collapsed, kind: 'containers' };
-    if (pane instanceof DatabasePane) return { key: id, collapsed, kind: 'database', ...pane.savedState() };
+    if (pane instanceof DatabasePane) {
+      // The saved spec leaves `database` out for the connection's own rather than holding null.
+      const { database, ...state } = pane.savedState();
+      return { key: id, collapsed, kind: 'database', ...state, ...(database ? { database } : {}) };
+    }
     if (pane instanceof PortsPane) return { key: id, collapsed, kind: 'ports' };
     if (pane instanceof LocalBrowserPane) return { key: id, collapsed, kind: 'browser', ...pane.state() };
     return null;

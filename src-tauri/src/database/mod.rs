@@ -2,7 +2,12 @@
 //! module per engine (docs/design/database.md section 3.36).
 
 pub mod commands;
+pub mod export;
+mod postgres;
 mod sqlite;
+mod sqlserver;
+mod tls;
+mod token;
 pub mod types;
 
 use std::sync::Arc;
@@ -50,24 +55,34 @@ pub trait Session: Send + Sync {
     /// keep that cell (out of range, or past `max_rows`).
     fn cell_value(&self, result_index: usize, row: usize, col: usize) -> Option<CellValue>;
 
+    /// The children of the schema node at `path` (`[]` for the root). Blocking; the commands call
+    /// it from a blocking task, on a metadata session rather than a pane's.
+    fn schema(&self, path: &[String]) -> Result<Vec<SchemaNode>, String>;
+
+    /// Every kept row of a result of the last run, each cut value whole, for export. None when
+    /// the run has no such result.
+    fn result_snapshot(&self, result_index: usize) -> Option<ResultSnapshot>;
+
+    /// Moves the session to another database on the same server. Only SQL Server can (`USE`);
+    /// the others return an error and the commands reconnect instead.
+    fn switch_database(&self, name: &str) -> Result<(), String>;
+
     /// Closes the connection. Dropping the session does the same.
     fn close(&self);
 }
 
-/// Opens a session on a connection. `password` is used only by engines and auth modes that take
-/// one.
+/// Opens a session on a connection. `credential` is used only by engines and auth modes that take
+/// one; `database` overrides the record's.
 pub fn open_session(
     connection: &ConnectionRecord,
-    password: Option<String>,
+    credential: Option<Credential>,
+    database: Option<String>,
 ) -> Result<Box<dyn Session>, String> {
     connection.validate()?;
     match connection.engine {
-        Engine::Sqlite => {
-            let _ = password;
-            Ok(Box::new(sqlite::SqliteSession::open(connection)?))
-        }
-        Engine::Postgres | Engine::Sqlserver | Engine::Mysql => {
-            Err("This database engine is not supported yet.".into())
-        }
+        Engine::Sqlite => Ok(Box::new(sqlite::SqliteSession::open(connection)?)),
+        Engine::Postgres => postgres::open(connection, credential, database),
+        Engine::Sqlserver => sqlserver::open(connection, credential, database),
+        Engine::Mysql => Err("This database engine is not supported yet.".into()),
     }
 }

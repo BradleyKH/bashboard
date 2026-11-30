@@ -330,6 +330,7 @@ const panel = new DashboardPanel(document.getElementById('dashboard') as HTMLEle
     onGoToPane: (ptyId): void => workspace.revealPty(ptyId),
     onOpenUrl: (url) => void invoke('open_url', { url }).catch((e: unknown) => console.warn('open_url failed', e)),
     onCopy: (text, what) => void copyText(text, what),
+    onOpenDatabase: (draft): void => workspace.openDatabase({ draft }),
     onStop: (l): void => {
       const owner: string | null = l.ptyId === null ? null : workspace.titleForPty(l.ptyId);
       void stopListener(l, owner, (o) => confirmDialog.open(o), ports);

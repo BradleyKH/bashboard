@@ -1,4 +1,5 @@
 import './portsSection.css';
+import type { Connection } from './connectionsModel';
 import { openTabButton } from './openTabIcon';
 import { portMenuItems } from './portMenus';
 import { renderPortRow } from './portRow';
@@ -16,6 +17,8 @@ export interface PortsSectionCallbacks {
   onCopy(text: string, what: string): void;
   /** Ask, then stop the listener's process. */
   onStop(l: Listener): void;
+  /** Open a Database pane on this unsaved connection draft; omitted, the row offers no such item. */
+  onOpenDatabase?(draft: Connection): void;
 }
 
 /** The dashboard's Ports section: what is listening, and which pane started it (docs/design/containers.md section 4.19). */
@@ -90,6 +93,7 @@ export class PortsSection {
               onCopy: cb.onCopy,
               onGoToPane: goToPane,
               onOpenPorts: () => cb.onOpenPorts(listenerKey(l)),
+              onOpenDatabase: cb.onOpenDatabase && ((draft) => cb.onOpenDatabase?.(draft)),
               onStop: () => cb.onStop(l),
             }),
         });

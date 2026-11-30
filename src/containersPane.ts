@@ -6,6 +6,7 @@ import {
   containerStats,
   startEngine,
   stopEngine,
+  containerDbEnv,
   type Container,
   type ContainerAction,
   type ContainerStats,
@@ -20,7 +21,9 @@ import { ContainerLogs } from './containerLogs';
 import { containerUsage, renderContainerRow, updateContainerRow } from './containerRow';
 import { containerKey, engineBusyKey, renderKey } from './containersRenderKey';
 import type { ContainersStore } from './containersStore';
+import type { Connection } from './connectionsModel';
 import { copyText } from './copyText';
+import { draftForContainer } from './databaseDiscovery';
 import { containerFixPrompt } from './fixWithAgentModel';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
@@ -46,6 +49,8 @@ export interface ContainersPaneOptions {
   store: ContainersStore;
   /** The Shell button: open a terminal in this container beside the pane. */
   onShell: (container: Container) => void;
+  /** Open a Database pane on this unsaved connection draft, beside this pane. */
+  onOpenDatabase?: (draft: Connection) => void;
   /** Delivers a fix prompt for the repo at `root` to its agent terminal, opening one if needed. */
   fixWithAgent: (root: string, prompt: string, fromPaneId: string) => Promise<void>;
   /** Asks before stopping an engine. */
@@ -372,6 +377,7 @@ export class ContainersPane implements PaneView {
                 void invoke('open_url', { url }).catch((err: unknown) => console.warn('open_url failed', err)),
               onOpenLocal: this.opts.onOpenLocal,
               onCopyName: (name) => copyText(name, 'name'),
+              onOpenDatabase: this.opts.onOpenDatabase && (() => void this.openDatabase(c)),
             }),
         });
         this.rows.set(key, el);
@@ -385,6 +391,16 @@ export class ContainersPane implements PaneView {
     else this.expandedGroups.add(key);
     this.render();
     void this.pollStats();
+  }
+
+  /** The environment is read now, not when the menu opened; without it the draft keeps the image's defaults. */
+  private async openDatabase(c: Container): Promise<void> {
+    const env = await containerDbEnv(c.id).catch((err: unknown) => {
+      console.warn('container_db_env failed', err);
+      return {};
+    });
+    const draft = draftForContainer(c, env);
+    if (draft) this.opts.onOpenDatabase?.(draft);
   }
 
   private openLogs(c: Container): void {

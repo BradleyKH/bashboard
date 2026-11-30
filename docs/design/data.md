@@ -222,11 +222,13 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   `devtools`: closed, with the drawer's defaults. Its `device`: none. A Database pane's
   `connectionId` and `queryId` (the scratch id alphabet; anything else reads as null): null, so the
   pane starts with no connection and a fresh query pad; its `divider` (a finite number, kept
-  within 0.15 to 0.85 by the pane): 0.45.
+  within 0.15 to 0.85 by the pane): 0.45. Its `database` (a non-empty string of at most 256
+  characters, else absent): the connection's own database, and it is omitted from the file when
+  the pane has no choice. Its `treeCollapsed` (a boolean, else absent): false, the schema tree shown.
 
 **layouts.json.** Names are unique without regard to case. A layout holds one tab whose
 terminals carry no session ids, permission modes, scrollback ids, or ptys and whose scratch pads and Database panes have a null
-`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`); the tab's own `name` is ignored, since it takes the layout's. An
+`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`, `database`, and `treeCollapsed`); the tab's own `name` is ignored, since it takes the layout's. An
 entry whose `workspace` holds a version 1 workspace loads as that one tab.
 
 **repos.json.** Roots compare without regard to case on Windows and macOS and exactly on Linux, whose file systems tell case apart (`pathCompare.ts`). A pin's path is relative to the root, with
@@ -355,10 +357,11 @@ section keeps the file's shape with its defaults, and the rules a user does not 
     "reloadOnChange": true
   },
   // Section 3.36 and 4.33. rowLimit (1 to 100000) is the rows read per result set or fetch,
-  // maxRows (1 to 1000000) the rows a session keeps per result for the cell viewer, and
-  // queryTimeoutSeconds cancels a run after that long, 0 for never; an out-of-range value falls
-  // back to its default.
-  "database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0 },
+  // maxRows (1 to 1000000) the rows a session keeps per result for the cell viewer and export,
+  // queryTimeoutSeconds cancels a run after that long, 0 for never, and confirmWrites asks before
+  // an UPDATE or DELETE with no WHERE, DROP, TRUNCATE, or ALTER (a prod-tagged connection confirms
+  // every write regardless); an out-of-range or non-boolean value falls back to its default.
+  "database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0, "confirmWrites": true },
   // Linux only. disableDmabufRenderer is read once at launch (3.31); allowFileCredentials on
   // each token save (3.35).
   "linux": { "disableDmabufRenderer": "auto", "allowFileCredentials": false },

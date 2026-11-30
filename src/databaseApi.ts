@@ -38,15 +38,53 @@ export interface SessionInfo {
   /** Whether the session really opened read-only, as the connection asked. */
   readOnlyEnforced: boolean;
   inTransaction: boolean;
+  /** Whether the engine has a database list to pick from (Postgres and SQL Server). */
+  databases: boolean;
 }
 
-/** `password` is null to use the stored or remembered one. It never comes back from the core. */
+/** The exact rejection of `dbConnect` when the connection needs a password it does not have. */
+export const NEEDS_PASSWORD = 'bashboard:needs-password';
+
+/**
+ * The rejection of `dbConnect` when the server refused the password is this prefix, a colon, a
+ * space, and the server's message with the password removed. The core has already forgotten any
+ * in-memory copy of the password by then.
+ */
+export const AUTH_FAILED_PREFIX = 'bashboard:auth-failed';
+
+function errorText(e: unknown): string {
+  return typeof e === 'string' ? e : e instanceof Error ? e.message : String(e);
+}
+
+/** Whether a `dbConnect` rejection means "ask for the password", either none given or a wrong one. */
+export function isPasswordError(e: unknown): boolean {
+  const text = errorText(e).trim();
+  return text === NEEDS_PASSWORD || text.startsWith(AUTH_FAILED_PREFIX);
+}
+
+/** The server's message from an auth-failed rejection (empty when it gave none); null for any other error. */
+export function authFailedDetail(e: unknown): string | null {
+  const text = errorText(e).trim();
+  if (!text.startsWith(AUTH_FAILED_PREFIX)) return null;
+  return text.slice(AUTH_FAILED_PREFIX.length).replace(/^:\s*/, '');
+}
+
+/**
+ * `password` is null or absent to use the stored or remembered one; it never comes back from the
+ * core. `database` overrides the connection record's database for this session.
+ */
 export function dbConnect(
   paneId: string,
   connectionId: string,
-  password: string | null,
+  password?: string | null,
+  database?: string | null,
 ): Promise<SessionInfo> {
-  return invoke<SessionInfo>('db_connect', { paneId, connectionId, password });
+  return invoke<SessionInfo>('db_connect', {
+    paneId,
+    connectionId,
+    password: password ?? null,
+    database: database ?? null,
+  });
 }
 
 export function dbDisconnect(paneId: string): Promise<void> {
@@ -109,7 +147,71 @@ export function dbClearPassword(connectionId: string): Promise<void> {
   return invoke<void>('db_clear_password', { connectionId });
 }
 
-/** Opens the native file picker for a SQLite database; null when cancelled. */
-export function dbPickFile(current: string | null): Promise<string | null> {
-  return invoke<string | null>('db_pick_file', { current });
+/**
+ * Opens the native file picker for a SQLite database, or for any file (a CA bundle) when
+ * `any` is true; null when cancelled.
+ */
+export function dbPickFile(current: string | null, any = false): Promise<string | null> {
+  return invoke<string | null>('db_pick_file', { current, any });
+}
+
+export type SchemaKind =
+  | 'database'
+  | 'schema'
+  | 'folder'
+  | 'table'
+  | 'view'
+  | 'matview'
+  | 'function'
+  | 'procedure'
+  | 'column'
+  | 'index';
+
+/** One node of the schema tree. `path` runs from the root to the node and is what `dbSchema` takes to list its children. */
+export interface SchemaNode {
+  name: string;
+  kind: SchemaKind;
+  path: string[];
+  expandable: boolean;
+  /** A column's type or an index's columns. */
+  detail: string | null;
+  primaryKey: boolean;
+  nullable: boolean | null;
+}
+
+/**
+ * The children of the node at `path` (`[]` for the root), read on a metadata session of its own
+ * per (connection, database), never the pane's session. `database` null uses the connection's.
+ */
+export function dbSchema(
+  connectionId: string,
+  database: string | null,
+  path: string[],
+): Promise<SchemaNode[]> {
+  return invoke<SchemaNode[]>('db_schema', { connectionId, database, path });
+}
+
+export type ExportFormat = 'csv' | 'json' | 'markdown' | 'insert';
+
+/** `text` is set for the clipboard; `path` for a file (null when the save dialog was cancelled). */
+export interface ExportResult {
+  text: string | null;
+  path: string | null;
+  rows: number;
+}
+
+/** Exports one result of a run. With `toFile` the core shows the save dialog; `table` names the INSERT target. */
+export function dbExport(
+  runId: string,
+  resultIndex: number,
+  format: ExportFormat,
+  toFile: boolean,
+  table?: string | null,
+): Promise<ExportResult> {
+  return invoke<ExportResult>('db_export', { runId, resultIndex, format, toFile, table: table ?? null });
+}
+
+/** Switches a SQL Server pane's database with `USE`; a Postgres pane reconnects instead. */
+export function dbUseDatabase(paneId: string, name: string): Promise<void> {
+  return invoke<void>('db_use_database', { paneId, name });
 }

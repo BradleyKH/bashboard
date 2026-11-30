@@ -93,6 +93,8 @@ export interface FilesPaneOptions {
   onPin: (absolute: string, isDir: boolean) => void;
   /** Open a `file:///` URL in a Local Browser pane; absent where the Local Browser is unavailable. */
   onOpenLocal?: (url: string) => void;
+  /** Open a SQLite file in a Database pane beside this one; absent leaves the row item out. */
+  onOpenDatabase?: (path: string) => void;
   /** The breadcrumb's pin button on an already pinned folder; without it the button only pins. */
   onUnpin?: (absolute: string) => void;
   /** Absolute paths of the repo's pinned folders that exist. */
@@ -882,6 +884,7 @@ export class FilesPane implements PaneView {
       searchHere: (e) => this.opts.onSearchHere(pathOf(e)),
       openInEditor: (e) => this.openInEditor(pathOf(e)),
       openInLocalBrowser: this.opts.onOpenLocal && ((e) => this.openLocal(pathOf(e))),
+      openInDatabase: this.opts.onOpenDatabase && ((e) => this.opts.onOpenDatabase?.(pathOf(e))),
       copyPath: (es) => {
         if (es.length === 1) void copyPath(pathOf(es[0]));
         else void copyText(es.map((e) => copiedPathText(pathOf(e), platformOs())).join('\n'), 'paths');

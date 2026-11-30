@@ -110,3 +110,58 @@ describe('ConnectionsStore', () => {
     warn.mockRestore();
   });
 });
+
+describe('ensureSqlite', () => {
+  it('returns the saved connection for a path without saving again', async () => {
+    const { be } = backend({ connections: [a] });
+    const store = new ConnectionsStore(be, () => 'linux');
+    expect(await store.ensureSqlite('C:/data/a.db')).toEqual(a);
+    expect(be.save).not.toHaveBeenCalled();
+  });
+
+  it('saves a new connection named after the file', async () => {
+    const { be } = backend({ connections: [a] });
+    const store = new ConnectionsStore(be, () => 'linux');
+    const conn = await store.ensureSqlite('/home/me/notes.sqlite3');
+    expect(conn).toMatchObject({ engine: 'sqlite', name: 'notes.sqlite3', path: '/home/me/notes.sqlite3' });
+    expect(be.save).toHaveBeenCalledWith([a, conn]);
+    expect(store.get(conn.id)).toEqual(conn);
+  });
+
+  it('matches paths case-insensitively on Windows only', async () => {
+    const win = backend({ connections: [a] });
+    const store = new ConnectionsStore(win.be, () => 'windows');
+    expect(await store.ensureSqlite('c:\\DATA\\A.db')).toEqual(a);
+    expect(win.be.save).not.toHaveBeenCalled();
+
+    const lin = backend({ connections: [a] });
+    const other = new ConnectionsStore(lin.be, () => 'linux');
+    const conn = await other.ensureSqlite('c:/DATA/A.db');
+    expect(conn.id).not.toBe(a.id);
+  });
+
+  it('ignores a server connection that happens to share a path field', async () => {
+    const pgConn: Connection = { ...a, id: 'p', engine: 'postgres', host: 'h' };
+    const { be } = backend({ connections: [pgConn] });
+    const store = new ConnectionsStore(be, () => 'linux');
+    const conn = await store.ensureSqlite('C:/data/a.db');
+    expect(conn.id).not.toBe('p');
+  });
+
+  it('saves one connection when the same file is ensured twice at once', async () => {
+    const { be } = backend({ connections: [] });
+    const store = new ConnectionsStore(be, () => 'linux');
+    const [x, y] = await Promise.all([store.ensureSqlite('/d/x.db'), store.ensureSqlite('/d/x.db')]);
+    expect(x.id).toBe(y.id);
+    expect(be.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects when the save fails and still serves the next call', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue(undefined);
+    const { be } = backend({ connections: [] }, { save });
+    const store = new ConnectionsStore(be, () => 'linux');
+    await expect(store.ensureSqlite('/d/x.db')).rejects.toThrow('disk full');
+    expect(store.list()).toEqual([]);
+    await expect(store.ensureSqlite('/d/x.db')).resolves.toMatchObject({ path: '/d/x.db' });
+  });
+});

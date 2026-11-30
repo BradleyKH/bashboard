@@ -158,8 +158,8 @@ untracked work together:
 - Tests, lockfiles, and generated files are left out of `lines`, `added`, `removed`, and `files`
   and tallied in `excludedLines` and `excludedFiles` instead. A path is excluded, ignoring case,
   when any folder in it is named `test`, `tests`, `__tests__`, `spec`, `testdata`, or `fixtures`;
-  when its name has a `.test.` or `.spec.` or `_test.` marker with text on both sides, or is
-  `test_*.py`; when it is a lockfile: `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`,
+  when its name has a `.test.`, `.spec.`, `_test.`, or `_tests.` marker with text on both sides,
+  or is `test_*.py` or `tests.rs`; when it is a lockfile: `pnpm-lock.yaml`, `package-lock.json`, `yarn.lock`,
   `bun.lock`, `bun.lockb`, `Cargo.lock`, `poetry.lock`, `uv.lock`, `Pipfile.lock`,
   `Gemfile.lock`, `go.sum`, `composer.lock`, `packages.lock.json` (NuGet), `Package.resolved`
   (SwiftPM), `pubspec.lock`, `mix.lock`, or `flake.lock`; or when it is generated:

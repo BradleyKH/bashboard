@@ -1,0 +1,52 @@
+/* The write confirmation popup (docs/design/database.md section 4.33); the box is a .hook-dialog
+   and the statements reuse .hook-dialog-json. */
+
+.write-confirm-dialog {
+  width: min(560px, 90vw);
+  overflow: hidden;
+}
+
+/* The connection's band color, across the top edge like the pane's title strip band. */
+.write-confirm-band {
+  height: 4px;
+  margin: -12px -12px 0;
+  flex: none;
+}
+
+.write-confirm-band[hidden] {
+  display: none;
+}
+
+.write-confirm-connection strong {
+  color: #eef3f5;
+}
+
+.write-confirm-tag {
+  margin-left: 2px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.write-confirm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.write-confirm-reason {
+  margin-bottom: 3px;
+  color: #e58a7a;
+}
+
+.write-confirm-sql {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.write-confirm-note {
+  flex: none;
+}

@@ -500,15 +500,20 @@ Settings tab.
 
 `database.rowLimit` (default 1000, 1 to 100000) is the number of rows the Database pane reads from
 a result before stopping, and the number each **Fetch more** reads. `database.maxRows` (default
-100000, 1 to 1000000) is the most rows of a result the core keeps so the cell viewer can show a
-full value; rows past it still show in the grid, but the viewer can then show only the kept part of a
-long text or binary value.
+100000, 1 to 1000000) is the most rows of a result the core keeps, so the cell viewer can show a
+full value and **Export** can write every kept row, and the most **Fetch all** reads; rows past it
+still show in the grid, but the viewer can then show only the kept part of a long text or binary
+value.
 `database.queryTimeoutSeconds` (default 0, whole seconds) cancels a query that runs longer than
-that; 0 never cancels one. All three apply to the next run or fetch and are in the Database
-section of the Settings tab.
+that; 0 never cancels one.
+`database.confirmWrites` (default `true`) makes the pane ask before it runs an `UPDATE` or
+`DELETE` with no `WHERE`, or a `DROP`, `TRUNCATE`, or `ALTER`. A connection tagged `prod` asks
+before every write, and so does a read-only SQL Server connection, whatever this says. A value that
+is not `true` or `false` reads as `true`, with a warning.
+All four apply to the next run or fetch and are in the Database section of the Settings tab.
 
 ```jsonc
-"database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0 }
+"database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0, "confirmWrites": true }
 ```
 
 ## Local Browser

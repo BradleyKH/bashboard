@@ -393,6 +393,9 @@ pub struct Database {
     pub max_rows: u32,
     /// Seconds before a running query is cancelled; 0 means no timeout.
     pub query_timeout_seconds: u32,
+    /// Ask before running UPDATE or DELETE without a WHERE, DROP, TRUNCATE, or ALTER. Production
+    /// connections confirm those regardless of this setting.
+    pub confirm_writes: bool,
 }
 
 /// Inclusive bounds for `database.rowLimit`.
@@ -543,7 +546,7 @@ impl Default for Settings {
                 pinned_repos: Vec::new(),
                 cli_writes: false,
             },
-            database: Database { row_limit: 1000, max_rows: 100_000, query_timeout_seconds: 0 },
+            database: Database { row_limit: 1000, max_rows: 100_000, query_timeout_seconds: 0, confirm_writes: true },
             local_browser: LocalBrowser {
                 bookmarks: Vec::new(),
                 home_url: String::new(),

@@ -12,7 +12,7 @@ import { nextTab, tabAt } from './tabs';
 import type { TabStore } from './tabStore';
 import { showToast } from './toast';
 import type { SearchOptions } from './searchOptions';
-import type { Edge, OpenPaneOptions, PaneSpec, WorkspaceHooks } from './workspaceTypes';
+import type { Edge, OpenDatabaseOptions, OpenPaneOptions, PaneSpec, WorkspaceHooks } from './workspaceTypes';
 
 /** The workspace operations that bound actions run. */
 export interface DispatchContext {
@@ -37,6 +37,7 @@ export interface DispatchContext {
   resizePane(direction: Direction): void;
   newTab(): void;
   openPane(spec: PaneSpec, opts?: OpenPaneOptions): void;
+  openDatabase(opts?: OpenDatabaseOptions): void;
   showFiles(req: FilesRequest, opts?: OpenPaneOptions): void;
   showGit(root: string, opts?: OpenPaneOptions): void;
   showSearch(root: string, query?: string, opts?: OpenPaneOptions, options?: SearchOptions): void;
@@ -172,7 +173,7 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
       queueMicrotask(() => ctx.openPane({ kind: 'scratch' }));
       return true;
     case 'openDatabase':
-      queueMicrotask(() => ctx.openPane({ kind: 'database' }));
+      queueMicrotask(() => ctx.openDatabase());
       return true;
     case 'openFiles':
       queueMicrotask(() => void openFilesForFocused(ctx));

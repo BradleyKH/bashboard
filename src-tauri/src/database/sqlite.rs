@@ -15,8 +15,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Rows, Statement};
 
 use super::{
-    Cell, CellValue, Column, ConnectionRecord, CutValue, EventSink, Interrupter, RunEvent,
-    RunOptions, Session, SessionInfo,
+    Cell, CellValue, Column, ConnectionRecord, CutValue, EventSink, FullCell, Interrupter,
+    ResultSnapshot, RunEvent, RunOptions, SchemaKind, SchemaNode, Session, SessionInfo,
 };
 
 /// An open cursor nobody fetches from is closed after this long, releasing its read lock.
@@ -30,6 +30,7 @@ const MAX_SAFE_INTEGER: u64 = 1 << 53;
 enum Command {
     Run { script: String, options: RunOptions, sink: EventSink },
     FetchMore { result_index: usize, limit: usize, sink: EventSink },
+    Schema { path: Vec<String>, reply: Sender<Result<Vec<SchemaNode>, String>> },
     Close,
 }
 
@@ -40,6 +41,7 @@ enum Full {
 }
 
 struct KeptResult {
+    columns: Vec<Column>,
     rows: Vec<Vec<Cell>>,
     full: HashMap<(usize, usize), Full>,
 }
@@ -107,6 +109,7 @@ impl SqliteSession {
                 database: "main".into(),
                 read_only_enforced: connection.read_only,
                 in_transaction: false,
+                databases: false,
             },
             shared,
             interrupter,
@@ -160,6 +163,42 @@ impl Session for SqliteSession {
         })
     }
 
+    fn schema(&self, path: &[String]) -> Result<Vec<SchemaNode>, String> {
+        let (reply, answer) = mpsc::channel();
+        self.send(Command::Schema { path: path.to_vec(), reply })?;
+        answer.recv().map_err(|_| "The database session is closed.".to_string())?
+    }
+
+    fn result_snapshot(&self, result_index: usize) -> Option<ResultSnapshot> {
+        let results = lock_results(&self.shared);
+        let kept = results.get(result_index)?;
+        let rows = kept
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(c, cell)| match (cell, kept.full.get(&(r, c))) {
+                        (_, Some(Full::Text(text))) => FullCell::Text(text.clone()),
+                        (_, Some(Full::Binary(bytes))) => FullCell::Binary(bytes.clone()),
+                        (Cell::Null, None) => FullCell::Null,
+                        (Cell::Bool(b), None) => FullCell::Bool(*b),
+                        (Cell::Number(n), None) => FullCell::Number(*n),
+                        (Cell::Text(text), None) => FullCell::Text(text.clone()),
+                        // A cut cell with no kept full value is a blob whose hex is whole.
+                        (Cell::Cut(cut), None) => FullCell::Binary(unhex(&cut.cut)),
+                    })
+                    .collect()
+            })
+            .collect();
+        Some(ResultSnapshot { columns: kept.columns.clone(), rows })
+    }
+
+    fn switch_database(&self, _name: &str) -> Result<(), String> {
+        Err("A SQLite connection has no other database to switch to.".into())
+    }
+
     fn close(&self) {
         self.interrupter.handle.interrupt();
         let _ = self.tx.send(Command::Close);
@@ -189,6 +228,9 @@ fn worker(conn: Connection, rx: Receiver<Command>, shared: Arc<Shared>) {
             }
             Command::FetchMore { result_index, sink, .. } => {
                 cursor_gone(&conn, &shared, result_index, sink);
+            }
+            Command::Schema { path, reply } => {
+                let _ = reply.send(schema(&conn, &path));
             }
         }
     }
@@ -251,8 +293,9 @@ fn run_script(
 
         let index = next_index;
         next_index += 1;
-        sink(RunEvent::ResultStart { result_index: index, columns: describe(&stmt) });
-        lock_results(shared).push(KeptResult { rows: Vec::new(), full: HashMap::new() });
+        let columns = describe(&stmt);
+        sink(RunEvent::ResultStart { result_index: index, columns: columns.clone() });
+        lock_results(shared).push(KeptResult { columns, rows: Vec::new(), full: HashMap::new() });
         let mut cursor = Cursor { index, read: 0, max_rows: options.max_rows, lookahead: None };
         let mut rows = stmt.raw_query();
         match read_rows(&mut rows, &mut cursor, options.limit, &mut sink, shared) {
@@ -325,6 +368,10 @@ fn hold(
                         return None;
                     }
                 }
+            }
+            // Answered in place: reading the catalog does not disturb the open cursor.
+            Ok(Command::Schema { path, reply }) => {
+                let _ = reply.send(schema(conn, &path));
             }
             Ok(other) => return Some(other),
             Err(RecvTimeoutError::Timeout) => return None,
@@ -477,6 +524,122 @@ fn hex(bytes: &[u8]) -> String {
         out.push(DIGITS[(b & 0xf) as usize] as char);
     }
     out
+}
+
+fn unhex(digits: &str) -> Vec<u8> {
+    digits
+        .as_bytes()
+        .chunks_exact(2)
+        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect()
+}
+
+const TABLES: &str = "Tables";
+const VIEWS: &str = "Views";
+const INDEXES: &str = "Indexes";
+
+/// The children of a schema tree node. The root holds main's folders and then one `database`
+/// node per attached database, which holds the same folders. A folder name in first place means
+/// main, so an attached database named like a folder is shadowed.
+fn schema(conn: &Connection, path: &[String]) -> Result<Vec<SchemaNode>, String> {
+    let (database, rest) = match path.first().map(String::as_str) {
+        None => return root_nodes(conn),
+        Some(TABLES | VIEWS | INDEXES) => ("main", path),
+        Some(name) => (name, &path[1..]),
+    };
+    match rest {
+        [] => Ok(folders(path)),
+        [folder] if folder == TABLES => objects(conn, database, "table", SchemaKind::Table, path),
+        [folder] if folder == VIEWS => objects(conn, database, "view", SchemaKind::View, path),
+        [folder] if folder == INDEXES => indexes(conn, database, path),
+        [folder, object] if folder == TABLES || folder == VIEWS => columns(conn, database, object, path),
+        _ => Err("That schema item does not exist.".into()),
+    }
+}
+
+fn root_nodes(conn: &Connection) -> Result<Vec<SchemaNode>, String> {
+    let mut nodes = folders(&[]);
+    // seq 0 is main and 1 is temp; the rest are attached.
+    let attached = query_strings(conn, "SELECT name FROM pragma_database_list WHERE seq > 1 ORDER BY seq", [])?;
+    nodes.extend(attached.into_iter().map(|name| node(&[], name, SchemaKind::Database, true)));
+    Ok(nodes)
+}
+
+fn folders(parent: &[String]) -> Vec<SchemaNode> {
+    [TABLES, VIEWS, INDEXES]
+        .into_iter()
+        .map(|name| node(parent, name.to_string(), SchemaKind::Folder, true))
+        .collect()
+}
+
+fn node(parent: &[String], name: String, kind: SchemaKind, expandable: bool) -> SchemaNode {
+    let mut path = parent.to_vec();
+    path.push(name.clone());
+    SchemaNode { name, kind, path, expandable, detail: None, primary_key: false, nullable: None }
+}
+
+fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+fn query_strings<P: rusqlite::Params>(conn: &Connection, sql: &str, params: P) -> Result<Vec<String>, String> {
+    let run = || -> rusqlite::Result<Vec<String>> {
+        let mut stmt = conn.prepare(sql)?;
+        let names = stmt.query_map(params, |row| row.get::<_, String>(0))?;
+        names.collect()
+    };
+    run().map_err(|e| describe_error(&e))
+}
+
+fn objects(
+    conn: &Connection,
+    database: &str,
+    object_type: &str,
+    kind: SchemaKind,
+    parent: &[String],
+) -> Result<Vec<SchemaNode>, String> {
+    let sql = format!(
+        "SELECT name FROM {}.sqlite_schema WHERE type = ?1 AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+        quote(database)
+    );
+    let names = query_strings(conn, &sql, [object_type])?;
+    Ok(names.into_iter().map(|name| node(parent, name, kind, true)).collect())
+}
+
+fn indexes(conn: &Connection, database: &str, parent: &[String]) -> Result<Vec<SchemaNode>, String> {
+    let sql = format!("SELECT name FROM {}.sqlite_schema WHERE type = 'index' ORDER BY name", quote(database));
+    query_strings(conn, &sql, [])?
+        .into_iter()
+        .map(|name| {
+            let columns = query_strings(
+                conn,
+                "SELECT coalesce(name, '<expression>') FROM pragma_index_info(?1, ?2) ORDER BY seqno",
+                [name.as_str(), database],
+            )?;
+            let mut index = node(parent, name, SchemaKind::Index, false);
+            index.detail = Some(columns.join(", "));
+            Ok(index)
+        })
+        .collect()
+}
+
+fn columns(conn: &Connection, database: &str, object: &str, parent: &[String]) -> Result<Vec<SchemaNode>, String> {
+    let run = || -> rusqlite::Result<Vec<(String, String, bool, i64)>> {
+        let mut stmt = conn.prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info(?1, ?2) ORDER BY cid")?;
+        let rows = stmt.query_map([object, database], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+        rows.collect()
+    };
+    let rows = run().map_err(|e| describe_error(&e))?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, type_name, not_null, pk)| {
+            let mut column = node(parent, name, SchemaKind::Column, false);
+            column.detail = (!type_name.is_empty()).then_some(type_name);
+            column.primary_key = pk > 0;
+            column.nullable = Some(!not_null);
+            column
+        })
+        .collect())
 }
 
 fn describe(stmt: &Statement) -> Vec<Column> {
@@ -693,7 +856,7 @@ mod tests {
     #[test]
     fn converts_each_value_type() {
         let db = temp_db("types", "CREATE TABLE t (i INTEGER, r REAL, s TEXT, b BLOB, n TEXT);");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let events = run(
             &*session,
             "INSERT INTO t VALUES (9007199254740993, 1.5, 'hi', randomblob(300), NULL);
@@ -732,7 +895,7 @@ mod tests {
     #[test]
     fn cuts_long_text_and_keeps_the_whole_value() {
         let db = temp_db("longtext", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let events = run(&*session, "SELECT 'é' || printf('%.70000c', 'x') AS long;", OPTIONS);
         match &rows_of(&events, 0)[0][0] {
             Cell::Cut(cut) => {
@@ -748,7 +911,7 @@ mod tests {
     #[test]
     fn two_statements_give_two_results_and_updates_report_rows_affected() {
         let db = temp_db("multi", "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1), (2), (3);");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let events = run(
             &*session,
             "SELECT a FROM t; SELECT count(*) FROM t; UPDATE t SET a = a + 1 WHERE a > 1; CREATE TABLE u (b);",
@@ -769,7 +932,7 @@ mod tests {
     #[test]
     fn stops_at_the_limit_and_fetches_more_to_the_end() {
         let db = temp_db("limit", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 450) SELECT x FROM c;";
         let events = run(&*session, sql, RunOptions { limit: 200, max_rows: 300 });
         assert_eq!(rows_of(&events, 0).len(), 200);
@@ -798,7 +961,7 @@ mod tests {
     #[test]
     fn an_exact_limit_reports_no_more() {
         let db = temp_db("exact", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let events = run(&*session, "SELECT 1 UNION ALL SELECT 2;", RunOptions { limit: 2, max_rows: 10 });
         assert!(events.contains(&RunEvent::ResultEnd { result_index: 0, row_count: 2, more: false }));
     }
@@ -806,7 +969,7 @@ mod tests {
     #[test]
     fn a_limited_result_before_another_statement_ends_and_the_script_continues() {
         let db = temp_db("midlimit", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let events = run(
             &*session,
             "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3; SELECT 'next';",
@@ -819,7 +982,7 @@ mod tests {
     #[test]
     fn interrupt_stops_a_query_that_would_run_forever() {
         let db = temp_db("interrupt", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         let interrupter = session.interrupter();
         let (sink, rx) = sink();
         session
@@ -841,7 +1004,7 @@ mod tests {
     #[test]
     fn read_only_refuses_writes() {
         let db = temp_db("readonly", "CREATE TABLE t (a);");
-        let session = open_session(&record(&db, true), None).unwrap();
+        let session = open_session(&record(&db, true), None, None).unwrap();
         assert!(session.info().read_only_enforced);
         let errs = errors(&run(&*session, "INSERT INTO t VALUES (1);", OPTIONS));
         assert_eq!(errs.len(), 1);
@@ -851,7 +1014,7 @@ mod tests {
     #[test]
     fn reports_an_open_transaction() {
         let db = temp_db("tx", "CREATE TABLE t (a);");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         assert_eq!(done(&run(&*session, "BEGIN; INSERT INTO t VALUES (1);", OPTIONS)), (true, false));
         assert!(session.in_transaction());
         assert!(session.info().in_transaction);
@@ -861,7 +1024,7 @@ mod tests {
     #[test]
     fn an_error_offset_points_into_the_second_statement() {
         let db = temp_db("offset", "");
-        let session = open_session(&record(&db, false), None).unwrap();
+        let session = open_session(&record(&db, false), None, None).unwrap();
         // The é makes byte and UTF-16 offsets differ.
         let script = "SELECT 'é';\nSELECT missing_column FROM (SELECT 1 AS a);";
         let events = run(&*session, script, OPTIONS);
@@ -882,16 +1045,129 @@ mod tests {
         let db = temp_db("missing", "");
         let mut rec = record(&db, false);
         rec.path = Some(format!("{}.nope", db.0.display()));
-        assert!(open_session(&rec, None).is_err());
+        assert!(open_session(&rec, None, None).is_err());
         assert!(!Path::new(rec.path.as_deref().unwrap()).exists());
+    }
+
+    fn names(nodes: &[SchemaNode]) -> Vec<(&str, SchemaKind)> {
+        nodes.iter().map(|n| (n.name.as_str(), n.kind)).collect()
+    }
+
+    fn path(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn schema_lists_folders_objects_columns_and_attached_databases() {
+        let db = temp_db(
+            "schema",
+            "CREATE TABLE t (a INTEGER NOT NULL, b TEXT, c, PRIMARY KEY (a, b));
+             CREATE INDEX t_c ON t (c, b);
+             CREATE VIEW v AS SELECT a, c FROM t;",
+        );
+        let other = temp_db("schema-other", "CREATE TABLE u (x REAL);");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        let attach = format!("ATTACH DATABASE '{}' AS other;", other.0.display());
+        assert!(errors(&run(&*session, &attach, OPTIONS)).is_empty());
+
+        let root = session.schema(&[]).unwrap();
+        assert_eq!(
+            names(&root),
+            vec![
+                ("Tables", SchemaKind::Folder),
+                ("Views", SchemaKind::Folder),
+                ("Indexes", SchemaKind::Folder),
+                ("other", SchemaKind::Database),
+            ]
+        );
+        assert!(root.iter().all(|n| n.expandable));
+
+        let tables = session.schema(&path(&["Tables"])).unwrap();
+        assert_eq!(names(&tables), vec![("t", SchemaKind::Table)]);
+        assert_eq!(tables[0].path, path(&["Tables", "t"]));
+
+        let columns = session.schema(&tables[0].path).unwrap();
+        let summary: Vec<_> = columns
+            .iter()
+            .map(|c| (c.name.as_str(), c.detail.as_deref(), c.primary_key, c.nullable, c.expandable))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("a", Some("INTEGER"), true, Some(false), false),
+                ("b", Some("TEXT"), true, Some(true), false),
+                ("c", None, false, Some(true), false),
+            ]
+        );
+        assert_eq!(columns[0].path, path(&["Tables", "t", "a"]));
+
+        let indexes = session.schema(&path(&["Indexes"])).unwrap();
+        let summary: Vec<_> = indexes.iter().map(|i| (i.name.as_str(), i.detail.as_deref())).collect();
+        assert_eq!(summary, vec![("sqlite_autoindex_t_1", Some("a, b")), ("t_c", Some("c, b"))]);
+        assert!(indexes.iter().all(|i| i.kind == SchemaKind::Index && !i.expandable));
+
+        let views = session.schema(&path(&["Views"])).unwrap();
+        assert_eq!(names(&views), vec![("v", SchemaKind::View)]);
+        assert_eq!(names(&session.schema(&path(&["Views", "v"])).unwrap()), vec![
+            ("a", SchemaKind::Column),
+            ("c", SchemaKind::Column)
+        ]);
+
+        let attached = session.schema(&path(&["other"])).unwrap();
+        assert_eq!(attached[0].path, path(&["other", "Tables"]));
+        let other_tables = session.schema(&path(&["other", "Tables"])).unwrap();
+        assert_eq!(names(&other_tables), vec![("u", SchemaKind::Table)]);
+        let other_columns = session.schema(&other_tables[0].path).unwrap();
+        assert_eq!(other_columns[0].detail.as_deref(), Some("REAL"));
+
+        assert!(session.schema(&path(&["Tables", "t", "a", "deeper"])).is_err());
+        assert!(session.switch_database("other").is_err());
+    }
+
+    #[test]
+    fn schema_is_answered_while_a_cursor_stays_open() {
+        let db = temp_db("schema-cursor", "CREATE TABLE t (a);");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50) SELECT x FROM c;";
+        let events = run(&*session, sql, RunOptions { limit: 10, max_rows: 100 });
+        assert!(events.contains(&RunEvent::ResultEnd { result_index: 0, row_count: 10, more: true }));
+        assert_eq!(names(&session.schema(&path(&["Tables"])).unwrap()), vec![("t", SchemaKind::Table)]);
+        let (sink, rx) = sink();
+        session.fetch_more(0, 100, sink).unwrap();
+        assert_eq!(rows_of(&collect(rx), 0).len(), 40);
+    }
+
+    #[test]
+    fn result_snapshot_restores_cut_values_whole() {
+        let db = temp_db("snapshot", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        let events = run(
+            &*session,
+            "SELECT printf('%.70000c', 'x') AS long, zeroblob(300) AS big, x'01ff' AS small,
+                    NULL AS empty, 2.5 AS num, 9007199254740993 AS huge;",
+            OPTIONS,
+        );
+        assert!(errors(&events).is_empty(), "{:?}", errors(&events));
+        assert!(matches!(rows_of(&events, 0)[0][0], Cell::Cut(_)));
+        let snapshot = session.result_snapshot(0).unwrap();
+        let names: Vec<_> = snapshot.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["long", "big", "small", "empty", "num", "huge"]);
+        let row = &snapshot.rows[0];
+        assert_eq!(row[0], FullCell::Text("x".repeat(70_000)));
+        assert_eq!(row[1], FullCell::Binary(vec![0; 300]));
+        assert_eq!(row[2], FullCell::Binary(vec![0x01, 0xff]));
+        assert_eq!(row[3], FullCell::Null);
+        assert_eq!(row[4], FullCell::Number(2.5));
+        assert_eq!(row[5], FullCell::Text("9007199254740993".into()));
+        assert!(session.result_snapshot(1).is_none());
     }
 
     #[test]
     fn other_engines_are_not_supported_yet() {
         let db = temp_db("engine", "");
         let mut rec = record(&db, false);
-        rec.engine = Engine::Postgres;
+        rec.engine = Engine::Mysql;
         rec.host = Some("localhost".into());
-        assert!(open_session(&rec, None).err().unwrap().contains("not supported yet"));
+        assert!(open_session(&rec, None, None).err().unwrap().contains("not supported yet"));
     }
 }

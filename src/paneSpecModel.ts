@@ -87,7 +87,14 @@ export function restoredSpec(
     case 'ports':
       return { kind: 'ports' };
     case 'database':
-      return { kind: 'database', connectionId: p.connectionId, queryId: p.queryId, divider: p.divider };
+      return {
+        kind: 'database',
+        connectionId: p.connectionId,
+        queryId: p.queryId,
+        divider: p.divider,
+        ...(p.database !== undefined && { database: p.database }),
+        ...(p.treeCollapsed !== undefined && { treeCollapsed: p.treeCollapsed }),
+      };
     case 'browser':
       return { kind: 'browser', url: p.url, devtools: p.devtools, device: p.device };
   }

@@ -1,0 +1,126 @@
+/* The Database pane's schema tree (docs/design/database.md section 4.33). */
+
+.schema-tree {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  font: calc(12px * var(--text-scale, 1)) system-ui, sans-serif;
+  color: var(--content-fg);
+}
+
+.schema-filter {
+  flex: none;
+  margin: 4px;
+  padding: 2px 6px;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  outline: none;
+}
+
+.schema-filter:focus {
+  border-color: var(--accent);
+}
+
+.schema-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: auto;
+  outline: none;
+}
+
+.schema-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  /* Long names scroll the list sideways instead of truncating, so a deep path stays readable. */
+  min-width: max-content;
+  padding: 2px 8px 2px calc(8px + var(--depth, 0) * 14px);
+  cursor: default;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.schema-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.schema-row.cursor {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.schema-rows:focus .schema-row.cursor {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.schema-twisty {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  line-height: 1;
+  color: var(--content-faint);
+  cursor: pointer;
+}
+
+.schema-twisty:hover {
+  color: var(--content-fg);
+}
+
+.schema-badge {
+  flex: none;
+  min-width: 18px;
+  text-align: center;
+  font-size: 0.8em;
+  line-height: 1.4;
+  color: var(--content-faint);
+}
+
+.schema-badge:empty {
+  display: none;
+}
+
+.schema-row.kind-table .schema-badge,
+.schema-row.kind-view .schema-badge,
+.schema-row.kind-matview .schema-badge {
+  color: var(--accent);
+}
+
+/* Folders are labels over their children, so they read quieter than the objects. */
+.schema-row.kind-folder .schema-name {
+  color: var(--content-muted);
+}
+
+.schema-row.active .schema-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.schema-detail {
+  flex: none;
+  margin-left: 4px;
+  color: var(--content-faint);
+}
+
+.schema-pk {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--system-warn);
+  border-radius: 3px;
+  color: var(--system-warn);
+  font-size: 0.75em;
+  line-height: 1.4;
+}
+
+.schema-note {
+  padding: 2px 8px 2px calc(8px + var(--depth, 0) * 14px + 17px);
+  color: var(--content-faint);
+  font-style: italic;
+  white-space: nowrap;
+}

@@ -1,5 +1,6 @@
+import { autocompletion } from '@codemirror/autocomplete';
 import { history, historyKeymap, indentWithTab, standardKeymap } from '@codemirror/commands';
-import { sql, SQLite } from '@codemirror/lang-sql';
+import { MSSQL, PostgreSQL, type SQLDialect, sql, SQLite } from '@codemirror/lang-sql';
 import { syntaxHighlighting } from '@codemirror/language';
 import { Annotation, Compartment, EditorState as CmState, type Extension, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap as cmKeymap, lineNumbers } from '@codemirror/view';
@@ -10,6 +11,7 @@ import { lookup, type Action, type Keymap } from './keymap';
 import { toFontFamily } from './pane';
 import { errorSpan, queryKey, runTarget, wholeTarget, type RunTarget } from './queryEditorModel';
 import type { Settings } from './settings';
+import type { Dialect } from './sqlDialect';
 import { textFieldOwns } from './textPaneKeys';
 
 export interface QueryEditorOptions {
@@ -25,6 +27,13 @@ export interface QueryEditorOptions {
   /** The user edited the text; programmatic `setText` does not call it. */
   onChange?: (text: string) => void;
 }
+
+/** What completion offers: table names mapped to their column names. */
+export interface QuerySchema {
+  tables: Record<string, string[]>;
+}
+
+const CM_DIALECTS: Record<Dialect, SQLDialect> = { sqlite: SQLite, postgres: PostgreSQL, sqlserver: MSSQL };
 
 /** Marks a transaction the owner made through `setText`, which is not an edit to report. */
 const programmatic = Annotation.define<boolean>();
@@ -59,6 +68,16 @@ const queryTheme = EditorView.theme({
   '.cm-gutters': { backgroundColor: 'rgba(0, 0, 0, 0.25)', color: 'var(--content-faint)', border: 'none' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px' },
   '.query-error': { textDecoration: 'underline wavy #e08a8a', textUnderlineOffset: '3px' },
+  // The completion list, in the context menu's colors rather than CodeMirror's light default.
+  '.cm-tooltip.cm-tooltip-autocomplete': {
+    backgroundColor: 'rgba(6, 12, 18, 0.96)',
+    color: '#d6dde2',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderRadius: '6px',
+  },
+  '.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'rgba(255, 255, 255, 0.14)', color: 'inherit' },
+  '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--accent)' },
+  '.cm-completionDetail': { color: 'var(--content-faint)' },
 });
 
 /**
@@ -70,6 +89,9 @@ export class QueryEditor {
   private readonly view: EditorView;
   private readonly opts: QueryEditorOptions;
   private readonly highlightConf = new Compartment();
+  private readonly sqlConf = new Compartment();
+  private dialect: Dialect = 'sqlite';
+  private schema: QuerySchema = { tables: {} };
   private running = false;
   private disposed = false;
 
@@ -85,7 +107,10 @@ export class QueryEditor {
       history(),
       cmKeymap.of([indentWithTab, ...standardKeymap, ...undoRedoKeys]),
       CmState.tabSize.of(4),
-      sql({ dialect: SQLite }),
+      this.sqlConf.of(this.sqlExtension()),
+      // The SQL language only supplies completion sources; this shows them, with the schema tree's
+      // loaded tables and columns from setSchema.
+      autocompletion(),
       this.highlightConf.of([]),
       lineNumbers(),
       errorField,
@@ -111,6 +136,39 @@ export class QueryEditor {
       changes: { from: 0, to: this.view.state.doc.length, insert: text },
       annotations: programmatic.of(true),
     });
+  }
+
+  /**
+   * Replaces `range` (the selection when omitted) with `text` as an edit the user could have
+   * made: undoable and reported through `onChange`, so it saves. Selects the inserted text when
+   * `select`, else puts the cursor after it.
+   */
+  insert(text: string, range?: { from: number; to: number }, select = false): void {
+    const sel = this.view.state.selection.main;
+    const from = range?.from ?? sel.from;
+    const to = range?.to ?? sel.to;
+    const end = from + text.length;
+    this.view.dispatch({
+      changes: { from, to, insert: text },
+      selection: select ? { anchor: from, head: end } : { anchor: end },
+      scrollIntoView: true,
+    });
+  }
+
+  /**
+   * Switches the language to the connection's engine: its quoting and keywords for highlighting
+   * and completion, and its statement splitting for run-at-cursor (the `GO` batch on SQL Server).
+   */
+  setDialect(dialect: Dialect): void {
+    if (dialect === this.dialect) return;
+    this.dialect = dialect;
+    this.reconfigureSql();
+  }
+
+  /** Sets the tables and columns completion offers; an empty `tables` clears them. */
+  setSchema(schema: QuerySchema): void {
+    this.schema = schema;
+    this.reconfigureSql();
   }
 
   focus(): void {
@@ -145,6 +203,19 @@ export class QueryEditor {
     this.view.requestMeasure();
     const colored = codeColorsMode(settings.codeColors.scheme) !== 'plain';
     this.view.dispatch({ effects: this.highlightConf.reconfigure(colored ? syntaxHighlighting(roleHighlighter) : []) });
+  }
+
+  private sqlExtension(): Extension {
+    // Keywords stay upper case on SQL Server only, where that is the convention for T-SQL.
+    return sql({
+      dialect: CM_DIALECTS[this.dialect],
+      schema: this.schema.tables,
+      upperCaseKeywords: this.dialect === 'sqlserver',
+    });
+  }
+
+  private reconfigureSql(): void {
+    this.view.dispatch({ effects: this.sqlConf.reconfigure(this.sqlExtension()) });
   }
 
   dispose(): void {
@@ -189,6 +260,6 @@ export class QueryEditor {
     const text = this.getText();
     if (whole) return wholeTarget(text);
     const { from, to } = this.view.state.selection.main;
-    return runTarget(text, from, to);
+    return runTarget(text, from, to, this.dialect);
   }
 }

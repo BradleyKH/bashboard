@@ -2,7 +2,7 @@
 // run covers, and the span an error offset underlines. Pure, no DOM.
 
 import { primaryOnly } from './platform';
-import { statementAt } from './databaseModel';
+import { statementAt, type Dialect } from './sqlDialect';
 
 type KeyLike = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
 type Os = Parameters<typeof primaryOnly>[1];
@@ -27,14 +27,22 @@ export interface RunTarget {
   start: number;
 }
 
-/** A selection runs as it stands; with none, the statement around the cursor. Null if nothing to run. */
-export function runTarget(text: string, from: number, to: number): RunTarget | null {
+/**
+ * A selection runs as it stands; with none, the statement (the `GO` batch on SQL Server) around
+ * the cursor. Null if nothing to run.
+ */
+export function runTarget(
+  text: string,
+  from: number,
+  to: number,
+  dialect: Dialect = 'sqlite',
+): RunTarget | null {
   if (from !== to) {
     const start = Math.min(from, to);
     const sql = text.slice(start, Math.max(from, to));
     return sql.trim() === '' ? null : { sql, start };
   }
-  const at = statementAt(text, from);
+  const at = statementAt(text, from, dialect);
   return at ? { sql: at.text, start: at.start } : null;
 }
 

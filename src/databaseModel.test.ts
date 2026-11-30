@@ -3,7 +3,6 @@ import {
   applyRunEvent,
   footerText,
   newRunState,
-  statementAt,
   toJsonView,
   toTsv,
   type Cell,
@@ -16,76 +15,6 @@ const col = (name: string, json = false): ColumnInfo => ({
   typeName: 'TEXT',
   nullable: null,
   json,
-});
-
-describe('statementAt', () => {
-  it('returns the statement holding the cursor, without its semicolon', () => {
-    const sql = 'select 1;\nselect 2;\nselect 3;';
-    expect(statementAt(sql, 12)).toEqual({ text: 'select 2', start: 10 });
-    expect(statementAt(sql, 2)).toEqual({ text: 'select 1', start: 0 });
-  });
-
-  it('keeps a semicolon inside strings, identifiers, brackets, and comments', () => {
-    const sql = [
-      "select 'a;b', \"c;d\", [e;f], `g;h`;",
-      '-- not; a split',
-      '/* nor; this */ select 2;',
-    ].join('\n');
-    expect(statementAt(sql, 5)?.text).toBe("select 'a;b', \"c;d\", [e;f], `g;h`");
-    expect(statementAt(sql, sql.length - 3)?.text).toBe(
-      '-- not; a split\n/* nor; this */ select 2',
-    );
-  });
-
-  it('treats doubled quotes as escapes', () => {
-    const sql = "select 'it''s; fine'; select 2";
-    expect(statementAt(sql, 3)?.text).toBe("select 'it''s; fine'");
-    expect(statementAt(sql, sql.length)?.text).toBe('select 2');
-  });
-
-  it('lets a cursor just after a semicolon belong to the statement it ends', () => {
-    const sql = 'select 1; select 2';
-    expect(statementAt(sql, 9)).toEqual({ text: 'select 1', start: 0 });
-    expect(statementAt(sql, 10)).toEqual({ text: 'select 2', start: 10 });
-  });
-
-  it('puts a cursor on the next line in the next statement', () => {
-    const sql = 'select 1;\n\nselect 2;';
-    expect(statementAt(sql, 10)).toEqual({ text: 'select 2', start: 11 });
-  });
-
-  it('falls back to the last statement in trailing blank space or comments', () => {
-    const sql = 'select 1;\n-- done\n  ';
-    expect(statementAt(sql, sql.length)).toEqual({ text: 'select 1', start: 0 });
-  });
-
-  it('returns null for text with no statement', () => {
-    expect(statementAt('', 0)).toBeNull();
-    expect(statementAt('  -- nothing\n/* here */ ;', 3)).toBeNull();
-  });
-
-  it('keeps a trigger body together', () => {
-    const sql =
-      'create trigger t after insert on a begin update b set n = case when 1 then 2 end; insert into c values (1); end; select 1;';
-    const hit = statementAt(sql, 10);
-    expect(hit?.text.endsWith('end')).toBe(true);
-    expect(hit?.text.startsWith('create trigger')).toBe(true);
-    expect(statementAt(sql, sql.length)?.text).toBe('select 1');
-  });
-
-  it('does not treat BEGIN TRANSACTION as a body', () => {
-    const sql = 'begin; select 1;';
-    expect(statementAt(sql, 2)?.text).toBe('begin');
-  });
-
-  it('handles an unterminated string or comment as running to the end', () => {
-    expect(statementAt("select 'oops; x", 3)?.text).toBe("select 'oops; x");
-    expect(statementAt('select 1 /* open; x', 3)?.text).toBe('select 1 /* open; x');
-  });
-
-  it('starts the statement after leading whitespace so error offsets map back', () => {
-    expect(statementAt('  \n  select 1', 5)).toEqual({ text: 'select 1', start: 5 });
-  });
 });
 
 describe('applyRunEvent', () => {

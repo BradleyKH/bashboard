@@ -158,6 +158,37 @@ describe('fileRowMenuItems Open in Local Browser', () => {
   });
 });
 
+describe('fileRowMenuItems Open in Database', () => {
+  const entry = (name: string): FileEntry => ({ name, isDir: false, size: 1, modified: 0 });
+  const withHandler = () => ({ ...rowHandlers(), openInDatabase: vi.fn() });
+
+  it('sits after Open in editor for a single SQLite file, in any case', () => {
+    for (const name of ['app.db', 'a.SQLITE', 'b.sqlite3', 'c.Db3']) {
+      const e = entry(name);
+      const ls = labels(fileRowMenuItems(e, [e], [], withHandler()));
+      expect(ls.slice(0, 3)).toEqual(['Open in editor', 'Open in Database', '-']);
+    }
+  });
+
+  it('passes the entry to the handler', () => {
+    const h = withHandler();
+    const e = entry('app.db');
+    find(fileRowMenuItems(e, [e], [], h), 'Open in Database').run();
+    expect(h.openInDatabase).toHaveBeenCalledWith(e);
+  });
+
+  it('is left out for other files, folders, several selected files, and a missing handler', () => {
+    const folder: FileEntry = { ...dir, name: 'data.db' };
+    for (const e of [file, entry('db'), entry('notes.db.txt'), folder]) {
+      expect(labels(fileRowMenuItems(e, [e], [], withHandler()))).not.toContain('Open in Database');
+    }
+    const a = entry('a.db');
+    const b = entry('b.db');
+    expect(labels(fileRowMenuItems(a, [a, b], [], withHandler()))).not.toContain('Open in Database');
+    expect(labels(fileRowMenuItems(a, [a], [], rowHandlers()))).not.toContain('Open in Database');
+  });
+});
+
 describe('fileRowMenuItems with several selected', () => {
   const other: FileEntry = { name: 'b.md', isDir: false, size: 5, modified: 0 };
 

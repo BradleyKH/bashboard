@@ -3,6 +3,7 @@ import type { PtyRef } from './savedWorkspace';
 import type { AttentionCause } from './attention';
 import type { DevtoolsState } from './browserPaneModel';
 import type { ConfirmOptions } from './confirmDialog';
+import type { Connection } from './connectionsModel';
 import type { ContainersStore } from './containersStore';
 import type { PaneCardInput } from './dashboardModel';
 import type { DockTarget } from './docking';
@@ -159,6 +160,16 @@ export interface OpenPaneOptions {
   tab?: boolean;
 }
 
+/** What a new Database pane opens on; with neither, the pane starts on its connection picker. */
+export interface OpenDatabaseOptions {
+  /** A saved connection to select and connect. */
+  connectionId?: string;
+  /** An unsaved connection to review in the connection dialog first. */
+  draft?: Connection;
+  /** Split beside this pane rather than the focused one. */
+  fromPaneId?: string;
+}
+
 export interface OpenTerminalOptions extends OpenPaneOptions {
   /** Shell profile id; omitted uses `shell.defaultProfile`. */
   profile?: string;
@@ -209,7 +220,18 @@ export type PaneSpec =
   | { kind: 'search'; root: string; query?: string; options?: SearchOptions }
   | { kind: 'containers' }
   | { kind: 'ports' }
-  /** No `queryId` starts a fresh query pad. */
-  | { kind: 'database'; connectionId?: string | null; queryId?: string | null; divider?: number }
+  /**
+   * No `queryId` starts a fresh query pad. `draft` is an unsaved connection the pane opens its
+   * dialog on (discovery); it is never saved with the workspace.
+   */
+  | {
+      kind: 'database';
+      connectionId?: string | null;
+      queryId?: string | null;
+      divider?: number;
+      database?: string | null;
+      treeCollapsed?: boolean;
+      draft?: Connection;
+    }
   /** No `url` opens the start page. */
   | { kind: 'browser'; url?: string | null; devtools?: Partial<DevtoolsState>; device?: string };

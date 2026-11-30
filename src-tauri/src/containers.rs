@@ -841,6 +841,40 @@ fn action_engine(cli: &Path, ids: &[String], verb: &str) -> Result<(), String> {
     exec(cli, &with_ids(&[verb], ids)).map(|_| ())
 }
 
+/// The only environment variables `container_db_env` reveals: enough to prefill a database
+/// connection, and never a password.
+const DB_ENV_KEYS: &[&str] = &["POSTGRES_USER", "POSTGRES_DB"];
+
+/// The allow-listed variables from `inspect` output (either engine: a JSON array whose first
+/// object holds `Config.Env` as `NAME=value` strings). Everything else, every password variable
+/// included, is dropped here so it never reaches the page.
+fn db_env_from_inspect(text: &str) -> HashMap<String, String> {
+    let root: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    root.get(0)
+        .and_then(|c| c.pointer("/Config/Env"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|entry| entry.split_once('='))
+        .filter(|(name, _)| DB_ENV_KEYS.contains(name))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// Inspects the container on whichever running engine knows it.
+fn db_env_engine(inner: &Inner, id: &str) -> Result<HashMap<String, String>, String> {
+    check_ids(&[id.to_string()])?;
+    let mut last = format!("no running engine has container {id}");
+    for slot in inner.slots().into_iter().filter(|s| s.running) {
+        match exec(&slot.cli, &["inspect", "--", id]) {
+            Ok(text) => return Ok(db_env_from_inspect(&text)),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 /// Trailing-edge debounce: each poke pushes the deadline out by the window, and `fire` reports
 /// once after the deadline passes.
 #[derive(Debug)]
@@ -1476,6 +1510,16 @@ pub async fn containers_stats(
     blocking(move || stats_engine(engine, &inner.cli(engine)?, &ids)).await
 }
 
+/// The database-related environment of a container (`DB_ENV_KEYS` only), to prefill a connection.
+#[tauri::command]
+pub async fn container_db_env(
+    state: State<'_, ContainersState>,
+    id: String,
+) -> Result<HashMap<String, String>, String> {
+    let inner = state.0.clone();
+    blocking(move || db_env_engine(&inner, &id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1804,6 +1848,34 @@ mod tests {
     }
 
     #[test]
+    fn db_env_keeps_only_the_allow_listed_names_and_never_a_password() {
+        let env = db_env_from_inspect(include_str!("../fixtures/containers/docker_inspect.json"));
+        assert_eq!(env.len(), 1);
+        assert_eq!(env["POSTGRES_DB"], "probe");
+        assert!(!env.contains_key("POSTGRES_PASSWORD"));
+
+        let all = r#"[{"Config":{"Env":[
+            "POSTGRES_USER=app","POSTGRES_PASSWORD=s3cret","POSTGRES_DB=shop",
+            "MYSQL_USER=m","MYSQL_PASSWORD=p","MYSQL_ROOT_PASSWORD=r","MYSQL_DATABASE=md",
+            "MARIADB_USER=a","MARIADB_PASSWORD=p","MARIADB_ROOT_PASSWORD=r","MARIADB_DATABASE=ad",
+            "MARIADB_ROOT_PASSWORD_HASH=h","POSTGRES_PASSWORD_FILE=/run/x","POSTGRES_DB_X=no",
+            "NOEQUALS","POSTGRES_USER_EXTRA=a=b"]}}]"#;
+        let env = db_env_from_inspect(all);
+        let mut names: Vec<_> = env.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["POSTGRES_DB", "POSTGRES_USER"]);
+        assert_eq!(env["POSTGRES_USER"], "app");
+    }
+
+    #[test]
+    fn db_env_tolerates_odd_inspect_output() {
+        assert!(db_env_from_inspect("").is_empty());
+        assert!(db_env_from_inspect("[]").is_empty());
+        assert!(db_env_from_inspect(r#"[{"Config":{"Env":null}}]"#).is_empty());
+        assert!(db_env_from_inspect(r#"[{"Config":{}}]"#).is_empty());
+    }
+
+    #[test]
     fn finds_a_program_on_the_path() {
         let dir = std::env::temp_dir().join(format!("bashboard-cli-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1826,6 +1898,38 @@ mod tests {
                 let _ = exec(self.cli, &["rm", "-f", "--", &self.name]);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "needs Docker running and the postgres:17-alpine image present"]
+    fn live_docker_db_env_drops_the_password() {
+        let cli = locate(Engine::Docker).expect("docker on PATH");
+        assert!(probe(&cli), "Docker is not running");
+        let name = format!("bashboard-test-dbenv-{}", std::process::id());
+        let _guard = Throwaway {
+            cli: &cli,
+            name: name.clone(),
+        };
+        exec(
+            &cli,
+            &[
+                "run",
+                "-d",
+                "--pull",
+                "never",
+                "--name",
+                &name,
+                "-e",
+                "POSTGRES_PASSWORD=x",
+                "-e",
+                "POSTGRES_DB=probe",
+                "postgres:17-alpine",
+            ],
+        )
+        .expect("docker run");
+        let env = db_env_from_inspect(&exec(&cli, &["inspect", "--", &name]).unwrap());
+        assert_eq!(env.len(), 1);
+        assert_eq!(env["POSTGRES_DB"], "probe");
     }
 
     #[test]

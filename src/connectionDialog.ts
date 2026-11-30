@@ -1,10 +1,67 @@
 import './commandPinDialog.css';
 import './connectionDialog.css';
-import { sqliteConnectionForPath, newConnectionId, type Connection, type Tag } from './connectionsModel';
+import { ConfirmDialog } from './confirmDialog';
+import { hasPlaceholder, presetById, presetsForEngine } from './connectionPresets';
+import {
+  authOptions,
+  defaultPort,
+  defaultTlsMode,
+  newConnectionId,
+  sqliteConnectionForPath,
+  validateConnection,
+  type Auth,
+  type Connection,
+  type ConnectionErrors,
+  type ConnectionField,
+  type Engine,
+  type Tag,
+  type TlsMode,
+} from './connectionsModel';
 import { connectionsStore, type ConnectionsStore } from './connectionsStore';
-import { dbConnect, dbDisconnect, dbPickFile } from './databaseApi';
+import {
+  NEEDS_FILE_PERMISSION,
+  NEEDS_PASSWORD,
+  authFailedDetail,
+  dbClearPassword,
+  dbConnect,
+  dbDisconnect,
+  dbPickFile,
+  dbSetPassword,
+} from './databaseApi';
+import { saveSetting } from './settings';
 
 const TAGS: readonly Tag[] = ['none', 'dev', 'test', 'prod'];
+
+const ENGINE_LABELS: Record<Engine, string> = {
+  postgres: 'PostgreSQL',
+  sqlserver: 'SQL Server',
+  sqlite: 'SQLite',
+  mysql: 'MySQL (not supported yet)',
+};
+
+const AUTH_LABELS: Record<Auth, string> = {
+  password: 'Password',
+  integrated: 'Windows authentication',
+  tokenCommand: 'Token command',
+  none: 'None',
+};
+
+const TLS_LABELS: Record<TlsMode, string> = {
+  disable: 'Disable',
+  prefer: 'Prefer (encrypt when offered, no certificate check)',
+  require: 'Require (encrypt, no certificate check)',
+  verify: 'Verify (encrypt and check the certificate)',
+};
+
+const READ_ONLY_NOTES: Record<Engine, string> = {
+  sqlite: 'Opens the file without write access.',
+  postgres: 'Sets default_transaction_read_only, which stops accidental writes but which a query can turn off.',
+  sqlserver:
+    'SQL Server has no read-only session, so this confirms every write instead. For a real guarantee, sign in with a login that has only read rights.',
+  mysql: '',
+};
+
+const FIELD_ORDER: readonly ConnectionField[] = ['name', 'path', 'host', 'port', 'user', 'auth', 'tokenCommand'];
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? '';
@@ -14,15 +71,36 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === 'string' ? e : 'unknown error';
 }
 
+function option(value: string, text: string): HTMLOptionElement {
+  const o = document.createElement('option');
+  o.value = value;
+  o.textContent = text;
+  return o;
+}
+
+function note(className = ''): HTMLParagraphElement {
+  const p = document.createElement('p');
+  p.className = `hook-dialog-line connection-dialog-note ${className}`.trim();
+  return p;
+}
+
+interface Field<C extends HTMLElement> {
+  row: HTMLElement;
+  control: C;
+}
+
 /**
  * The connection popup (docs/design/database.md section 4.33): creates or edits one saved
- * connection. This step offers SQLite only: name, file, read only, tag, and an optional color.
- * Resolves the saved connection, or null on Escape, Cancel, or an outside click.
+ * connection of any engine (docs/design/proposals/database-pane.md, "Connections"). Resolves the
+ * saved connection, or null on Escape, Cancel, or an outside click.
  *
  * Test needs the record in connections.json, since the core looks a connection up by id. So Test
  * saves the draft first, and Cancel puts the stored record back as it was (or removes it, for a
  * new one), which keeps Cancel meaning "nothing changed". Save writes the draft too, so the caller
  * need not.
+ *
+ * A typed password goes to the core only, as `dbConnect`'s argument on Test or `dbSetPassword`'s
+ * on Save with Save password checked; it is never part of the record.
  */
 export class ConnectionDialog {
   private backdrop: HTMLElement | null = null;
@@ -31,14 +109,35 @@ export class ConnectionDialog {
   /** The last Test in flight; Cancel waits for it before undoing what it saved. */
   private testing: Promise<void> = Promise.resolve();
 
+  /** New connection (SQLite to start) when `initial` is null; otherwise edits that saved connection. */
   open(initial: Connection | null, store: ConnectionsStore = connectionsStore): Promise<Connection | null> {
+    if (initial) return this.show(initial, store.get(initial.id) ?? null, true, store);
+    const blank: Connection = { ...sqliteConnectionForPath(''), id: newConnectionId(), name: '' };
+    return this.show(blank, null, false, store);
+  }
+
+  /** New connection prefilled from an unsaved `draft` (a discovered server or file). */
+  openDraft(draft: Connection, store: ConnectionsStore = connectionsStore): Promise<Connection | null> {
+    // Cancel removes a new record by id, so a draft must not reuse a saved one's.
+    const id = store.get(draft.id) ? newConnectionId() : draft.id;
+    return this.show({ ...draft, id, tls: { ...draft.tls } }, null, false, store);
+  }
+
+  private show(
+    base: Connection,
+    original: Connection | null,
+    editing: boolean,
+    store: ConnectionsStore,
+  ): Promise<Connection | null> {
     this.finish(null);
     this.restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const original = initial && store.get(initial.id);
-    const base: Connection = initial ?? { ...sqliteConnectionForPath(''), id: newConnectionId(), name: '' };
-    const isSqlite = base.engine === 'sqlite';
     let color = base.color;
     let wroteDraft = false;
+    let attempted = false;
+    // A new connection's TLS mode follows the host (loopback or not) until the user picks one.
+    let tlsTouched = editing;
+    let engine: Engine = base.engine;
+    const hadSavedPassword = !!original && original.auth === 'password' && original.savePassword;
 
     return new Promise((resolve) => {
       this.settle = resolve;
@@ -56,46 +155,115 @@ export class ConnectionDialog {
       box.className = 'hook-dialog command-pin-dialog connection-dialog';
       box.setAttribute('role', 'dialog');
       box.setAttribute('aria-modal', 'true');
+      box.noValidate = true;
 
       const title = document.createElement('h2');
-      title.textContent = initial ? 'Edit connection' : 'New connection';
+      title.textContent = editing ? 'Edit connection' : 'New connection';
 
-      // Only SQLite is editable here; a hand-written record of another engine keeps its own
-      // option so opening it does not silently turn it into SQLite.
-      const engine = this.row('Engine', 'select');
-      const option = document.createElement('option');
-      option.value = base.engine;
-      option.textContent = isSqlite ? 'SQLite' : base.engine;
-      engine.control.append(option);
-      engine.control.disabled = true;
+      const fields = document.createElement('div');
+      fields.className = 'connection-dialog-fields';
+      const errorEls: Partial<Record<ConnectionField, HTMLElement>> = {};
 
-      const name = this.row('Name', 'input');
+      // Engine. MySQL is listed only for a record that already has it, so opening one does not
+      // silently turn it into another engine.
+      const engineField = this.field('Engine', 'select');
+      const engines: Engine[] = ['postgres', 'sqlserver', 'sqlite'];
+      if (base.engine === 'mysql') engines.push('mysql');
+      for (const e of engines) engineField.control.append(option(e, ENGINE_LABELS[e]));
+      engineField.control.value = base.engine;
+
+      const name = this.field('Name', 'input', errorEls, 'name');
       name.control.value = base.name;
       name.control.placeholder = 'Shown in the pane title';
 
-      const file = this.row('File', 'input');
+      // SQLite: the file.
+      const file = this.field('File', 'input', errorEls, 'path');
       file.control.value = base.path ?? '';
       file.control.placeholder = 'C:\\data\\app.db';
       file.control.spellcheck = false;
       file.control.classList.add('command-pin-command');
-      const browse = document.createElement('button');
-      browse.type = 'button';
-      browse.textContent = 'Browse';
-      file.row.classList.add('connection-dialog-file');
-      file.row.append(browse);
+      const browse = this.browseButton(file.row);
 
+      // Servers: where and who.
+      const host = this.field('Host', 'input', errorEls, 'host');
+      host.control.value = base.host ?? '';
+      host.control.spellcheck = false;
+      const port = this.field('Port', 'input', errorEls, 'port');
+      port.control.value = base.port === undefined ? '' : String(base.port);
+      port.control.inputMode = 'numeric';
+      const hostPort = this.pair('connection-dialog-pair-port', host.row, port.row);
+
+      const database = this.field('Database', 'input');
+      database.control.value = base.database ?? '';
+      database.control.spellcheck = false;
+      const user = this.field('User', 'input', errorEls, 'user');
+      user.control.value = base.user ?? '';
+      user.control.spellcheck = false;
+      const dbUser = this.pair('', database.row, user.row);
+
+      const auth = this.field('Sign in with', 'select', errorEls, 'auth');
+
+      const password = this.field('Password', 'input');
+      password.control.type = 'password';
+      password.control.autocomplete = 'new-password';
+      const savePassword = document.createElement('input');
+      savePassword.type = 'checkbox';
+      savePassword.checked = base.savePassword;
+      const savePasswordRow = this.checkRow(savePassword, 'Save password', 'Keep the password in the credential store');
+      const passwordGroup = document.createElement('div');
+      passwordGroup.className = 'connection-dialog-group';
+      passwordGroup.append(password.row, savePasswordRow);
+
+      // Token command: an argument list run without a shell, one argument per line, so an
+      // argument with spaces needs no quoting.
+      const preset = this.field('Token command', 'select');
+      const tokenArgs = document.createElement('textarea');
+      tokenArgs.className = 'connection-dialog-args';
+      tokenArgs.rows = 4;
+      tokenArgs.spellcheck = false;
+      tokenArgs.placeholder = 'One argument per line, the program first';
+      tokenArgs.setAttribute('aria-label', 'Token command arguments');
+      tokenArgs.value = (base.tokenCommand ?? []).join('\n');
+      const tokenError = document.createElement('span');
+      tokenError.className = 'connection-dialog-error';
+      errorEls.tokenCommand = tokenError;
+      const presetNote = note();
+      const placeholderNote = note('connection-dialog-warning');
+      const tokenGroup = document.createElement('div');
+      tokenGroup.className = 'connection-dialog-group';
+      tokenGroup.append(preset.row, tokenArgs, tokenError, presetNote, placeholderNote);
+
+      // TLS.
+      const tlsMode = this.field('TLS', 'select');
+      for (const m of Object.keys(TLS_LABELS) as TlsMode[]) tlsMode.control.append(option(m, TLS_LABELS[m]));
+      tlsMode.control.value = base.tls.mode;
+      const caFile = this.field('CA file', 'input');
+      caFile.control.value = base.tls.caFile ?? '';
+      caFile.control.placeholder = 'Optional PEM bundle trusted besides the system store';
+      caFile.control.spellcheck = false;
+      caFile.control.classList.add('command-pin-command');
+      const caBrowse = this.browseButton(caFile.row);
+      const trust = document.createElement('input');
+      trust.type = 'checkbox';
+      trust.checked = base.tls.trustServerCertificate;
+      const trustRow = this.checkRow(trust, 'Trust server certificate', 'Encrypt without checking the certificate');
+      // A quiet note until the box is checked, then a warning.
+      const trustWarning = note();
+      trustWarning.textContent =
+        'Skips checking the certificate: the connection is encrypted, but anyone in between can pose as the server. Use it only for a local or test server.';
+      const tlsGroup = document.createElement('div');
+      tlsGroup.className = 'connection-dialog-group';
+      tlsGroup.append(tlsMode.row, caFile.row, trustRow, trustWarning);
+
+      // Every engine.
       const readOnly = document.createElement('input');
       readOnly.type = 'checkbox';
       readOnly.checked = base.readOnly;
-      const readOnlyRow = this.checkRow(readOnly, 'Read only', 'Open the file without write access');
+      const readOnlyRow = this.checkRow(readOnly, 'Read only', '');
+      const readOnlyNote = note();
 
-      const tag = this.row('Tag', 'select');
-      for (const t of TAGS) {
-        const o = document.createElement('option');
-        o.value = t;
-        o.textContent = t === 'none' ? 'None' : t;
-        tag.control.append(o);
-      }
+      const tag = this.field('Tag', 'select');
+      for (const t of TAGS) tag.control.append(option(t, t === 'none' ? 'None' : t));
       tag.control.value = base.tag;
 
       const colorRow = document.createElement('div');
@@ -125,6 +293,10 @@ export class ConnectionDialog {
       colorControls.className = 'connection-dialog-color-controls';
       colorControls.append(colorInput, colorClear);
       colorRow.append(colorText, colorControls);
+      const tagColor = this.pair('', tag.row, colorRow);
+
+      const mysqlNote = note('connection-dialog-warning');
+      mysqlNote.textContent = 'MySQL is not supported yet: this connection can be edited and saved, but not opened.';
 
       const status = document.createElement('p');
       status.className = 'hook-dialog-line connection-dialog-status';
@@ -145,47 +317,227 @@ export class ConnectionDialog {
       save.className = 'hook-dialog-install';
       save.textContent = 'Save';
 
+      const isServer = (): boolean => engine !== 'sqlite';
+
+      const tokenList = (): string[] =>
+        tokenArgs.value
+          .split(/\r?\n/)
+          .map((a) => a.trim())
+          .filter((a) => a !== '');
+
+      const parsedPort = (): number | undefined => {
+        const raw = port.control.value.trim();
+        // NaN reaches validateConnection, which names the field.
+        return raw === '' ? undefined : Number(raw);
+      };
+
       const draft = (): Connection => {
         const conn: Connection = {
-          ...base,
+          id: base.id,
           name: name.control.value.trim(),
+          engine,
+          auth: 'none',
+          savePassword: false,
+          tls: { ...base.tls },
           readOnly: readOnly.checked,
           tag: tag.control.value as Tag,
         };
-        if (isSqlite) conn.path = file.control.value.trim();
-        if (color === undefined) delete conn.color;
-        else conn.color = color;
+        if (!isServer()) {
+          conn.path = file.control.value.trim();
+        } else {
+          conn.auth = auth.control.value as Auth;
+          const h = host.control.value.trim();
+          if (h) conn.host = h;
+          const p = parsedPort();
+          if (p !== undefined) conn.port = p;
+          const d = database.control.value.trim();
+          if (d) conn.database = d;
+          const u = user.control.value.trim();
+          if (u && conn.auth !== 'integrated') conn.user = u;
+          conn.savePassword = conn.auth === 'password' && savePassword.checked;
+          if (conn.auth === 'tokenCommand') {
+            const args = tokenList();
+            if (args.length) conn.tokenCommand = args;
+          }
+          conn.tls = { mode: tlsMode.control.value as TlsMode, trustServerCertificate: trust.checked };
+          const ca = caFile.control.value.trim();
+          if (ca) conn.tls.caFile = ca;
+        }
+        if (color !== undefined) conn.color = color;
         return conn;
       };
-      const complete = (): boolean =>
-        name.control.value.trim() !== '' && (!isSqlite || file.control.value.trim() !== '');
-      const sync = (): void => {
-        save.disabled = !complete();
-        test.disabled = file.control.value.trim() === '' && isSqlite;
+
+      const showErrors = (errors: ConnectionErrors): void => {
+        for (const f of FIELD_ORDER) {
+          const el = errorEls[f];
+          if (!el) continue;
+          el.textContent = errors[f] ?? '';
+          el.hidden = !errors[f];
+        }
       };
-      for (const el of [name.control, file.control]) el.addEventListener('input', sync);
-      sync();
 
-      browse.addEventListener('click', () => {
-        browse.disabled = true;
-        dbPickFile(file.control.value.trim() || null)
-          .then((picked) => {
-            if (picked === null) return;
-            file.control.value = picked;
-            if (name.control.value.trim() === '') name.control.value = fileName(picked);
-            sync();
-          })
-          .catch((e: unknown) => this.report(status, `Could not open the file picker: ${message(e)}`, true))
-          .finally(() => {
-            browse.disabled = false;
-          });
+      /** The record's errors; shown once Save or Test has been tried, then kept current. */
+      const check = (): ConnectionErrors => {
+        const errors = validateConnection(draft());
+        if (attempted) showErrors(errors);
+        return errors;
+      };
+
+      const firstError = (errors: ConnectionErrors): ConnectionField | undefined =>
+        FIELD_ORDER.find((f) => errors[f] !== undefined);
+
+      const focusField = (f: ConnectionField): void => {
+        const control: Record<ConnectionField, HTMLElement> = {
+          name: name.control,
+          path: file.control,
+          host: host.control,
+          port: port.control,
+          user: user.control,
+          auth: auth.control,
+          tokenCommand: tokenArgs,
+        };
+        control[f].focus();
+      };
+
+      const fillAuth = (keep: Auth): void => {
+        const choices = authOptions(engine);
+        // Keep a record's own auth listed (Windows authentication opened on macOS) so opening
+        // it changes nothing; validation says why it cannot be saved as is.
+        auth.control.replaceChildren();
+        for (const a of choices) auth.control.append(option(a, AUTH_LABELS[a]));
+        if (!choices.includes(keep) && keep === base.auth && base.engine === engine && engine !== 'sqlite') {
+          auth.control.append(option(keep, `${AUTH_LABELS[keep]} (not available here)`));
+        }
+        const values = Array.from(auth.control.options, (o) => o.value);
+        auth.control.value = values.includes(keep) ? keep : choices[0];
+      };
+
+      const fillPresets = (): void => {
+        preset.control.replaceChildren(option('', 'Fill from a preset...'));
+        for (const p of presetsForEngine(engine)) preset.control.append(option(p.id, p.label));
+        preset.control.value = '';
+        presetNote.textContent = '';
+      };
+
+      const syncPlaceholders = (): void => {
+        const args = tokenList();
+        placeholderNote.textContent = hasPlaceholder(args)
+          ? `Replace ${args.filter((a) => /^<[a-z]+>$/.test(a)).join(', ')} before connecting.`
+          : '';
+        placeholderNote.hidden = placeholderNote.textContent === '';
+      };
+
+      const syncPasswordHint = (): void => {
+        password.control.placeholder = savePassword.checked
+          ? hadSavedPassword
+            ? 'Saved; type a new one to replace it'
+            : 'Stored in the credential store on Save'
+          : 'Used by Test only; asked for on connect';
+      };
+
+      /** Shows the fields the engine and auth use; the hidden ones keep their values. */
+      const syncVisibility = (): void => {
+        const server = isServer();
+        const a = auth.control.value as Auth;
+        file.row.hidden = server;
+        for (const el of [hostPort, dbUser, auth.row, tlsGroup]) el.hidden = !server;
+        passwordGroup.hidden = !server || a !== 'password';
+        tokenGroup.hidden = !server || a !== 'tokenCommand';
+        caFile.row.hidden = tlsMode.control.value !== 'verify';
+        trustWarning.classList.toggle('connection-dialog-warning', trust.checked);
+        user.control.disabled = a === 'integrated';
+        user.control.placeholder =
+          a === 'integrated'
+            ? 'Your Windows account'
+            : a === 'tokenCommand' && engine === 'sqlserver'
+              ? 'Optional; the token names the user'
+              : '';
+        port.control.placeholder = String(defaultPort(engine) ?? '');
+        readOnlyNote.textContent = READ_ONLY_NOTES[engine];
+        readOnlyNote.hidden = readOnlyNote.textContent === '';
+        mysqlNote.hidden = engine !== 'mysql';
+        test.disabled = engine === 'mysql';
+        syncPasswordHint();
+        syncPlaceholders();
+      };
+
+      const changed = (): void => {
+        syncVisibility();
+        check();
+      };
+
+      engineField.control.addEventListener('change', () => {
+        const previous = engine;
+        engine = engineField.control.value as Engine;
+        const raw = port.control.value.trim();
+        const oldDefault = defaultPort(previous);
+        if (raw === '' || (oldDefault !== undefined && raw === String(oldDefault))) {
+          const p = defaultPort(engine);
+          port.control.value = p === undefined ? '' : String(p);
+        }
+        // A SQLite record's auth and TLS mean nothing, so leaving SQLite starts from a password
+        // and the host's default TLS mode.
+        if (previous === 'sqlite') tlsMode.control.value = defaultTlsMode(host.control.value.trim());
+        fillAuth(previous === 'sqlite' ? 'password' : (auth.control.value as Auth));
+        fillPresets();
+        changed();
       });
+      auth.control.addEventListener('change', changed);
+      host.control.addEventListener('input', () => {
+        if (!tlsTouched) tlsMode.control.value = defaultTlsMode(host.control.value.trim());
+        changed();
+      });
+      tlsMode.control.addEventListener('change', () => {
+        tlsTouched = true;
+        changed();
+      });
+      for (const el of [name.control, file.control, port.control, user.control, database.control, tokenArgs]) {
+        el.addEventListener('input', changed);
+      }
+      for (const el of [savePassword, trust]) el.addEventListener('change', changed);
 
-      test.addEventListener('click', () => {
-        if (!complete()) {
-          this.report(status, 'Enter a name and a file first.', true);
+      preset.control.addEventListener('change', () => {
+        const p = presetById(preset.control.value);
+        if (!p) {
+          presetNote.textContent = '';
           return;
         }
+        tokenArgs.value = p.args(draft()).join('\n');
+        presetNote.textContent = p.note ?? '';
+        changed();
+      });
+
+      browse.addEventListener('click', () => {
+        this.pick(browse, status, file.control, false, (picked) => {
+          if (name.control.value.trim() === '') name.control.value = fileName(picked);
+          changed();
+        });
+      });
+      caBrowse.addEventListener('click', () => {
+        this.pick(caBrowse, status, caFile.control, true, changed);
+      });
+
+      /** Validates for Save or Test; false (with the errors shown) when the record is not ready. */
+      const ready = (): boolean => {
+        attempted = true;
+        const errors = check();
+        const first = firstError(errors);
+        if (first === undefined) return true;
+        this.report(status, 'Fix the fields marked above.', true);
+        focusField(first);
+        return false;
+      };
+
+      test.addEventListener('click', () => {
+        if (!ready()) return;
+        const args = tokenList();
+        if (auth.control.value === 'tokenCommand' && isServer() && hasPlaceholder(args)) {
+          this.report(status, 'Replace the placeholders in the token command first.', true);
+          tokenArgs.focus();
+          return;
+        }
+        const conn = draft();
+        const typed = conn.auth === 'password' && password.control.value !== '' ? password.control.value : null;
         test.disabled = true;
         save.disabled = true;
         this.report(status, 'Testing...', false);
@@ -193,11 +545,11 @@ export class ConnectionDialog {
           const paneId = `conn-test-${Math.random().toString(36).slice(2, 10)}`;
           try {
             wroteDraft = true;
-            await store.upsert(draft());
-            const info = await dbConnect(paneId, base.id, null);
+            await store.upsert(conn);
+            const info = await dbConnect(paneId, conn.id, typed);
             this.report(status, `Connected. Server version ${info.serverVersion}.`, false);
           } catch (e) {
-            this.report(status, message(e), true);
+            this.report(status, testError(e), true);
           } finally {
             await dbDisconnect(paneId).catch(() => {});
           }
@@ -205,12 +557,14 @@ export class ConnectionDialog {
         this.testing = run;
         void run.then(() => {
           if (this.backdrop !== backdrop) return;
-          sync();
+          save.disabled = false;
+          syncVisibility();
         });
       });
 
       const cancelDialog = (): void => {
         const undo = wroteDraft;
+        password.control.value = '';
         this.finish(null);
         if (!undo) return;
         void this.testing
@@ -232,32 +586,127 @@ export class ConnectionDialog {
       });
       box.addEventListener('submit', (e) => {
         e.preventDefault();
-        if (save.disabled) return;
+        if (save.disabled || !ready()) return;
         const conn = draft();
+        const typed = password.control.value;
         save.disabled = true;
+        this.report(status, 'Saving...', false);
         // Wait out a running Test so its save does not land after this one.
         void this.testing
-          .then(() => store.upsert(conn))
-          .then(() => this.finish(conn))
+          .then(async () => {
+            await store.upsert(conn);
+            wroteDraft = true;
+            if (conn.auth === 'password' && conn.savePassword) {
+              if (typed !== '' && !(await this.storePassword(conn.id, typed))) {
+                this.report(status, 'The connection was saved, but not its password.', true);
+                save.disabled = false;
+                return;
+              }
+            } else if (hadSavedPassword) {
+              // The stored password would otherwise outlive the choice not to keep one.
+              await dbClearPassword(conn.id).catch((err: unknown) =>
+                console.warn('clearing the saved password failed:', err),
+              );
+            }
+            password.control.value = '';
+            this.finish(conn);
+          })
           .catch((err: unknown) => {
             this.report(status, `Could not save: ${message(err)}`, true);
-            sync();
+            save.disabled = false;
           });
       });
 
-      box.append(title, engine.row, name.row, file.row, readOnlyRow, tag.row, colorRow, status, buttons);
-      if (!isSqlite) file.row.hidden = true;
+      fields.append(
+        engineField.row,
+        name.row,
+        file.row,
+        hostPort,
+        dbUser,
+        auth.row,
+        passwordGroup,
+        tokenGroup,
+        tlsGroup,
+        readOnlyRow,
+        readOnlyNote,
+        tagColor,
+        mysqlNote,
+      );
+      box.append(title, fields, status, buttons);
+      fillAuth(base.auth);
+      fillPresets();
+      syncVisibility();
+      showErrors({});
       backdrop.append(box);
       document.body.append(backdrop);
       this.backdrop = backdrop;
-      (name.control.value === '' ? name.control : file.control.value === '' ? file.control : name.control).focus();
+
+      const empty = (el: HTMLInputElement): boolean => el.value.trim() === '';
+      const focus = empty(name.control)
+        ? name.control
+        : !isServer() && empty(file.control)
+          ? file.control
+          : isServer() && empty(host.control)
+            ? host.control
+            : isServer() && auth.control.value === 'password' && savePassword.checked && !hadSavedPassword
+              ? password.control
+              : name.control;
+      focus.focus();
     });
   }
 
-  private row<K extends 'input' | 'select'>(
+  /**
+   * Stores a password; false when it was not stored (the user declined file storage on Linux, or
+   * the store failed, reported by the caller). The core asks for file permission only while
+   * `linux.allowFileCredentials` is off, so the confirm shows once, as for forge tokens.
+   */
+  private async storePassword(connectionId: string, password: string): Promise<boolean> {
+    try {
+      await dbSetPassword(connectionId, password);
+      return true;
+    } catch (err) {
+      if (message(err) !== NEEDS_FILE_PERMISSION) throw err;
+      const ok = await new ConfirmDialog().open({
+        title: 'Store the password in a file?',
+        body: [
+          'No keyring is running, so the password can only be kept in a file that only you can read, in Bashboard\'s config folder.',
+        ],
+        confirmLabel: 'Allow',
+      });
+      if (!ok) return false;
+      await saveSetting(['linux', 'allowFileCredentials'], true);
+      // The setting reaches the core on the file watcher's schedule, so the retry says it too.
+      await dbSetPassword(connectionId, password, true);
+      return true;
+    }
+  }
+
+  private pick(
+    button: HTMLButtonElement,
+    status: HTMLElement,
+    input: HTMLInputElement,
+    any: boolean,
+    after: (picked: string) => void,
+  ): void {
+    button.disabled = true;
+    dbPickFile(input.value.trim() || null, any)
+      .then((picked) => {
+        if (picked === null) return;
+        input.value = picked;
+        after(picked);
+      })
+      .catch((e: unknown) => this.report(status, `Could not open the file picker: ${message(e)}`, true))
+      .finally(() => {
+        button.disabled = false;
+      });
+  }
+
+  private field<K extends 'input' | 'select'>(
     label: string,
     tagName: K,
-  ): { row: HTMLElement; control: K extends 'input' ? HTMLInputElement : HTMLSelectElement } {
+    errors?: Partial<Record<ConnectionField, HTMLElement>>,
+    key?: ConnectionField,
+  ): Field<K extends 'input' ? HTMLInputElement : HTMLSelectElement> {
     const row = document.createElement('label');
     row.className = 'command-pin-field';
     const text = document.createElement('span');
@@ -265,13 +714,40 @@ export class ConnectionDialog {
     const control = document.createElement(tagName) as K extends 'input' ? HTMLInputElement : HTMLSelectElement;
     if (control instanceof HTMLInputElement) control.type = 'text';
     row.append(text, control);
+    if (errors && key) {
+      const error = document.createElement('span');
+      error.className = 'connection-dialog-error';
+      row.append(error);
+      errors[key] = error;
+    }
     return { row, control };
+  }
+
+  /** A Browse button laid over the right end of a path field's input. */
+  private browseButton(row: HTMLElement): HTMLButtonElement {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Browse';
+    const input = row.querySelector('input');
+    const wrap = document.createElement('span');
+    wrap.className = 'connection-dialog-file';
+    input?.replaceWith(wrap);
+    if (input) wrap.append(input);
+    wrap.append(button);
+    return button;
+  }
+
+  private pair(extraClass: string, a: HTMLElement, b: HTMLElement): HTMLElement {
+    const div = document.createElement('div');
+    div.className = `connection-dialog-pair ${extraClass}`.trim();
+    div.append(a, b);
+    return div;
   }
 
   private checkRow(input: HTMLInputElement, label: string, tip: string): HTMLElement {
     const row = document.createElement('label');
     row.className = 'connection-dialog-check';
-    row.title = tip;
+    if (tip) row.title = tip;
     const text = document.createElement('span');
     text.textContent = label;
     row.append(input, text);
@@ -293,4 +769,12 @@ export class ConnectionDialog {
     this.restoreFocus = null;
     settle?.(conn);
   }
+}
+
+/** Test's report for a failed connect, in the dialog's words for the two password rejections. */
+function testError(e: unknown): string {
+  if (message(e).trim() === NEEDS_PASSWORD) return 'Enter the password to test.';
+  const detail = authFailedDetail(e);
+  if (detail !== null) return detail ? `The server refused the password: ${detail}` : 'The server refused the password.';
+  return message(e);
 }

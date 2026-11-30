@@ -154,6 +154,14 @@ In panes other than terminals, copy, paste, Shift+Enter, find, go-to-line, and t
 pane's own fields as a browser would (the table above notes where find and go-to-line differ);
 every other action applies as it does in a terminal.
 
+That holds wherever focus sits inside a pane, including spots whose own handler never consults
+the keymap: a terminal's find bar, a toolbar button, an inline field. A window-level listener
+(`onUnownedKey` in `workspace.ts`) runs the action for a key that bubbles up from such a spot
+unclaimed, skipping it when a handler nearer the target already offered the key to the
+dispatcher (`keyFallback.ts`). A key that lands on the body, where Chromium drops focus when the
+focused element is disabled or removed, is redelivered to the focused pane. Popups and dialogs
+over the panes (branch menus, the cell viewer, the app dialog) keep their keys.
+
 **Command palette.** Ctrl+Shift+P (`openPalette`) opens one filterable list over every pane, tab,
 favorite, layout, the focused repo's pins and worktrees, and every keymap action that makes sense
 without a key context. Each row shows its category at the right edge. Enter behaves as the item's

@@ -106,6 +106,23 @@ describe('containerRowMenuItems', () => {
     expect(h.onOpenUrl).toHaveBeenCalledWith('http://localhost:9000');
   });
 
+  it('offers Open in Database on a database image with a published port, not on nginx', () => {
+    const h = { ...rowHandlers(), onOpenDatabase: vi.fn() };
+    const published = [{ host: 5433, container: 5432, protocol: 'tcp' }];
+    const pg = containerRowMenuItems(ctr({ image: 'postgres:17', ports: published }), false, h);
+    expect(items(pg).map((i) => i.label)).toContain('Open in Database');
+    find(pg, 'Open in Database').run();
+    expect(h.onOpenDatabase).toHaveBeenCalledTimes(1);
+
+    const mssql = ctr({ image: 'mcr.microsoft.com/mssql/server:2022-latest', ports: [{ host: 1444, container: 1433, protocol: 'tcp' }] });
+    expect(items(containerRowMenuItems(mssql, false, h)).map((i) => i.label)).toContain('Open in Database');
+
+    const labelsOf = (c: Container, handlers: ReturnType<typeof rowHandlers> = h) => items(containerRowMenuItems(c, false, handlers)).map((i) => i.label);
+    expect(labelsOf(ctr({ image: 'nginx', ports: [{ host: 8080, container: 80, protocol: 'tcp' }] }))).not.toContain('Open in Database');
+    expect(labelsOf(ctr({ image: 'postgres', ports: [] }))).not.toContain('Open in Database');
+    expect(labelsOf(ctr({ image: 'postgres', ports: published }), rowHandlers())).not.toContain('Open in Database');
+  });
+
   it('offers Local Browser and system browser per port when onOpenLocal is given', () => {
     const h = { ...rowHandlers(), onOpenLocal: vi.fn() };
     const c = ctr({ ports: [{ host: 8080, container: 80, protocol: 'tcp' }] });

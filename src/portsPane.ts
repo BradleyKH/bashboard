@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import './portsPane.css';
 import type { ConfirmOptions } from './confirmDialog';
+import type { Connection } from './connectionsModel';
 import { attachContextMenu } from './contextMenu';
 import { copyText } from './copyText';
 import { setPathText } from './displayPath';
@@ -45,6 +46,8 @@ export interface PortsPaneOptions {
   store: PortsStore;
   ownerTitle: (ptyId: number) => string | null;
   onGoToPane: (ptyId: number) => void;
+  /** Open a Database pane on this unsaved connection draft, beside this pane. */
+  onOpenDatabase?: (draft: Connection) => void;
   confirm: (options: ConfirmOptions) => Promise<boolean>;
 }
 
@@ -323,6 +326,7 @@ export class PortsPane implements PaneView {
         onOpenLocal: this.opts.onOpenLocal,
         onCopy: (text, what) => void copyText(text, what),
         onGoToPane: ptyId === null ? undefined : () => this.opts.onGoToPane(ptyId),
+        onOpenDatabase: this.opts.onOpenDatabase,
         onStop: stop,
       }),
     }));

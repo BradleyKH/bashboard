@@ -109,6 +109,11 @@ export function containerStats(engine: Engine, ids: string[]): Promise<Container
   return invoke<ContainerStats[]>('containers_stats', { engine, ids });
 }
 
+/** The container's database user and name variables (never a password), to prefill a connection. */
+export function containerDbEnv(id: string): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>('container_db_env', { id });
+}
+
 /** Resolves to a no-op unlisten outside Tauri, where `listen` rejects. */
 export async function onContainersChanged(cb: (s: ContainersSnapshot) => void): Promise<UnlistenFn> {
   try {

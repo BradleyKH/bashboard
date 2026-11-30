@@ -36,6 +36,7 @@ import { paneKindInfo, type PaneKind } from './paneKinds';
 import { BackgroundTabsLayer } from './backgroundTabsLayer';
 import { clusterDepth, recedeLeg, riseLeg } from './backgroundTabsModel';
 import type { PaneView } from './paneView';
+import { fallbackRuns } from './keyFallback';
 import { scratchDelete, type PtyActivity } from './persistence';
 import { queryDelete } from './databaseApi';
 import { DatabasePane } from './databasePane';
@@ -57,7 +58,7 @@ import { showToast } from './toast';
 import { dispatchAction, type DispatchContext } from './workspaceDispatch';
 import * as persistence from './workspacePersistence';
 import { WorkspaceSessions } from './workspaceSessions';
-import type { Edge, LaunchTarget, OpenPaneOptions, OpenTerminalOptions, PaneSpec } from './workspaceTypes';
+import type { Edge, LaunchTarget, OpenDatabaseOptions, OpenPaneOptions, OpenTerminalOptions, PaneSpec } from './workspaceTypes';
 import type { TabInfo, TerminalInfo, WorkspaceHooks } from './workspaceTypes';
 import { osName, supports } from './platform';
 
@@ -92,6 +93,8 @@ export class Workspace {
   private readonly factory: PaneFactory;
   private readonly pathDrop: PathDrop;
   private readonly paneDrag: PaneDrag;
+  // Whether the keydown in flight already reached `dispatch`; reset in the capture phase.
+  private keyOffered = false;
   private readonly tabView: TabView;
   /** Made on the first animated switch, since the #drift layer and matchMedia need a document. */
   private transition: TabTransition | null = null;
@@ -156,6 +159,8 @@ export class Workspace {
       const cleared = this.attention.clearIfSeen(this.store.focusedId);
       if (this.clearDoneIfSeen() || cleared) this.notify();
     });
+    // Capture runs first, so the bubble-phase fallback knows whether a pane offered the key.
+    window.addEventListener('keydown', () => (this.keyOffered = false), true);
     // Bubble phase, so inputs that stop propagation of their own keys (the favorites picker) win.
     window.addEventListener('keydown', (e) => this.onUnownedKey(e));
   }
@@ -236,6 +241,7 @@ export class Workspace {
       switchTab: (id) => this.switchTab(id),
       nextAttention: () => this.nextAttention(),
       openPane: (spec, opts) => this.openPane(spec, opts),
+      openDatabase: (opts) => this.openDatabase(opts),
       openTerminal: (cwd, opts) => this.openTerminal(cwd, opts),
       openLayout: (saved, name) => this.openLayout(saved, name),
       openLocalBrowser: (url, opts) => this.openLocalBrowser(url, opts),
@@ -316,6 +322,19 @@ export class Workspace {
     if (displaced) this.markCollapsed(displaced);
     this.mount(id, next, spec);
     return id;
+  }
+
+  /**
+   * Opens a Database pane as a split (docs/design/database.md section 4.33), beside `fromPaneId`
+   * when given. `connectionId` connects a saved connection; `draft` opens the connection dialog
+   * on an unsaved one.
+   */
+  openDatabase(opts: OpenDatabaseOptions = {}): void {
+    const { fromPaneId, connectionId, draft } = opts;
+    if (fromPaneId && !this.store.isCollapsed(fromPaneId) && this.paneViews.has(fromPaneId)) {
+      this.focusPane(fromPaneId);
+    }
+    this.openPane({ kind: 'database', ...(connectionId && { connectionId }), ...(draft && { draft }) });
   }
 
   applySettings(payload: SettingsPayload): void {
@@ -978,6 +997,7 @@ export class Workspace {
   }
 
   private dispatch(action: Action): boolean {
+    this.keyOffered = true;
     for (const cb of this.actionListeners) cb(action);
     return dispatchAction(this.ctx, action);
   }
@@ -996,21 +1016,25 @@ export class Workspace {
   }
 
   /**
-   * Workspace keys that no pane received. With no expanded pane nothing holds focus. Otherwise
-   * focus fell to the body: Chromium moves it there when the focused element is disabled,
+   * Workspace keys that nothing nearer the target ran (docs/design/keys.md section 4.5).
+   * Focus can fall to the body: Chromium moves it there when the focused element is disabled,
    * hidden, or removed, which non-terminal panes do routinely (a Push button disabling while it
-   * runs, a refresh rebuilding the row that was clicked). Those panes listen for keys on their
-   * own host only, so without this their workspace keys go dead until something refocuses them.
+   * runs, a refresh rebuilding the row that was clicked), so such a key is redelivered to the
+   * focused pane. Focus can also sit on an element inside a pane that never consults the keymap
+   * (a terminal's find bar, a toolbar button, an inline rename field); the key runs here.
+   * Elements outside the panes (dialogs, the palette, the dashboard) keep their keys.
    */
   private onUnownedKey(e: KeyboardEvent): void {
     if (e.defaultPrevented || this.paneDrag.isActive()) return;
-    if (this.store.tree) {
-      if (e.target === document.body && this.redeliverToPane(e)) return;
-      if (e.target !== document.body) return;
+    const t = e.target instanceof HTMLElement ? e.target : null;
+    if (this.store.tree && t === document.body && this.redeliverToPane(e)) return;
+    const inPane = t !== null && t !== document.body && t.closest('.pane') !== null;
+    if (!inPane) {
+      if (this.store.tree && t !== document.body) return;
+      if (t && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
     }
-    const t = e.target as HTMLElement | null;
-    if (t && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
-    if (!this.runKey(e)) return;
+    const action = lookup(this.config.keymap, e);
+    if (!fallbackRuns(action, this.keyOffered, inPane) || !this.dispatch(action)) return;
     e.preventDefault();
     e.stopPropagation();
   }

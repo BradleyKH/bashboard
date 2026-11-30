@@ -40,8 +40,6 @@ pub struct Column {
 #[serde(untagged)]
 pub enum Cell {
     Null,
-    // SQLite has no boolean type; the Postgres and SQL Server engines produce this.
-    #[allow(dead_code)]
     Bool(bool),
     Number(f64),
     Text(String),
@@ -74,6 +72,83 @@ pub struct SessionInfo {
     /// True only when the engine itself refuses writes, which is what the pane's lock shows.
     pub read_only_enforced: bool,
     pub in_transaction: bool,
+    /// Whether the engine has a database list to pick from.
+    pub databases: bool,
+}
+
+/// A value whole, as export reads it: no cut, and integers past 2^53 and decimals as text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FullCell {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+/// The columns and kept rows (up to `maxRows`) of one result of the last run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultSnapshot {
+    pub columns: Vec<Column>,
+    pub rows: Vec<Vec<FullCell>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SchemaKind {
+    Database,
+    Schema,
+    Folder,
+    Table,
+    View,
+    Matview,
+    Function,
+    Procedure,
+    Column,
+    Index,
+}
+
+/// One node of the schema tree. `path` runs from the root to this node, so passing it back
+/// lists the node's children.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaNode {
+    pub name: String,
+    pub kind: SchemaKind,
+    pub path: Vec<String>,
+    pub expandable: bool,
+    /// A column's type, or an index's columns.
+    pub detail: Option<String>,
+    pub primary_key: bool,
+    pub nullable: Option<bool>,
+}
+
+/// A password or token, wiped when dropped. It has no `Debug` so it cannot reach a log by
+/// accident.
+pub struct Secret(pub(super) String);
+
+impl Secret {
+    pub fn new(value: String) -> Self {
+        Secret(value)
+    }
+
+    /// A copy for an engine that takes ownership. The copy is the engine's to drop.
+    pub fn expose(&self) -> String {
+        self.0.clone()
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        crate::credential_store::wipe(std::mem::take(&mut self.0));
+    }
+}
+
+/// What a session authenticates with, when its auth mode takes anything.
+pub enum Credential {
+    Password(Secret),
+    /// An Entra access token from a token command, which SQL Server takes in place of a password.
+    AccessToken(Secret),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

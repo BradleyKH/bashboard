@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  authOptions,
   defaultPort,
+  defaultTlsMode,
+  needsPasswordPrompt,
+  newServerConnection,
+  samePath,
+  splitSqlServerHost,
+  validateConnection,
+  type Connection,
   newConnectionId,
   parseConnections,
   sqliteConnectionForPath,
@@ -164,5 +172,140 @@ describe('sqliteConnectionForPath', () => {
 describe('newConnectionId', () => {
   it('is unique per call', () => {
     expect(newConnectionId()).not.toBe(newConnectionId());
+  });
+});
+
+function pg(over: Partial<Connection> = {}): Connection {
+  return { ...newServerConnection('postgres'), name: 'pg', host: 'db.example.com', user: 'app', ...over };
+}
+
+describe('needsPasswordPrompt', () => {
+  it('asks only for password auth that is not saved', () => {
+    expect(needsPasswordPrompt(pg({ auth: 'password', savePassword: false }))).toBe(true);
+    expect(needsPasswordPrompt(pg({ auth: 'password', savePassword: true }))).toBe(false);
+    expect(needsPasswordPrompt(pg({ auth: 'tokenCommand' }))).toBe(false);
+    expect(needsPasswordPrompt(pg({ auth: 'none' }))).toBe(false);
+    expect(needsPasswordPrompt(sqliteConnectionForPath('/x.db'))).toBe(false);
+  });
+});
+
+describe('authOptions', () => {
+  it('offers Windows authentication only to SQL Server on Windows', () => {
+    expect(authOptions('sqlserver', 'windows')).toEqual(['password', 'integrated', 'tokenCommand']);
+    expect(authOptions('sqlserver', 'linux')).toEqual(['password', 'tokenCommand']);
+    expect(authOptions('sqlserver', 'macos')).not.toContain('integrated');
+    expect(authOptions('postgres', 'windows')).not.toContain('integrated');
+  });
+
+  it('gives SQLite no login', () => {
+    expect(authOptions('sqlite', 'windows')).toEqual(['none']);
+  });
+});
+
+describe('defaultTlsMode and newServerConnection', () => {
+  it('prefers TLS on loopback and verifies elsewhere', () => {
+    expect(defaultTlsMode('localhost')).toBe('prefer');
+    expect(defaultTlsMode('127.0.0.1')).toBe('prefer');
+    expect(defaultTlsMode('db.example.com')).toBe('verify');
+    expect(defaultTlsMode(undefined)).toBe('verify');
+  });
+
+  it('starts a blank server connection with the engine port and a fresh id', () => {
+    const a = newServerConnection('sqlserver');
+    expect(a).toMatchObject({ engine: 'sqlserver', port: 1433, auth: 'password', name: '' });
+    expect(newServerConnection('sqlserver').id).not.toBe(a.id);
+  });
+});
+
+describe('splitSqlServerHost', () => {
+  it('splits a named instance', () => {
+    expect(splitSqlServerHost('.\\SQLEXPRESS')).toEqual({ host: '.', instance: 'SQLEXPRESS' });
+    expect(splitSqlServerHost('db01')).toEqual({ host: 'db01' });
+  });
+});
+
+describe('validateConnection', () => {
+  it('accepts a complete server connection', () => {
+    expect(validateConnection(pg(), 'windows')).toEqual({});
+  });
+
+  it('requires a name and a host', () => {
+    expect(validateConnection(pg({ name: ' ', host: '' }), 'windows')).toMatchObject({
+      name: expect.any(String),
+      host: expect.any(String),
+    });
+  });
+
+  it('rejects a host with whitespace', () => {
+    expect(validateConnection(pg({ host: 'my host' }), 'windows').host).toBeDefined();
+  });
+
+  it('allows host\\instance only for SQL Server', () => {
+    const ss = { ...newServerConnection('sqlserver'), name: 's', host: '.\\SQLEXPRESS', user: 'sa' };
+    expect(validateConnection(ss, 'windows')).toEqual({});
+    expect(validateConnection(pg({ host: 'db\\inst' }), 'windows').host).toBeDefined();
+    expect(validateConnection({ ...ss, host: 'db\\' }, 'windows').host).toBeDefined();
+    expect(validateConnection({ ...ss, host: '\\inst' }, 'windows').host).toBeDefined();
+    expect(validateConnection({ ...ss, host: 'a\\b\\c' }, 'windows').host).toBeDefined();
+  });
+
+  it('range-checks a present port and lets an absent one default', () => {
+    expect(validateConnection(pg({ port: undefined }), 'windows').port).toBeUndefined();
+    expect(validateConnection(pg({ port: 1 }), 'windows').port).toBeUndefined();
+    expect(validateConnection(pg({ port: 65535 }), 'windows').port).toBeUndefined();
+    for (const port of [0, 65536, -1, 5432.5, NaN]) {
+      expect(validateConnection(pg({ port }), 'windows').port).toBeDefined();
+    }
+  });
+
+  it('requires a user for password auth but not for Windows sign-in or an Entra SQL Server token', () => {
+    expect(validateConnection(pg({ user: '' }), 'windows').user).toBeDefined();
+    const ss = { ...newServerConnection('sqlserver'), name: 's', host: 'db' };
+    expect(validateConnection({ ...ss, auth: 'integrated' }, 'windows')).toEqual({});
+    expect(
+      validateConnection({ ...ss, auth: 'tokenCommand', tokenCommand: ['az'] }, 'windows'),
+    ).toEqual({});
+    expect(
+      validateConnection(pg({ auth: 'tokenCommand', tokenCommand: ['aws'], user: '' }), 'windows').user,
+    ).toBeDefined();
+  });
+
+  it('rejects Windows authentication off Windows and on other engines', () => {
+    const ss = { ...newServerConnection('sqlserver'), name: 's', host: 'db', auth: 'integrated' as const };
+    expect(validateConnection(ss, 'linux').auth).toBeDefined();
+    expect(validateConnection(pg({ auth: 'integrated' }), 'windows').auth).toBeDefined();
+  });
+
+  it('requires a command, with a program first, for token auth', () => {
+    expect(validateConnection(pg({ auth: 'tokenCommand' }), 'windows').tokenCommand).toBeDefined();
+    expect(
+      validateConnection(pg({ auth: 'tokenCommand', tokenCommand: [] }), 'windows').tokenCommand,
+    ).toBeDefined();
+    expect(
+      validateConnection(pg({ auth: 'tokenCommand', tokenCommand: [' ', 'x'] }), 'windows').tokenCommand,
+    ).toBeDefined();
+    expect(
+      validateConnection(pg({ auth: 'tokenCommand', tokenCommand: ['op', 'read', 'x'] }), 'windows')
+        .tokenCommand,
+    ).toBeUndefined();
+  });
+
+  it('checks a SQLite connection for a name and a file only', () => {
+    expect(validateConnection(sqliteConnectionForPath('/tmp/x.db'), 'linux')).toEqual({});
+    expect(validateConnection({ ...sqliteConnectionForPath(''), name: 'n' }, 'linux')).toEqual({
+      path: expect.any(String),
+    });
+  });
+});
+
+describe('samePath', () => {
+  it('ignores case and slash direction on Windows', () => {
+    expect(samePath('C:\\Data\\App.db', 'c:/data/app.db', 'windows')).toBe(true);
+    expect(samePath('C:\\Data\\a.db', 'C:\\Data\\b.db', 'windows')).toBe(false);
+  });
+
+  it('is exact elsewhere', () => {
+    expect(samePath('/Data/app.db', '/data/app.db', 'linux')).toBe(false);
+    expect(samePath('/data/app.db', '/data/app.db', 'macos')).toBe(true);
   });
 });

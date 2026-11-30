@@ -311,8 +311,9 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
 - **Restore.** Each kind saves its state with the workspace (section 7): a Files pane's folder,
   selected file, sort, and whether its preview is expanded (4.12), a Git pane's repo and tab, a Ship pane's repo and tab (or the Overview), a Search pane's
   repo, query, and options (rerun on restore), a scratch pad's text, and a Database pane's connection,
-  query text, and divider (a restored pane reconnects when first shown, 4.33). A pane whose folder no
+  query text, divider, chosen database, and whether its schema tree is hidden (a restored pane makes
+  one quiet connect when first shown, 4.33). A pane whose folder no
   longer exists opens on a notice naming the path, with the kind menu still available. A Files
   pane restored expanded over a file that is missing or cannot be previewed as text shows its list.
 - **Layouts** save every kind. Scratch pads and Database queries are saved empty, so a layout opens
-  fresh pads; a Database pane keeps its connection.
+  fresh pads; a Database pane keeps its connection, chosen database, and tree state.

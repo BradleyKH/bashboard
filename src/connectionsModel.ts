@@ -1,5 +1,7 @@
 // Saved database connections (docs/design/database.md section 3.36): the record shape of
-// connections.json and a lenient parser for it. Pure, no DOM.
+// connections.json, a lenient parser for it, and the checks the connection dialog and the pane
+// share (what auth an engine offers, what a connection still lacks). Pure, no DOM.
+import { platformOs, type Os } from './platform';
 
 export type Engine = 'postgres' | 'sqlserver' | 'sqlite' | 'mysql';
 export type Auth = 'password' | 'integrated' | 'tokenCommand' | 'none';
@@ -68,6 +70,26 @@ export function sqliteConnectionForPath(path: string): Connection {
     auth: 'none',
     savePassword: false,
     tls: { mode: 'disable', trustServerCertificate: false },
+    readOnly: false,
+    tag: 'none',
+  };
+}
+
+/** The TLS mode a connection to `host` starts with: loopback skips verification, everything else checks. */
+export function defaultTlsMode(host: string | undefined): TlsMode {
+  return isLoopback(host) ? 'prefer' : 'verify';
+}
+
+/** A blank connection to a network engine, for the dialog's "new" form; the user fills host and name. */
+export function newServerConnection(engine: Exclude<Engine, 'sqlite'>): Connection {
+  return {
+    id: newConnectionId(),
+    name: '',
+    engine,
+    port: defaultPort(engine),
+    auth: 'password',
+    savePassword: false,
+    tls: { mode: defaultTlsMode(undefined), trustServerCertificate: false },
     readOnly: false,
     tag: 'none',
   };
@@ -150,7 +172,7 @@ export function parseConnections(raw: unknown): { connections: Connection[]; war
     }
 
     const t = (typeof r.tls === 'object' && r.tls !== null ? r.tls : {}) as Record<string, unknown>;
-    const mode = oneOf(t.mode, TLS_MODES) ?? (isLoopback(host) ? 'prefer' : 'verify');
+    const mode = oneOf(t.mode, TLS_MODES) ?? defaultTlsMode(host);
     const tls: Tls = { mode, trustServerCertificate: t.trustServerCertificate === true };
     const caFile = str(t.caFile);
     if (caFile) tls.caFile = caFile;
@@ -182,4 +204,98 @@ export function parseConnections(raw: unknown): { connections: Connection[]; war
     connections.push(conn);
   });
   return { connections, warnings };
+}
+
+/**
+ * The auth methods the dialog offers for an engine on `os`. Windows authentication is SQL Server
+ * on Windows only; SQLite has no login.
+ */
+export function authOptions(engine: Engine, os: Os = platformOs()): Auth[] {
+  switch (engine) {
+    case 'sqlite':
+      return ['none'];
+    case 'sqlserver':
+      return os === 'windows' ? ['password', 'integrated', 'tokenCommand'] : ['password', 'tokenCommand'];
+    default:
+      return ['password', 'tokenCommand', 'none'];
+  }
+}
+
+/** Whether connecting must ask for a password first: one is needed and the credential store has none. */
+export function needsPasswordPrompt(conn: Connection): boolean {
+  return conn.auth === 'password' && !conn.savePassword;
+}
+
+/** The part of a SQL Server `host\instance` before and after the backslash. */
+export function splitSqlServerHost(host: string): { host: string; instance?: string } {
+  const i = host.indexOf('\\');
+  return i < 0 ? { host } : { host: host.slice(0, i), instance: host.slice(i + 1) };
+}
+
+/** The connection fields a validation error can point at. */
+export type ConnectionField = 'name' | 'host' | 'port' | 'path' | 'user' | 'auth' | 'tokenCommand';
+export type ConnectionErrors = Partial<Record<ConnectionField, string>>;
+
+/**
+ * What stops a connection from being saved, by field; empty when it is fine. A port that is
+ * absent means the engine's default, so only a present one is range-checked.
+ */
+export function validateConnection(conn: Connection, os: Os = platformOs()): ConnectionErrors {
+  const errors: ConnectionErrors = {};
+  if (!conn.name.trim()) errors.name = 'Enter a name.';
+
+  if (conn.engine === 'sqlite') {
+    if (!conn.path?.trim()) errors.path = 'Choose a database file.';
+    return errors;
+  }
+
+  const host = (conn.host ?? '').trim();
+  if (!host) {
+    errors.host = 'Enter a host.';
+  } else if (/\s/.test(host)) {
+    errors.host = 'A host has no spaces.';
+  } else if (conn.engine === 'sqlserver') {
+    const parts = host.split('\\');
+    if (parts.length > 2 || !parts[0] || (parts.length === 2 && !parts[1])) {
+      errors.host = 'Use host or host\\instance.';
+    }
+  } else if (host.includes('\\')) {
+    errors.host = 'Only SQL Server takes a host\\instance.';
+  }
+
+  if (conn.port !== undefined) {
+    if (!Number.isInteger(conn.port) || conn.port < 1 || conn.port > 65535) {
+      errors.port = 'The port is a number from 1 to 65535.';
+    }
+  }
+
+  if (!authOptions(conn.engine, os).includes(conn.auth)) {
+    errors.auth =
+      conn.auth === 'integrated'
+        ? 'Windows authentication needs SQL Server on Windows.'
+        : 'This engine does not offer that sign-in method.';
+  }
+
+  if (conn.auth === 'tokenCommand' && !conn.tokenCommand?.[0]?.trim()) {
+    errors.tokenCommand = 'Enter the command that prints the token.';
+  }
+
+  // Entra tokens for SQL Server identify the user themselves; Windows sign-in has no login name.
+  const needsUser =
+    conn.auth === 'password' ||
+    conn.auth === 'none' ||
+    (conn.auth === 'tokenCommand' && conn.engine !== 'sqlserver');
+  if (needsUser && !conn.user?.trim()) errors.user = 'Enter a user.';
+
+  return errors;
+}
+
+/**
+ * Whether two file paths name the same file for the purpose of finding a saved SQLite
+ * connection. Windows paths ignore case and treat `/` as `\`; elsewhere paths are exact.
+ */
+export function samePath(a: string, b: string, os: Os = platformOs()): boolean {
+  if (os !== 'windows') return a === b;
+  const norm = (p: string) => p.replace(/\//g,'\\').replace(/\\+$/, '').toLowerCase();
+  return norm(a) === norm(b);
 }

@@ -21,6 +21,10 @@
   - [Ports](#ports)
 - [Local Browser](#local-browser)
 - [Database pane](#database-pane)
+  - [Connections](#connections)
+  - [Schema tree and the editor](#schema-tree-and-the-editor)
+  - [Results](#results)
+  - [Opening a database from elsewhere](#opening-a-database-from-elsewhere)
 - [Codex, Copilot, and local AI models (preview)](#codex-copilot-and-local-ai-models-preview)
   - [Local AI models](#local-ai-models)
 - [Attention and status](#attention-and-status)
@@ -303,7 +307,7 @@ the source in Edit. The Code colors setting picks the color scheme, or None to t
 off everywhere and show every character in the text color (see
 [Settings](settings.md#settings)).
 
-Hover a row for its menu: **Open terminal here** and **Search in this folder** (folders), **Open in editor**, **Open in Local Browser** (an `.html` or `.htm` file, on Windows), **Cut**, **Copy**, **Paste** (a folder, into it), **Copy path**,
+Hover a row for its menu: **Open terminal here** and **Search in this folder** (folders), **Open in editor**, **Open in Local Browser** (an `.html` or `.htm` file, on Windows), **Open in Database** (a SQLite file), **Cut**, **Copy**, **Paste** (a folder, into it), **Copy path**,
 **Insert path** (pastes the path relative to the Files pane's root, or the absolute path outside
 it, quoted for the shell of the tab's most recently focused terminal, without pressing Enter),
 **Move to** (files; the repo's pinned
@@ -321,8 +325,8 @@ includes a folder only inserts paths.
 ### Dragging paths onto terminals
 
 Drag files from File Explorer, or rows from a Files pane, a Search pane (match rows, file headers,
-and file name rows), or a Git pane (Staged and Changes), onto an expanded terminal or a scratch
-pad. A terminal highlights while a path is over it; dropping pastes the paths without pressing
+and file name rows), or a Git pane (Staged and Changes), onto an expanded terminal, a scratch
+pad, or (a SQLite file only) a Database pane. A terminal highlights while a path is over it; dropping pastes the paths without pressing
 Enter and focuses the terminal, and a scratch pad takes them at its caret. Paths inside the
 terminal's repo are relative, others are absolute, and paths with spaces or special characters are
 quoted for the shell. A name holding a control character goes in only to bash, zsh, or ksh. Holding a drag over a tab for half a second switches to it.
@@ -1036,7 +1040,8 @@ Docker Compose from a folder on this machine also gets a **Fix with agent** butt
 its log, with the container's name and image, into an agent terminal in the project's folder (the
 same hand-off as the Ship pane's, without Enter). Shell opens a terminal split beside the pane, running `bash` in
 the container when it has one and `sh` otherwise, titled with the container's name. It needs a
-running container.
+running container. A right-click on a PostgreSQL or SQL Server container
+that publishes a port also offers **Open in Database**.
 
 Container shells are not restored on relaunch and are not saved in layouts. The Containers pane
 itself is.
@@ -1066,7 +1071,8 @@ again to reverse. The Pane column is left out when no listed port was started fr
 port's folder gets its own column when the pane is wide enough, and sits beneath the row
 otherwise; tick **Command lines** to show each full command line under its folder. Each row has
 **Open**, **Go to pane**, and **Stop** buttons, a double-click opens it in a [Local Browser](#local-browser) pane
-beside the Ports pane, and a right-click gives a menu like the dashboard's, with **Open in Local Browser** and **Open in system browser**.
+beside the Ports pane, and a right-click gives a menu like the dashboard's, with **Open in Local Browser** and **Open in system browser**,
+and **Open in Database** on a database server's row.
 
 Type in the filter to narrow the list by port, program, command, folder, or pane name (Escape
 clears it). Tick **Started from a pane** to list only ports your panes started, and tick **Windows services** (**macOS services** on a
@@ -1157,36 +1163,90 @@ it.
 ## Database pane
 
 A **Database** pane runs SQL against a saved database beside your terminals, to check what a
-migration did or what a failing test saw. It opens SQLite files; PostgreSQL, SQL Server, and MySQL
-are not supported. Open one from Launch (Ctrl+Shift+L, then **d**), from the kind menu at the left
-of any title strip, or with the `openDatabase` action, which has no default key (bind one in
-Settings or the Shortcuts tab). Each pane is its own connection and query, so two can sit side by
-side, and opening one always makes a new pane.
+migration did or what a failing test saw. It opens PostgreSQL (including Azure Database for
+PostgreSQL and Amazon RDS), SQL Server (local, Azure SQL, and RDS), and SQLite files; MySQL and
+MariaDB are not supported yet. Open one from Launch (Ctrl+Shift+L, then **d**), from the kind menu
+at the left of any title strip, or with the `openDatabase` action, which has no default key (bind
+one in Settings or the Shortcuts tab). Each pane is its own connection and query, so two can sit
+side by side, and opening one always makes a new pane.
 
-The toolbar has a connection picker, **New**, **Edit**, **Connect** (**Disconnect** while
-connected), **Run**, and **Cancel**. **New** asks for a name and a SQLite file (**Browse** picks it)
-and offers **Read only**, which opens the file so it cannot be changed, a **Tag** (dev, test, or
-prod), and a **Color**; **Test** opens the file and reports the SQLite version. The tag, or the
-color when you set one, draws a band across the top of the pane's title strip (green for dev,
-amber for test, red for prod), so a pane on the wrong database is hard to miss. Connections are
-saved in `connections.json` beside the settings file, shared by every pane, and hold no
-passwords. The pane connects when you pick a connection, and again on relaunch.
+The toolbar has a button that shows or hides the schema tree, a connection picker, a database
+picker (for PostgreSQL and SQL Server), **New**, **Edit**, **Connect** (**Disconnect** while
+connected), **Run**, and **Cancel**. The pane connects when you pick a connection, and tries once
+more on relaunch.
 
-Type SQL in the editor and press:
+### Connections
+
+**New** starts a connection to a SQLite file (pick **Browse**) and has an **Engine** choice for
+PostgreSQL or SQL Server, which ask for a host, port, database, and user. **Sign in with** is
+**Password**, **Windows authentication** (SQL Server on Windows), **Token command**, or **None**
+(PostgreSQL):
+
+- **Password.** Type it in the dialog and tick **Save password** to keep it in the OS credential
+  store (on Linux with no keyring, in a file only you can read, after asking once). Unsaved, the
+  pane asks when it connects, and remembers the password until you quit Bashboard so a dropped
+  connection reconnects without asking. A wrong password asks again, showing the server's message.
+- **Token command.** For cloud sign-in that issues short-lived tokens: a program and its arguments,
+  one per line, run without a shell each time the pane connects, whose first line of output is the
+  password (an access token, for SQL Server). **Fill from a preset** offers Azure SQL and Azure
+  Database for PostgreSQL with Microsoft Entra, and Amazon RDS IAM; replace the `<region>`-style
+  placeholders it leaves. Any other command works too, such as `op read` or `pass`. A command that
+  fails shows its error in the pane's Messages.
+- **TLS.** **Prefer** (the default for `localhost`) encrypts when the server offers it without
+  checking its certificate; **Require** encrypts the same way; **Verify** (the default for any other
+  host) also checks the certificate against your system's store, plus the **CA file** you give. RDS
+  needs Verify with Amazon's `global-bundle.pem` as the CA file. **Trust server certificate**, which
+  a local SQL Server with a self-signed certificate needs, skips the check and warns that anyone in
+  between could pose as the server.
+- **Read only** opens a SQLite file so it cannot be changed. For PostgreSQL it asks the server not
+  to allow writes, which a query can undo; SQL Server has no such mode, so there it makes the pane
+  confirm every write (a login with only read rights is the real guarantee).
+- **Test** connects and reports the server version, or the error, without opening a pane.
+
+A **Tag** (dev, test, or prod) and a **Color** draw a band across the top of the pane's title strip
+(green for dev, amber for test, red for prod), so a pane on the wrong database is hard to miss.
+Connections are saved in `connections.json` beside the settings file, shared by every pane, and
+hold no passwords. A SQL Server host can be `host\instance`.
+
+### Schema tree and the editor
+
+Once connected, the tree at the left lists the server's databases (PostgreSQL and SQL Server) or a
+SQLite file's tables, views, and indexes. Expand a level to load the next; a table opens to its
+columns, with their types and a **PK** on primary keys, and an Indexes folder. The filter box above
+narrows the names loaded so far. Double-click a name, or press Enter, to put it in the editor,
+quoted for the database. A table or view's right-click menu offers **Select top 1000**, **Count
+rows**, **Copy name**, **Insert name at cursor**, and **Refresh**; the first two add the query to
+the editor and run it. A pane narrower than about 560 px keeps the tree behind the toolbar button.
+For PostgreSQL and SQL Server, the database picker in the toolbar switches databases: PostgreSQL
+reconnects, and SQL Server runs `USE`.
+
+Type SQL in the editor, which completes keywords, the tables the tree has loaded, and their columns,
+and press:
 
 - **Ctrl+Enter** or **F5** to run the selection, or with none the statement the cursor is in
-  (statements end at a `;`)
+  (statements end at a `;`; on SQL Server, the batch between `GO` lines)
 - **Ctrl+Shift+Enter**, or the **Run** button, to run everything in the editor
 - **Esc** to cancel a running query
 
-Several statements run in order; the script stops at its first error, and the word where SQLite
-reports it is underlined in the editor. Transactions carry across runs in the same pane, and an
-"In transaction" marker shows while one is open. The editor's text is saved as you type and comes
-back on relaunch.
+Several statements run in order; the script stops at its first error, and the word where the
+database reports it is underlined in the editor. SQL Server scripts can use `GO` lines (with an
+optional count, `GO 3`) and `PRINT`, as in SSMS. Transactions carry across runs in the same pane,
+and an "In transaction" marker shows while one is open. **Cancel** stops a PostgreSQL or SQLite
+query; SQL Server cannot cancel one, so it closes the connection (its temp tables and settings go
+with it) and the next run reconnects, which the pane says. The editor's text is saved as you type
+and comes back on relaunch.
+
+Before it runs, the pane asks about statements that can do damage: an `UPDATE` or `DELETE` with no
+`WHERE`, `DROP`, `TRUNCATE`, and `ALTER` (turn this off with `database.confirmWrites`), and every
+write on a connection tagged **prod** or a read-only SQL Server one. The popup lists the
+statements and the connection and keeps Cancel focused. It reads only each statement's first
+keyword, so it can miss a write hidden in a function and flag a harmless one.
+
+### Results
 
 Each statement that returns rows gets a result tab, beside a **Messages** tab with notices such as
-"3 rows affected", errors, and how long the run took. A result shows as a **Grid** or as **JSON**
-(an array of objects); the toggle is per result. In the grid:
+"3 rows affected", server messages, errors, and how long the run took. A result shows as a **Grid**
+or as **JSON** (an array of objects); the toggle is per result. In the grid:
 
 - Click a header to sort the fetched rows (ascending, descending, then back to the original
   order), and drag its edge to resize the column. Sorting is local, so it reorders only the rows
@@ -1199,15 +1259,35 @@ Each statement that returns rows gets a result tab, beside a **Messages** tab wi
   hex), and the viewer loads the whole value.
 - `NULL` is drawn apart from an empty string.
 
+Big integers, exact decimals, dates, and UUIDs show as text so no digit is lost. One exception:
+SQL Server `money` and `smallmoney` values past about 900 billion lose their last digits, so
+cast them to `decimal` in the query.
+
 The footer shows the row count, "more available" when rows remain, and the run's time. A result
-reads 1,000 rows at first; **Fetch more** reads the next 1,000. Only a script's last result can
-fetch more, since the connection holds its place for that one. Set the page size, the most rows
-kept for the viewer, and a query timeout in the Database section of Settings
-(`database.rowLimit`, `database.maxRows`, and `database.queryTimeoutSeconds`).
+reads 1,000 rows at first; **Fetch more** reads the next 1,000, and **Fetch all** reads the rest,
+up to 100,000 rows. Only a script's last result can fetch more, since the connection holds its
+place for that one. **Export** copies or saves the fetched rows as CSV, JSON, Markdown (handy for
+pasting into an agent's prompt), or SQL `INSERT` statements, each to the clipboard or a file; a
+clipboard export over 1,000 rows asks first, and the `INSERT` names the table you last chose
+**Select top 1000** on. Set the page size, the most rows kept, and a query timeout in the Database
+section of Settings (`database.rowLimit`, `database.maxRows`, `database.queryTimeoutSeconds`, and
+`database.confirmWrites`).
+
+### Opening a database from elsewhere
+
+- In the Files pane, a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file's menu has **Open in Database**,
+  which saves a connection named after the file the first time. Dropping such a file on a Database
+  pane (see [Dragging paths](#dragging-paths-onto-terminals)) opens it there.
+- In the Containers pane, a PostgreSQL or SQL Server container that publishes a
+  port has **Open in Database** in its right-click menu, and so does a database server's row in
+  the Ports pane or the dashboard's Ports section. Each opens a Database pane with the connection
+  dialog filled in (host `localhost`, the port, and the image's usual user and database); nothing is
+  saved until you save it, and connecting asks for the password.
 
 Ctrl+W on a pane whose editor has text asks first, since closing deletes the query; closing a
 tab lists such panes too, and the kind menu asks before replacing one. A layout opens its Database
-panes with the same connection and an empty editor.
+panes with the same connection, database, and tree state, and an empty editor. On relaunch a pane
+connects once on its own; if it needs a password you have not saved, it says so and **Connect** asks.
 
 ## Codex, Copilot, and local AI models (preview)
 

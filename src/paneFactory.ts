@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { shellCommand, type Container } from './containers';
 import { ContainersPane } from './containersPane';
+import { connectionsStore } from './connectionsStore';
 import { deliverFixPrompt, type FixAgentHost } from './fixWithAgent';
 import { ContainersStore } from './containersStore';
 import { DatabasePane } from './databasePane';
@@ -34,7 +35,7 @@ import type { PaneStatus } from './paneStatus';
 import type { TabStore } from './tabStore';
 import type { ProgramStatusState } from './terminalStatus';
 import { TitleStrip } from './titleStrip';
-import type { OpenPaneOptions, OpenTerminalOptions, PaneSpec, WorkspaceHooks } from './workspaceTypes';
+import type { OpenDatabaseOptions, OpenPaneOptions, OpenTerminalOptions, PaneSpec, WorkspaceHooks } from './workspaceTypes';
 
 /** What `PaneFactory` reads of the workspace and the pane callbacks it wires back into it. */
 export interface PaneFactoryContext {
@@ -75,6 +76,7 @@ export interface PaneFactoryContext {
   send(padId: string, text: string): void;
   scratchSavedAs(id: string, path: string): void;
   openPane(spec: PaneSpec, opts?: OpenPaneOptions): void;
+  openDatabase(opts?: OpenDatabaseOptions): void;
   openTerminal(cwd?: string, opts?: OpenTerminalOptions): void;
   openLocalBrowser(url: string | null, opts?: { tab?: boolean; collapsed?: boolean; fromPaneId?: string }): void;
   showFiles(req: FilesRequest, opts?: OpenPaneOptions): void;
@@ -430,6 +432,7 @@ export class PaneFactory {
       // Without a store from the app (a browser-only run) the pane shows no engines.
       store: ctx.hooks.containers ?? (this.emptyContainers ??= new ContainersStore()),
       onShell: (c) => this.openContainerShell(id, c),
+      onOpenDatabase: (draft) => ctx.openDatabase({ draft, fromPaneId: id }),
       fixWithAgent: (root, prompt, fromPaneId) => deliverFixPrompt(ctx.fixAgentHost, root, prompt, fromPaneId),
       confirm: (o) => ctx.hooks.onConfirm?.(o) ?? Promise.resolve(false),
     });
@@ -439,6 +442,16 @@ export class PaneFactory {
   private openContainerShell(containersPaneId: string, container: Container): void {
     if (!this.ctx.store.isCollapsed(containersPaneId)) this.ctx.focusPane(containersPaneId);
     this.ctx.openPane({ kind: 'terminal', command: shellCommand(container), container: { name: container.name } });
+  }
+
+  /** Files pane "Open in Database": the file's saved connection, created on first use. */
+  private async openSqliteInDatabase(filesPaneId: string, path: string): Promise<void> {
+    try {
+      const conn = await connectionsStore.ensureSqlite(path);
+      this.ctx.openDatabase({ connectionId: conn.id, fromPaneId: filesPaneId });
+    } catch (e) {
+      showToast(`Could not open the database: ${e}`);
+    }
   }
 
   private createDatabase(id: string, host: HTMLElement, spec: Extract<PaneSpec, { kind: 'database' }>, expanded: boolean): DatabasePane {
@@ -457,7 +470,10 @@ export class PaneFactory {
         // A null id is a layout or a new pane, which starts a fresh query.
         ...(spec.queryId ? { queryId: spec.queryId } : {}),
         ...(spec.divider !== undefined ? { divider: spec.divider } : {}),
+        ...(spec.database ? { database: spec.database } : {}),
+        ...(spec.treeCollapsed !== undefined ? { treeCollapsed: spec.treeCollapsed } : {}),
       },
+      ...(spec.draft ? { draft: spec.draft } : {}),
     });
   }
 
@@ -476,6 +492,7 @@ export class PaneFactory {
       store: ctx.hooks.ports ?? (this.emptyPorts ??= new PortsStore()),
       ownerTitle: (ptyId) => ctx.titleForPty(ptyId),
       onGoToPane: (ptyId) => ctx.revealPty(ptyId),
+      onOpenDatabase: (draft) => ctx.openDatabase({ draft, fromPaneId: id }),
       confirm: (o) => ctx.hooks.onConfirm?.(o) ?? Promise.resolve(false),
     });
   }
@@ -529,6 +546,7 @@ export class PaneFactory {
         ctx.openTerminal(folder);
       },
       onSearchHere: (folder) => void this.searchFolder(id, folder),
+      onOpenDatabase: (path) => void this.openSqliteInDatabase(id, path),
       onOpenLocal: supports('localBrowser') ? (url) => ctx.openLocalBrowser(url, { fromPaneId: id }) : undefined,
       onInsertPaths: (paths, baseRoot) => ctx.insertPathIntoTab(id, paths, baseRoot),
       onPathDragStart: (paths, e, move) => ctx.startPathDrag(paths, e, move),

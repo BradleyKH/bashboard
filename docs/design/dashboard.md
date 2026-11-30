@@ -212,7 +212,7 @@ a git repo; "Explorer" is Open in the OS file manager.
 | Global pin | Type in terminal, Edit, Copy command, Remove pin |
 | Tab group header | Rename (an empty name follows the focused pane's title, as in the tab strip) |
 | Containers | Start when any container in the group is stopped, Stop when any runs, Open Containers |
-| Ports | Open localhost:&lt;port&gt; (or Open in Local Browser and Open in system browser where a Local Browser pane can open, 4.21), Go to pane (when a pane started it), Show in Ports, Copy URL, Copy command line, Copy folder, Copy PID, Stop &lt;program&gt;... |
+| Ports | Open localhost:&lt;port&gt; (or Open in Local Browser and Open in system browser where a Local Browser pane can open, 4.21), Open in Database (a listener whose program is `postgres` or `sqlservr`, which opens a Database pane, 4.33, with the connection dialog prefilled for that port), Go to pane (when a pane started it), Show in Ports, Copy URL, Copy command line, Copy folder, Copy PID, Stop &lt;program&gt;... |
 
 A pin whose path is missing is dimmed, and its menu disables everything but Remove pin. A Containers row that only reports an engine not running has no menu.
 Section headers, Wave, the footer, and the panel's background open the panel's own menu

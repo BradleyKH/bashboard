@@ -1,4 +1,10 @@
-import { parseConnections, type Connection } from './connectionsModel';
+import {
+  parseConnections,
+  samePath,
+  sqliteConnectionForPath,
+  type Connection,
+} from './connectionsModel';
+import { platformOs, type Os } from './platform';
 import {
   connectionsLoad,
   connectionsSave,
@@ -43,8 +49,13 @@ export class ConnectionsStore {
   private connections: Connection[] = [];
   private loading: Promise<void> | null = null;
   private readonly subscribers = new Set<() => void>();
+  /** Serializes `ensureSqlite` so two drops of one file save one connection. */
+  private ensuring: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly backend: ConnectionsBackend = TAURI_BACKEND) {}
+  constructor(
+    private readonly backend: ConnectionsBackend = TAURI_BACKEND,
+    private readonly os: () => Os = platformOs,
+  ) {}
 
   /** Idempotent; resolves once the first read is in. Never rejects outside Tauri. */
   load(): Promise<void> {
@@ -65,6 +76,24 @@ export class ConnectionsStore {
   async upsert(conn: Connection): Promise<void> {
     await this.load();
     await this.write(upsertConnection(this.connections, conn));
+  }
+
+  /** The saved SQLite connection for `path`, or a new one named after the file, saved first. */
+  ensureSqlite(path: string): Promise<Connection> {
+    const run = async (): Promise<Connection> => {
+      await this.load();
+      const os = this.os();
+      const saved = this.connections.find(
+        (c) => c.engine === 'sqlite' && c.path !== undefined && samePath(c.path, path, os),
+      );
+      if (saved) return saved;
+      const conn = sqliteConnectionForPath(path);
+      await this.write(upsertConnection(this.connections, conn));
+      return conn;
+    };
+    const result = this.ensuring.then(run, run);
+    this.ensuring = result.catch(() => {});
+    return result;
   }
 
   /** Also forgets the connection's remembered and saved password. */

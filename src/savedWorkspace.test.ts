@@ -482,6 +482,16 @@ describe('database panes', () => {
   it('drops a divider that is not a finite number', () => {
     for (const bad of ['0.5', NaN, Infinity, null]) expect(parse(db({ divider: bad }))).toEqual(db());
   });
+
+  it('round-trips the database and whether the tree is collapsed', () => {
+    expect(parse(db({ database: 'sales', treeCollapsed: true }))).toEqual(db({ database: 'sales', treeCollapsed: true }));
+    expect(parse(db({ treeCollapsed: false }))).toEqual(db({ treeCollapsed: false }));
+  });
+
+  it('drops a database or tree flag of the wrong type', () => {
+    for (const bad of [7, '', null, true, 'x'.repeat(257)]) expect(parse(db({ database: bad }))).toEqual(db());
+    for (const bad of ['yes', 1, null]) expect(parse(db({ treeCollapsed: bad }))).toEqual(db());
+  });
 });
 
 describe('resumeCommand', () => {

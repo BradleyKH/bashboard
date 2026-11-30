@@ -1,0 +1,597 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use super::auth::{AUTH_FAILED_PREFIX, NEEDS_PASSWORD};
+use super::metadata::METADATA_IDLE;
+use super::state::SQLSERVER_CANCEL_MESSAGE;
+use super::*;
+use crate::database::export::ExportFormat;
+use crate::database::{
+    Auth, Credential, Engine, EventSink, Interrupter, ResultSnapshot, RunOptions, SchemaKind, Session, Tag,
+};
+use crate::lock::LockExt;
+
+fn record(id: &str, engine: Engine, auth: Option<Auth>) -> ConnectionRecord {
+    ConnectionRecord {
+        id: id.into(),
+        name: "Test".into(),
+        engine,
+        host: (engine != Engine::Sqlite).then(|| "db.example".into()),
+        port: None,
+        database: None,
+        user: Some("me".into()),
+        path: None,
+        auth,
+        token_command: (auth == Some(Auth::TokenCommand)).then(|| vec!["get-token".into()]),
+        save_password: false,
+        tls: None,
+        read_only: false,
+        tag: Tag::None,
+        color: None,
+    }
+}
+
+fn pg(auth: Auth) -> ConnectionRecord {
+    record("c", Engine::Postgres, Some(auth))
+}
+
+fn mssql(auth: Auth) -> ConnectionRecord {
+    record("c", Engine::Sqlserver, Some(auth))
+}
+
+fn sqlite_file(path: &std::path::Path) -> ConnectionRecord {
+    ConnectionRecord { path: Some(path.to_string_lossy().into_owned()), ..record("c", Engine::Sqlite, None) }
+}
+
+fn no_store(_: &str) -> Option<String> {
+    None
+}
+
+struct NoInterrupt;
+impl Interrupter for NoInterrupt {
+    fn interrupt(&self) {}
+}
+
+/// A session whose runs end at once, or fail as a dropped connection would.
+struct FakeSession {
+    serial: usize,
+    fail: bool,
+    in_transaction: bool,
+    cancelled: bool,
+    switch_fails: bool,
+    switched: Arc<Mutex<Vec<String>>>,
+}
+
+impl Session for FakeSession {
+    fn info(&self) -> SessionInfo {
+        SessionInfo {
+            server_version: "fake".into(),
+            database: "main".into(),
+            read_only_enforced: false,
+            in_transaction: self.in_transaction,
+            databases: false,
+        }
+    }
+    fn run(&self, _script: String, _options: RunOptions, mut sink: EventSink) -> Result<(), String> {
+        if self.fail {
+            return Err("The database session is closed.".into());
+        }
+        sink(RunEvent::Done { elapsed_ms: 0, in_transaction: self.in_transaction, cancelled: self.cancelled });
+        Ok(())
+    }
+    fn fetch_more(&self, _: usize, _: usize, mut sink: EventSink) -> Result<(), String> {
+        sink(RunEvent::Done { elapsed_ms: 0, in_transaction: false, cancelled: false });
+        Ok(())
+    }
+    fn in_transaction(&self) -> bool {
+        self.in_transaction
+    }
+    fn interrupter(&self) -> Arc<dyn Interrupter> {
+        Arc::new(NoInterrupt)
+    }
+    fn cell_value(&self, result_index: usize, _: usize, _: usize) -> Option<CellValue> {
+        (result_index == 0).then(|| CellValue { text: Some("whole".into()), binary: false })
+    }
+    fn schema(&self, path: &[String]) -> Result<Vec<SchemaNode>, String> {
+        if self.fail {
+            return Err("The database session is closed.".into());
+        }
+        Ok(vec![SchemaNode {
+            name: format!("s{}", self.serial),
+            kind: SchemaKind::Database,
+            path: path.to_vec(),
+            expandable: true,
+            detail: None,
+            primary_key: false,
+            nullable: None,
+        }])
+    }
+    fn result_snapshot(&self, _: usize) -> Option<ResultSnapshot> {
+        None
+    }
+    fn switch_database(&self, name: &str) -> Result<(), String> {
+        if self.fail || self.switch_fails {
+            return Err("The SQL Server connection is closed.".into());
+        }
+        self.switched.lock_or_recover().push(name.to_string());
+        Ok(())
+    }
+    fn close(&self) {}
+}
+
+/// One open as the fake saw it: the credential as `pw:<secret>` or `token:<secret>`, and the
+/// database override.
+type Open = (Option<String>, Option<String>);
+
+#[derive(Default, Clone, Copy)]
+struct Config {
+    in_transaction: bool,
+    /// Sessions from the first this many opens fail at run time.
+    failing_opens: usize,
+    cancelled: bool,
+    switch_fails: bool,
+}
+
+struct Fake {
+    opens: Arc<Mutex<Vec<Open>>>,
+    tokens: Arc<AtomicUsize>,
+    switched: Arc<Mutex<Vec<String>>>,
+    state: DatabaseState,
+}
+
+/// A fake engine. An open whose secret is `bad` is rejected with `reject`'s error, which may
+/// name the secret, as a careless driver might.
+fn fake_with(config: Config, reject: fn(&str) -> String) -> Fake {
+    let opens = Arc::new(Mutex::new(Vec::new()));
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let switched = Arc::new(Mutex::new(Vec::new()));
+    let (seen, switches) = (opens.clone(), switched.clone());
+    let open: state::Opener = Box::new(move |_record, credential, database| {
+        let credential = credential.map(|c| match c {
+            Credential::Password(s) => format!("pw:{}", s.expose()),
+            Credential::AccessToken(s) => format!("token:{}", s.expose()),
+        });
+        if let Some(secret) = credential.as_deref().and_then(|c| c.split_once(':')).map(|(_, s)| s) {
+            if secret.starts_with("bad") {
+                return Err(reject(secret));
+            }
+        }
+        let mut seen = seen.lock_or_recover();
+        seen.push((credential, database));
+        let serial = seen.len();
+        Ok(Box::new(FakeSession {
+            serial,
+            fail: serial <= config.failing_opens,
+            in_transaction: config.in_transaction,
+            cancelled: config.cancelled,
+            switch_fails: config.switch_fails,
+            switched: switches.clone(),
+        }))
+    });
+    let counter = tokens.clone();
+    let run_token: auth::TokenRunner = Box::new(move |argv| {
+        assert_eq!(argv, ["get-token"]);
+        let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Secret::new(format!("tok-{n}")))
+    });
+    Fake { opens, tokens, switched, state: DatabaseState::with_parts(open, run_token) }
+}
+
+fn fake(config: Config) -> Fake {
+    fake_with(config, |secret| format!("Could not connect to db.example:5432: password authentication failed for user \"me\" ({secret}) (28P01)"))
+}
+
+impl Fake {
+    fn opens(&self) -> Vec<Open> {
+        self.opens.lock_or_recover().clone()
+    }
+    fn credentials(&self) -> Vec<Option<String>> {
+        self.opens().into_iter().map(|(c, _)| c).collect()
+    }
+}
+
+fn pw(s: &str) -> Option<Secret> {
+    Some(Secret::new(s.into()))
+}
+
+fn some(s: &str) -> Option<String> {
+    Some(s.into())
+}
+
+fn emitter() -> (Emit, mpsc::Receiver<RunEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    (Arc::new(move |e| { let _ = tx.lock_or_recover().send(e); }), rx)
+}
+
+/// Every event up to and including `done`.
+fn until_done(rx: &mpsc::Receiver<RunEvent>) -> Vec<RunEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = rx.recv_timeout(Duration::from_secs(20)).expect("the run ends");
+        let done = matches!(event, RunEvent::Done { .. });
+        events.push(event);
+        if done {
+            return events;
+        }
+    }
+}
+
+const OPTIONS: RunOptions = RunOptions { limit: 100, max_rows: 1000 };
+
+#[test]
+fn target_is_per_connection_and_rejects_bad_ids() {
+    assert_eq!(credential_target("abc").unwrap(), "bashboard:db/abc");
+    assert!(credential_target("").is_err());
+    assert!(credential_target("a b").is_err());
+}
+
+#[test]
+fn a_password_comes_from_the_argument_then_memory_then_the_store() {
+    let f = fake(Config::default());
+    let rec = pg(Auth::Password);
+    let stored = |_: &str| some("stored");
+    f.state.connect("p", rec.clone(), None, None, stored).unwrap();
+    f.state.connect("p", rec.clone(), pw("typed"), None, stored).unwrap();
+    f.state.connect("p", rec.clone(), None, None, stored).unwrap();
+    f.state.forget_password("c");
+    assert_eq!(f.state.connect("p", rec.clone(), None, None, no_store).err().unwrap(), NEEDS_PASSWORD);
+    // A server record without an auth mode uses a password.
+    f.state.connect("p", record("c", Engine::Postgres, None), None, None, stored).unwrap();
+    assert_eq!(f.credentials(), vec![some("pw:stored"), some("pw:typed"), some("pw:typed"), some("pw:stored")]);
+}
+
+#[test]
+fn other_auth_modes_never_consult_memory_or_the_store() {
+    let f = fake(Config::default());
+    let refuse = |_: &str| -> Option<String> { panic!("the store was read") };
+    f.state.connect("p", pg(Auth::Password), pw("typed"), None, no_store).unwrap();
+    f.state.connect("p", pg(Auth::None), pw("ignored"), None, refuse).unwrap();
+    f.state.connect("p", mssql(Auth::Integrated), None, None, refuse).unwrap();
+    f.state.connect("p", record("c", Engine::Sqlite, Some(Auth::Password)), None, None, refuse).unwrap();
+    assert_eq!(f.credentials(), vec![some("pw:typed"), None, None, None]);
+}
+
+#[test]
+fn a_token_command_runs_on_every_open_and_suits_the_engine() {
+    let f = fake(Config { failing_opens: 1, ..Config::default() });
+    f.state.connect("p", pg(Auth::TokenCommand), None, None, no_store).unwrap();
+    // The first session fails its run, so the run reopens it with a fresh token.
+    let (emit, _rx) = emitter();
+    f.state.run("p", "select 1".into(), OPTIONS, None, emit).unwrap();
+    f.state.connect("q", mssql(Auth::TokenCommand), None, None, no_store).unwrap();
+    assert_eq!(f.credentials(), vec![some("pw:tok-1"), some("pw:tok-2"), some("token:tok-3")]);
+    assert_eq!(f.tokens.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_rejected_password_is_reported_scrubbed_and_forgotten() {
+    let f = fake(Config::default());
+    let rec = pg(Auth::Password);
+    f.state.connect("p", rec.clone(), pw("good"), None, no_store).unwrap();
+    let error = f.state.connect("p", rec.clone(), pw("bad-secret"), None, no_store).err().unwrap();
+    assert_eq!(
+        error,
+        format!(
+            "{AUTH_FAILED_PREFIX}: Could not connect to db.example:5432: password authentication failed \
+             for user \"me\" (********) (28P01)"
+        )
+    );
+    // "good" was remembered from the first connect, and the rejection forgot it.
+    assert_eq!(f.state.connect("p", rec.clone(), None, None, no_store).err().unwrap(), NEEDS_PASSWORD);
+
+    let f = fake_with(Config::default(), |secret| {
+        format!("Could not connect to db.example: Login failed for user 'me' {secret}. (error 18456)")
+    });
+    let error = f.state.connect("p", mssql(Auth::Password), pw("bad"), None, no_store).err().unwrap();
+    assert!(error.starts_with("bashboard:auth-failed: Could not connect"), "{error}");
+    assert!(!error.contains("bad."), "{error}");
+}
+
+#[test]
+fn other_connect_failures_keep_the_password_and_have_no_prefix() {
+    let f = fake_with(Config::default(), |secret| format!("timed out connecting with {secret}"));
+    let rec = pg(Auth::Password);
+    f.state.connect("p", rec.clone(), pw("good"), None, no_store).unwrap();
+    let error = f.state.connect("p", rec.clone(), pw("bad"), None, no_store).err().unwrap();
+    assert_eq!(error, "timed out connecting with ********");
+    f.state.connect("p", rec, None, None, no_store).unwrap();
+    assert_eq!(f.credentials(), vec![some("pw:good"), some("pw:good")]);
+}
+
+#[test]
+fn a_failed_connect_does_not_reveal_the_password() {
+    let state = DatabaseState::with_parts(
+        Box::new(|_, credential, _| {
+            let Some(Credential::Password(p)) = credential else { panic!("no password") };
+            Err(format!("login failed for password={}", p.expose()))
+        }),
+        Box::new(|_| Err("unused".into())),
+    );
+    let error = state.connect("p", pg(Auth::Password), pw("hunter2"), None, no_store).err().unwrap();
+    assert!(!error.contains("hunter2"), "{error}");
+    // A real SQLite open failure, too.
+    let missing = std::env::temp_dir().join("bashboard-db-missing-file.sqlite");
+    let error = DatabaseState::default()
+        .connect("p", sqlite_file(&missing), pw("hunter2"), None, no_store)
+        .err()
+        .unwrap();
+    assert!(!error.contains("hunter2"), "{error}");
+}
+
+#[test]
+fn a_dropped_session_is_reopened_once_with_the_same_password_and_database() {
+    let f = fake(Config { failing_opens: 1, ..Config::default() });
+    f.state.connect("p", pg(Auth::Password), pw("pw"), some("other"), no_store).unwrap();
+    let (emit, rx) = emitter();
+    f.state.run("p", "select 1".into(), OPTIONS, None, emit).unwrap();
+    assert!(matches!(rx.recv().unwrap(), RunEvent::Done { .. }));
+    assert_eq!(f.opens(), vec![(some("pw:pw"), some("other")), (some("pw:pw"), some("other"))]);
+}
+
+#[test]
+fn a_session_that_keeps_failing_reports_the_error_after_one_reopen() {
+    let f = fake(Config { failing_opens: 2, ..Config::default() });
+    f.state.connect("p", pg(Auth::None), None, None, no_store).unwrap();
+    let (emit, _rx) = emitter();
+    assert!(f.state.run("p", "select 1".into(), OPTIONS, None, emit).is_err());
+    assert_eq!(f.opens().len(), 2);
+}
+
+#[test]
+fn a_drop_with_a_transaction_open_is_an_error_and_the_next_run_reconnects() {
+    let f = fake(Config { in_transaction: true, failing_opens: 1, ..Config::default() });
+    f.state.connect("p", pg(Auth::None), None, None, no_store).unwrap();
+    let (emit, _rx) = emitter();
+    let error = f.state.run("p", "select 1".into(), OPTIONS, None, emit.clone()).err().unwrap();
+    assert!(error.contains("transaction"), "{error}");
+    assert_eq!(f.opens().len(), 1);
+    assert!(f.state.run("p", "select 1".into(), OPTIONS, None, emit).is_ok());
+    assert_eq!(f.opens().len(), 2);
+}
+
+#[test]
+fn runs_are_tracked_per_pane_and_replaced_by_the_next_run() {
+    let f = fake(Config::default());
+    f.state.connect("a", pg(Auth::None), None, None, no_store).unwrap();
+    f.state.connect("b", pg(Auth::None), None, None, no_store).unwrap();
+    let (emit, _rx) = emitter();
+    let a1 = f.state.run("a", "x".into(), OPTIONS, None, emit.clone()).unwrap();
+    let b1 = f.state.run("b", "x".into(), OPTIONS, None, emit.clone()).unwrap();
+    assert_ne!(a1, b1);
+    assert!(f.state.fetch_more(&a1, 0, 10, None).is_ok());
+    let a2 = f.state.run("a", "x".into(), OPTIONS, None, emit.clone()).unwrap();
+    assert!(f.state.fetch_more(&a1, 0, 10, None).is_err());
+    assert!(f.state.fetch_more(&a2, 0, 10, None).is_ok());
+    assert!(f.state.fetch_more(&b1, 0, 10, None).is_ok());
+    f.state.cancel("run-unknown");
+    f.state.disconnect("b");
+    assert!(f.state.fetch_more(&b1, 0, 10, None).is_err());
+    assert!(f.state.run("b", "x".into(), OPTIONS, None, emit).is_err());
+    assert_eq!(f.state.cell("a", 0, 0, 0).unwrap().text.as_deref(), Some("whole"));
+    assert!(f.state.cell("a", 1, 0, 0).is_err());
+}
+
+#[test]
+fn a_cancelled_sql_server_run_says_the_connection_closed() {
+    let f = fake(Config { cancelled: true, ..Config::default() });
+    f.state.connect("s", mssql(Auth::Integrated), None, None, no_store).unwrap();
+    f.state.connect("p", pg(Auth::None), None, None, no_store).unwrap();
+    let (emit, rx) = emitter();
+    f.state.run("s", "waitfor delay '00:01:00'".into(), OPTIONS, None, emit.clone()).unwrap();
+    let events = until_done(&rx);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], RunEvent::Message { text: SQLSERVER_CANCEL_MESSAGE.into() });
+    f.state.run("p", "select pg_sleep(60)".into(), OPTIONS, None, emit).unwrap();
+    assert_eq!(until_done(&rx).len(), 1);
+}
+
+#[test]
+fn a_finished_sql_server_run_has_no_cancel_message() {
+    let f = fake(Config::default());
+    f.state.connect("s", mssql(Auth::Integrated), None, None, no_store).unwrap();
+    let (emit, rx) = emitter();
+    f.state.run("s", "select 1".into(), OPTIONS, None, emit).unwrap();
+    assert_eq!(until_done(&rx).len(), 1);
+}
+
+#[test]
+fn postgres_changes_database_by_reconnecting_with_the_same_credential() {
+    let f = fake(Config::default());
+    f.state.connect("p", pg(Auth::TokenCommand), None, None, no_store).unwrap();
+    let (emit, _rx) = emitter();
+    let run = f.state.run("p", "select 1".into(), OPTIONS, None, emit).unwrap();
+    f.state.use_database("p", "other").unwrap();
+    assert_eq!(f.opens(), vec![(some("pw:tok-1"), None), (some("pw:tok-2"), some("other"))]);
+    // The old session's results went with it.
+    assert!(f.state.fetch_more(&run, 0, 10, None).is_err());
+    assert!(f.state.use_database("p", "  ").is_err());
+
+    let f = fake(Config { in_transaction: true, ..Config::default() });
+    f.state.connect("p", pg(Auth::None), None, None, no_store).unwrap();
+    let error = f.state.use_database("p", "other").err().unwrap();
+    assert!(error.contains("transaction"), "{error}");
+    assert_eq!(f.opens().len(), 1);
+}
+
+#[test]
+fn sql_server_changes_database_with_use_and_reconnects_only_when_closed() {
+    let f = fake(Config::default());
+    f.state.connect("s", mssql(Auth::Integrated), None, None, no_store).unwrap();
+    f.state.use_database("s", "other").unwrap();
+    assert_eq!(*f.switched.lock_or_recover(), vec!["other".to_string()]);
+    assert_eq!(f.opens().len(), 1);
+
+    let f = fake(Config { switch_fails: true, ..Config::default() });
+    f.state.connect("s", mssql(Auth::Integrated), None, None, no_store).unwrap();
+    f.state.use_database("s", "other").unwrap();
+    assert_eq!(f.opens(), vec![(None, None), (None, some("other"))]);
+
+    // A switch that fails inside a transaction never trades it for a reconnect.
+    let f = fake(Config { switch_fails: true, in_transaction: true, ..Config::default() });
+    f.state.connect("s", mssql(Auth::Integrated), None, None, no_store).unwrap();
+    assert!(f.state.use_database("s", "other").is_err());
+    assert_eq!(f.opens().len(), 1);
+
+    let path = std::env::temp_dir().join(format!("bashboard-db-use-{}.sqlite", std::process::id()));
+    rusqlite::Connection::open(&path).unwrap();
+    let state = DatabaseState::default();
+    state.connect("q", sqlite_file(&path), None, None, no_store).unwrap();
+    assert!(state.use_database("q", "other").is_err());
+    state.disconnect("q");
+    let _ = std::fs::remove_file(&path);
+}
+
+fn names(nodes: Result<Vec<SchemaNode>, String>) -> Vec<String> {
+    nodes.unwrap().into_iter().map(|n| n.name).collect()
+}
+
+#[test]
+fn metadata_sessions_are_shared_per_connection_and_database() {
+    let f = fake(Config::default());
+    let now = Instant::now();
+    let rec = pg(Auth::Password);
+    f.state.connect("p", rec.clone(), pw("typed"), None, no_store).unwrap();
+    // The pane's session is never the metadata session.
+    assert_eq!(names(f.state.schema(rec.clone(), None, &[], no_store, now)), ["s2"]);
+    assert_eq!(names(f.state.schema(rec.clone(), None, &["x".into()], no_store, now)), ["s2"]);
+    assert_eq!(names(f.state.schema(rec.clone(), some("other"), &[], no_store, now)), ["s3"]);
+    assert_eq!(names(f.state.schema(rec.clone(), some(""), &[], no_store, now)), ["s2"]);
+    assert_eq!(f.opens()[1..], [(some("pw:typed"), None), (some("pw:typed"), some("other"))]);
+    // Without a remembered or stored password, the tree fails as a connect does.
+    f.state.forget_password("c");
+    let other = record("d", Engine::Postgres, Some(Auth::Password));
+    assert_eq!(f.state.schema(other, None, &[], no_store, now).err().unwrap(), NEEDS_PASSWORD);
+}
+
+#[test]
+fn metadata_sessions_close_after_five_idle_minutes() {
+    let f = fake(Config::default());
+    let start = Instant::now();
+    let rec = pg(Auth::None);
+    f.state.schema(rec.clone(), None, &[], no_store, start).unwrap();
+    f.state.metadata.sweep(start + METADATA_IDLE - Duration::from_secs(1));
+    assert_eq!(f.state.metadata.len(), 1);
+    // Use renews the idle clock.
+    let later = start + Duration::from_secs(120);
+    f.state.schema(rec.clone(), None, &[], no_store, later).unwrap();
+    f.state.metadata.sweep(start + METADATA_IDLE);
+    assert_eq!(f.state.metadata.len(), 1);
+    f.state.metadata.sweep(later + METADATA_IDLE);
+    assert_eq!(f.state.metadata.len(), 0);
+    assert_eq!(names(f.state.schema(rec, None, &[], no_store, later + METADATA_IDLE)), ["s2"]);
+}
+
+#[test]
+fn metadata_sessions_follow_edits_to_the_connection() {
+    let f = fake(Config::default());
+    let now = Instant::now();
+    let rec = pg(Auth::None);
+    f.state.schema(rec.clone(), None, &[], no_store, now).unwrap();
+    let edited = ConnectionRecord { port: Some(6543), ..rec.clone() };
+    assert_eq!(names(f.state.schema(edited.clone(), None, &[], no_store, now)), ["s2"]);
+    f.state.metadata.retain_records(&[edited.clone()]);
+    assert_eq!(f.state.metadata.len(), 1);
+    f.state.metadata.retain_records(&[rec]);
+    assert_eq!(f.state.metadata.len(), 0);
+    f.state.schema(edited, None, &[], no_store, now).unwrap();
+    f.state.metadata.retain_records(&[]);
+    assert_eq!(f.state.metadata.len(), 0);
+}
+
+#[test]
+fn a_failing_metadata_session_is_replaced_once() {
+    let f = fake(Config { failing_opens: 1, ..Config::default() });
+    let now = Instant::now();
+    let rec = pg(Auth::None);
+    // A fresh session's failure is the tree's error; a kept session's failure may be a dropped
+    // connection, so the call opens a new one.
+    assert!(f.state.schema(rec.clone(), None, &[], no_store, now).is_err());
+    assert_eq!(names(f.state.schema(rec, None, &[], no_store, now)), ["s2"]);
+}
+
+#[test]
+fn a_kept_run_exports_and_a_replaced_one_does_not() {
+    let path = std::env::temp_dir().join(format!("bashboard-db-export-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE t(a INTEGER, b TEXT); INSERT INTO t VALUES (1, 'x,y'), (2, NULL);")
+        .unwrap();
+    let state = DatabaseState::default();
+    state.connect("p", sqlite_file(&path), None, None, no_store).unwrap();
+    let (emit, rx) = emitter();
+    let run = state.run("p", "SELECT a, b FROM t ORDER BY a".into(), OPTIONS, None, emit.clone()).unwrap();
+    until_done(&rx);
+    assert_eq!(state.export(&run, 0, ExportFormat::Csv, None).unwrap(), ("a,b\r\n1,\"x,y\"\r\n2,".to_string(), 2));
+    let (insert, _) = state.export(&run, 0, ExportFormat::Insert, Some("main.t2")).unwrap();
+    assert!(insert.starts_with("INSERT INTO \"main\".\"t2\""), "{insert}");
+    assert!(state.export(&run, 1, ExportFormat::Csv, None).is_err());
+    assert!(state.export("run-unknown", 0, ExportFormat::Csv, None).is_err());
+    state.run("p", "SELECT 1".into(), OPTIONS, None, emit).unwrap();
+    until_done(&rx);
+    assert!(state.export(&run, 0, ExportFormat::Csv, None).is_err());
+    state.disconnect("p");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_timeout_interrupts_a_long_query() {
+    let path = std::env::temp_dir().join(format!("bashboard-db-timeout-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE t(x);").unwrap();
+    let state = DatabaseState::default();
+    state.connect("p", sqlite_file(&path), None, None, no_store).unwrap();
+    let (emit, rx) = emitter();
+    let started = Instant::now();
+    state
+        .run(
+            "p",
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c;".into(),
+            OPTIONS,
+            Some(Duration::from_millis(300)),
+            emit,
+        )
+        .unwrap();
+    let events = until_done(&rx);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(events.iter().any(|e| matches!(e, RunEvent::Message { text } if text.contains("timed out"))));
+    assert!(matches!(events.last(), Some(RunEvent::Done { cancelled: true, .. })));
+    state.disconnect("p");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Against the live servers of the engines' own live tests (`BASHBOARD_TEST_PG`,
+/// `BASHBOARD_TEST_MSSQL`): a wrong password comes back as auth-failed without the password.
+#[test]
+#[ignore]
+fn live_servers_report_a_wrong_password_as_auth_failed() {
+    let pg_env = std::env::var("BASHBOARD_TEST_PG").expect("set BASHBOARD_TEST_PG");
+    let pg_parts: Vec<&str> = pg_env.splitn(5, ':').collect();
+    let mssql_env = std::env::var("BASHBOARD_TEST_MSSQL").expect("set BASHBOARD_TEST_MSSQL");
+    let mssql_parts: Vec<&str> = mssql_env.splitn(4, ',').collect();
+    let pg = ConnectionRecord {
+        host: some(pg_parts[0]),
+        port: pg_parts[1].parse().ok(),
+        user: some(pg_parts[2]),
+        tls: Some(crate::database::Tls { mode: Some(crate::database::TlsMode::Disable), ..Default::default() }),
+        ..pg(Auth::Password)
+    };
+    let mssql = ConnectionRecord {
+        host: some(mssql_parts[0]),
+        port: mssql_parts[1].parse().ok(),
+        user: some(mssql_parts[2]),
+        tls: Some(crate::database::Tls { trust_server_certificate: true, ..Default::default() }),
+        ..mssql(Auth::Password)
+    };
+    let state = DatabaseState::default();
+    for rec in [pg, mssql] {
+        let error = state.connect("p", rec.clone(), pw("wrong-pw-1234"), None, no_store).err().unwrap();
+        println!("{error}");
+        assert!(error.starts_with("bashboard:auth-failed: "), "{error}");
+        assert!(!error.contains("wrong-pw-1234"), "{error}");
+        assert_eq!(state.connect("p", rec, None, None, no_store).err().unwrap(), NEEDS_PASSWORD);
+    }
+}

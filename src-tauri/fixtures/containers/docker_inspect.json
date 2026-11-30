@@ -1,0 +1,20 @@
+[
+  {
+    "Id": "2afc77c8f602448949e5cfbbd63bbe33c59b4378c46ab1a1f5b5c8babac555fa",
+    "Name": "/bb-probe-env",
+    "Config": {
+      "Image": "postgres:17-alpine",
+      "Env": [
+        "POSTGRES_PASSWORD=x",
+        "POSTGRES_DB=probe",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "GOSU_VERSION=1.19",
+        "LANG=en_US.utf8",
+        "PG_MAJOR=17",
+        "PG_VERSION=17.10",
+        "DOCKER_PG_LLVM_DEPS=llvm19-dev \t\tclang19",
+        "PGDATA=/var/lib/postgresql/data"
+      ]
+    }
+  }
+]

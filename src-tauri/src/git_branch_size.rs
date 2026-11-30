@@ -64,6 +64,8 @@ const GENERATED_SUFFIXES: [&str; 14] = [
 ];
 /// Whole names of generated files: the type stub Next.js rewrites on every `next dev`.
 const GENERATED_NAMES: [&str; 1] = ["next-env.d.ts"];
+/// Whole names of test files: the module a Rust `#[cfg(test)] mod tests;` declaration loads.
+const TEST_NAMES: [&str; 1] = ["tests.rs"];
 /// The `.gitattributes` attributes `check-attr` reports on. `linguist-generated` and
 /// `linguist-vendored` are what GitHub collapses in a diff; `-diff` (also set by the `binary`
 /// macro) says the file has no meaningful diff.
@@ -148,6 +150,7 @@ pub(crate) fn is_excluded(path: &str) -> bool {
         || folders.iter().any(|s| GENERATED_SEGMENTS.contains(s))
         || LOCKFILES.contains(name)
         || GENERATED_NAMES.contains(name)
+        || TEST_NAMES.contains(name)
     {
         return true;
     }
@@ -173,6 +176,7 @@ pub(crate) fn is_excluded(path: &str) -> bool {
     marked(".test.")
         || marked(".spec.")
         || marked("_test.")
+        || marked("_tests.")
         || marked(".generated.")
         || marked(".gen.")
         || (name.starts_with("test_") && name.ends_with(".py"))
@@ -408,6 +412,9 @@ mod tests {
             "src/keys.test.ts",
             "src/a.spec.js",
             "pkg/x_test.go",
+            "src/database/commands/tests.rs",
+            "src/postgres/live_tests.rs",
+            "lib/parser_tests.py",
             "tools/test_thing.py",
             "pnpm-lock.yaml",
             "src-tauri/Cargo.lock",
@@ -464,6 +471,9 @@ mod tests {
             "x.test",
             ".test.ts",
             "test_thing.rs",
+            "src/contests.rs",
+            "src/tests_util.rs",
+            "_tests.rs",
             "docs/spec.md",
             "go.mod",
             "Cargo.toml",

@@ -1,7 +1,9 @@
 # Proposal: a Database pane
 
-Status: step 1 of the plan (connections and SQLite) is implemented and specified in
-[../database.md](../database.md); the remaining steps are proposed.
+Status: steps 1 through 6 of the plan (connections and SQLite, the schema tree, PostgreSQL, SQL
+Server, export with write confirmations and Fetch all, and discovery) are implemented and
+specified in [../database.md](../database.md). MySQL and MariaDB, repo config suggestions, `bb db`,
+and streaming an export past `database.maxRows` are proposed.
 
 ## Problem
 

@@ -253,6 +253,7 @@ pub fn run() {
             roster::init(app.handle());
             history::index::init(app.handle());
             workspace::init(app.handle());
+            database::commands::init(app.handle());
             pty::init_activity(app.handle());
             containers::init(app.handle());
             media::init(app.handle());
@@ -343,6 +344,9 @@ pub fn run() {
             database::commands::db_set_password,
             database::commands::db_clear_password,
             database::commands::db_pick_file,
+            database::commands::db_schema,
+            database::commands::db_export,
+            database::commands::db_use_database,
             workspace::scrollback_save,
             page_watchdog::page_pong,
             app_log::frontend_error,
@@ -405,6 +409,7 @@ pub fn run() {
             containers::containers_logs_stop,
             containers::containers_stats,
             containers::containers_watch,
+            containers::container_db_env,
             search::search_start,
             search::search_cancel,
             setup::setup_repo_candidates,

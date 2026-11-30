@@ -2,6 +2,7 @@ import type { Container, ContainerAction } from './containers';
 import type { ContainerGroup, DashboardContainerRow } from './containerGroups';
 import { isLoopbackUrl } from './localBrowserModel';
 import { item, separator, type MenuEntry } from './contextMenuModel';
+import { draftForContainer } from './databaseDiscovery';
 
 export interface ContainerGroupMenuHandlers {
   onAction: (action: ContainerAction) => void;
@@ -14,6 +15,11 @@ export interface ContainerRowMenuHandlers extends ContainerGroupMenuHandlers {
   /** Opens a loopback URL in a Local Browser pane; omitted where none can open. */
   onOpenLocal?: (url: string) => void;
   onCopyName: (name: string) => void;
+  /**
+   * Offered on a database container with a published port. The handler fetches the container's
+   * environment and builds the draft, so opening the menu inspects nothing.
+   */
+  onOpenDatabase?: () => void;
 }
 
 export interface ContainerSectionMenuHandlers {
@@ -35,7 +41,7 @@ export function containerGroupMenuItems(
   ];
 }
 
-/** Actions for one container, then one Open item per published TCP port, then Copy name. */
+/** Actions for one container, Open in Database for a database image, one Open item per published TCP port, then Copy name. */
 export function containerRowMenuItems(
   container: Container,
   busy: boolean,
@@ -49,6 +55,9 @@ export function containerRowMenuItems(
     item('Logs', () => handlers.onLogs()),
     item('Shell', () => handlers.onShell(), { enabled: running }),
   ];
+  const openDatabase = handlers.onOpenDatabase;
+  // The environment only fills in the user and database, so matching needs none of it.
+  if (openDatabase && draftForContainer(container, {})) entries.push(item('Open in Database', openDatabase));
   const hostPorts: number[] = [];
   for (const p of container.ports) {
     // Only TCP ports can serve http, the same rule that links a port in the row.

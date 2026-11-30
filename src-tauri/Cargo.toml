@@ -50,6 +50,20 @@ trash = "5.3.0"
 plist = "1.10.3"
 # The Database pane's SQLite engine, bundled so every OS runs the same SQLite build.
 rusqlite = { version = "0.43.0", features = ["bundled", "column_decltype"] }
+# The PostgreSQL engine, with TLS on the rustls and ring provider ureq already builds.
+tokio-postgres = { version = "0.7.13", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["ring"] }
+rustls-platform-verifier = "0.7"
+tokio = { version = "1", features = ["net", "time", "sync", "rt-multi-thread"] }
+# The SQL Server engine. 0.12, not 0.13: 0.13's rustls feature hardcodes the aws-lc-rs provider,
+# a second crypto library beside ring; 0.12 builds its own rustls 0.21 on ring instead. Its
+# Numeric type carries full-precision decimals, so no decimal crate.
+tiberius = { version = "0.12.3", default-features = false, features = ["tds73", "rustls", "chrono", "sql-browser-tokio"] }
+# tiberius returns results only as a futures `Stream`, and reports PRINT messages, row counts, and
+# transaction changes only through `tracing`, which the SQL Server engine captures.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tokio-util = { version = "0.7", features = ["compat"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -68,6 +82,8 @@ windows-core = "0.62"
 windows = { version = "0.62", features = ["ApplicationModel", "Foundation", "Graphics_Imaging", "Media", "Media_Control", "Storage_Streams", "Win32_Graphics_DirectWrite", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Variant", "Win32_UI_Shell"] }
 tauri-winrt-notification = "0.8.1"
 clipboard-win = "5.4"
+# Windows authentication for SQL Server (AuthMethod::Integrated, through SSPI).
+tiberius = { version = "0.12.3", default-features = false, features = ["winauth"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-process = "2.4.0"

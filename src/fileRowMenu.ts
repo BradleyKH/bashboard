@@ -1,5 +1,6 @@
 import { item, separator, submenu, type MenuEntry } from './contextMenuModel';
 import { isHtmlFile } from './browserPaneModel';
+import { isSqliteFile } from './databaseDiscovery';
 import type { FileEntry } from './filesModel';
 import { openInFileManagerLabel, platformOs, primaryName } from './platform';
 
@@ -24,6 +25,8 @@ export interface FileRowMenuHandlers<T extends FileEntry = FileEntry> {
   openInEditor: (entry: T) => void;
   /** Absent where the Local Browser is unavailable; the item is then left out. */
   openInLocalBrowser?: (entry: T) => void;
+  /** Offered on SQLite files; absent leaves the item out. */
+  openInDatabase?: (entry: T) => void;
   copyPath: (entries: T[]) => void;
   insertPath: (entries: T[]) => void;
   /** `toDir` is the chosen target's absolute folder; `files` are never folders. */
@@ -66,6 +69,10 @@ export function fileRowMenuItems<T extends FileEntry>(
     const openLocal = handlers.openInLocalBrowser;
     if (openLocal && !entry.isDir && isHtmlFile(entry.name)) {
       out.push(item('Open in Local Browser', () => openLocal(entry)));
+    }
+    const openDb = handlers.openInDatabase;
+    if (openDb && !entry.isDir && isSqliteFile(entry.name)) {
+      out.push(item('Open in Database', () => openDb(entry)));
     }
     out.push(separator());
   }

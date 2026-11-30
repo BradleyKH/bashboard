@@ -643,6 +643,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
         hint: '0 turns the timeout off',
         applies: 'live',
       },
+      {
+        path: ['database', 'confirmWrites'],
+        label: 'Confirm destructive statements',
+        kind: 'toggle',
+        hint: 'Ask before UPDATE or DELETE without a WHERE, DROP, TRUNCATE, or ALTER. Production connections confirm those regardless',
+        applies: 'live',
+      },
     ],
   },
   {

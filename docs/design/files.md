@@ -392,6 +392,9 @@ Delete.
 - Open in Local Browser (a single selected `.html` or `.htm` file, Windows only): a Local Browser
   pane (4.21) on the file's `file:///` URL, beside the Files pane. A path off a local drive (a
   network share) shows a toast instead.
+- Open in Database (a single selected `.db`, `.sqlite`, `.sqlite3`, or `.db3` file): a Database
+  pane (4.33) beside the Files pane, on the saved connection for that path, which is created and
+  saved on first use, named after the file.
 - Cut and Copy: as Ctrl+X and Ctrl+C, below.
 - Paste (a single folder row): pastes the clipboard's files into that folder, as Ctrl+V does into
   the folder shown.
@@ -420,7 +423,8 @@ A right-click in the preview outside the text editor offers Copy (with text sele
 (disabled when the preview has no find bar), Open in editor, and Copy path, for the previewed
 file; with no file previewed there is no menu. The text editor has the text field menu (4.4).
 
-Rows, files and folders alike, drag their paths onto a terminal or scratch pad (4.4). Dragging
+Rows, files and folders alike, drag their paths onto a terminal or scratch pad (4.4), or a SQLite
+file onto a Database pane (4.33). Dragging
 a selected row drags the whole selection; dragging another row drags just it, selecting it.
 
 **Moving by drag.** A drag of files only (no folders) also targets folders: a folder row in any

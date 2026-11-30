@@ -20,6 +20,7 @@ line with strings), so each engine has its own parser into the shared `Container
 | `containers_action(engine, ids, action)` | `start`, `stop`, or `restart`; ids follow `--` |
 | `containers_logs(engine, id, onData) -> streamId`, `containers_logs_stop(streamId)` | `logs -f --tail 500`, stdout and stderr streamed over a `Channel` as raw bytes |
 | `containers_stats(engine, ids) -> ContainerStats[]` | `stats --no-stream --format json`: CPU and memory |
+| `container_db_env(id) -> Record<string, string>` | `inspect` on the first running engine that knows the container, returning only `POSTGRES_USER` and `POSTGRES_DB` from its environment. Every other variable, every password included, is dropped in the core. It prefills a Database connection (4.33) |
 | `containers_watch(watching)` | Runs nothing: tells the core whether container state is on screen (below) |
 | `containers_engine_start(engine)`, `containers_engine_stop(engine)` | The engine's own start or stop (below), then a probe every 2 seconds until the engine agrees, for up to 4 minutes. One at a time per engine |
 
@@ -153,7 +154,10 @@ container row has Logs and Shell, so its three buttons sit over its containers' 
 
 A right-click on a group heading offers Start, Stop, and Restart, enabled as the heading's
 buttons are. A right-click on a container row offers Start, Stop, Restart, Logs, and Shell
-(enabled only while running); then one Open `localhost:<port>` per distinct published TCP port (a pair, in Local Browser and in
+(enabled only while running); then Open in Database for a container whose image is `postgres` or
+`mcr.microsoft.com/mssql/server` and that publishes a TCP port, which reads
+the container's environment (`container_db_env`) when chosen and opens a Database pane (4.33) beside
+this one with the connection dialog prefilled; then one Open `localhost:<port>` per distinct published TCP port (a pair, in Local Browser and in
 the system browser, where a Local Browser pane can open, 4.21);
 then Copy name. A dashboard Containers row has its own menu (4.6).
 
@@ -251,5 +255,6 @@ buttons that sort on that column ascending (Up shortest first), a second click d
 an arrow on the active one. Ties fall back to port, then pid, and rows with no owning pane stay
 last when sorting by Pane in either direction. The sort is not saved. A click selects a row, a double-click outside the buttons does what Open does (opens
 `http://localhost:<port>` in a Local Browser pane where one can open, 4.21, else in the system
-browser), and the context menu is the dashboard's, less Show in Ports. When nothing on screen changed but the uptimes, a poll updates them in place rather than
+browser), and the context menu is the dashboard's, less Show in Ports; its Open in Database item opens the Database pane
+(4.33) beside the Ports pane. When nothing on screen changed but the uptimes, a poll updates them in place rather than
 rebuilding the list. The pane saves no state.

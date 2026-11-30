@@ -41,6 +41,12 @@ describe('runTarget', () => {
   it('runs the statement at the cursor when nothing is selected', () => {
     expect(runTarget(sql, 14, 14)).toEqual({ sql: 'select 2', start: 10 });
   });
+  it('takes the dialect for the statement at the cursor', () => {
+    const pg = 'do $$ begin select 1; end $$; select 2;';
+    expect(runTarget(pg, 5, 5, 'postgres')).toEqual({ sql: 'do $$ begin select 1; end $$', start: 0 });
+    const ms = 'select 1\nselect 2\nGO\nselect 3';
+    expect(runTarget(ms, 3, 3, 'sqlserver')).toEqual({ sql: 'select 1\nselect 2', start: 0 });
+  });
   it('has nothing to run for a blank selection or text', () => {
     expect(runTarget('a  \n b', 1, 4)).toBeNull();
     expect(runTarget('  \n', 1, 1)).toBeNull();

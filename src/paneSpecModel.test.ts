@@ -76,6 +76,12 @@ describe('restoredSpec', () => {
     expect(restoredSpec({ ...pane, queryId: null }, opts, loaders())).toMatchObject({ kind: 'database', queryId: null });
   });
 
+  it("keeps a Database pane's picked database and hidden tree", () => {
+    const pane = { key: 'd', collapsed: false, kind: 'database' as const, connectionId: 'c-1', queryId: 'q-1', database: 'other', treeCollapsed: true };
+    const opts = { loadScratch: false, loadScrollback: false };
+    expect(restoredSpec(pane, opts, loaders())).toMatchObject({ kind: 'database', database: 'other', treeCollapsed: true });
+  });
+
   it('defaults a Files pane to not expanded, in the Folder view', () => {
     const spec = restoredSpec(
       { key: 'v1', collapsed: false, kind: 'files', folder: 'C:\\r\\src', selected: null, root: 'C:\\r' },
