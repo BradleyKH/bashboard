@@ -103,8 +103,8 @@ exact transitions as they happen.
      cannot cost the agent its reply. The event is the `event` argument or, failing that, the
      payload's `hook_event_name`. On `SessionStart` (every `source`: startup, resume, clear,
      compact, fork, new), unless `BASHBOARD_AGENT_CONTEXT` is `0`, the reply is one JSON object
-     and a newline carrying `SESSION_CONTEXT`, a short ASCII note naming `bb term`, `bb edit`,
-     `bb scratch`, `bb pr size`, `bb ci`, and `bb help`, worded as facts rather than
+     and a newline carrying `SESSION_CONTEXT`, a short ASCII note naming `bb term`, `bb browse`,
+     `bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`, worded as facts rather than
      instructions: `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":...}}`
      for Claude Code and Codex, and `{"additionalContext":...}` for Copilot. Every other event
      prints nothing, because Codex's `PermissionRequest` and Copilot's `permissionRequest` read

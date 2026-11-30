@@ -11,12 +11,15 @@ import type { Os } from './platform';
 import { SCRIM_PRESETS } from './scrim';
 import type { BackdropStyle } from './settings';
 import type { ShellIntegrationStatus } from './shellIntegration';
+import type { SkillStatus } from './skillInstall';
 
 export type SetupStep = 'git' | 'shell' | 'shellIntegration' | 'editor' | 'favorites' | 'agents' | 'look';
 
 export interface SetupStepOptions {
   /** The agents that have run on this machine, each with its hook state. */
   agents: AgentHooks[];
+  /** The Claude Code skill's state; null or absent when it could not be read. */
+  skill?: SkillStatus | null;
   /** Whether Git (Git Bash on Windows) was found when the wizard opened. */
   gitFound: boolean;
   /** Set once Git is installed from the wizard, which keeps the Git step listed. */
@@ -50,6 +53,17 @@ export function agentHooksFrom(previews: HookInstallPreview[]): AgentHooks[] {
   });
 }
 
+/**
+ * What the agents step offers for the Claude Code skill: nothing until Claude Code has run here,
+ * and nothing for a current skill or the user's own file by that name.
+ */
+export function skillOffer(skill: SkillStatus | null | undefined): 'install' | 'update' | null {
+  if (!skill?.detected) return null;
+  if (skill.state === 'missing') return 'install';
+  if (skill.state === 'outdated') return 'update';
+  return null;
+}
+
 /** The wizard's element builders, shared with the step renderers in their own files. */
 export interface SetupStepUi {
   note(text: string): HTMLElement;
@@ -66,7 +80,7 @@ const DEFAULT_EDITOR: Choice = { value: 'default', label: "The file's default ap
 /**
  * The steps to show, in order: Git only when Git (Git Bash on Windows) was missing, shell integration only when
  * the default shell takes the lines (Git Bash, zsh, Unix bash, or fish) and they are not current, the agents step only when
- * a detected agent lacks the hooks.
+ * a detected agent lacks the hooks or the Claude Code skill is missing or out of date.
  */
 export function setupSteps(opts: SetupStepOptions): SetupStep[] {
   const steps: SetupStep[] = [];
@@ -83,7 +97,7 @@ export function setupSteps(opts: SetupStepOptions): SetupStep[] {
     steps.push('shellIntegration');
   }
   steps.push('editor', 'favorites');
-  if (opts.agents.some((a) => !a.installed)) steps.push('agents');
+  if (opts.agents.some((a) => !a.installed) || skillOffer(opts.skill) !== null) steps.push('agents');
   steps.push('look');
   return steps;
 }

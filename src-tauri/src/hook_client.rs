@@ -108,7 +108,8 @@ pub fn run(args: &[String], post: Post) -> u8 {
 /// possible prompt injection.
 pub const SESSION_CONTEXT: &str = "This session is running in a Bashboard terminal pane, so the \
 `bb` command can drive the Bashboard app: `bb term --tab -- <command>` runs a long-lived command \
-(dev server, test watcher) in its own tab, `bb edit <path>:<line>` opens a file in the editor, \
+(dev server, test watcher) in its own tab, `bb browse <port or localhost URL>` shows a local page \
+such as that dev server, `bb edit <path>:<line>` opens a file in the editor, \
 `<command> | bb scratch` shows output in a scratch pad, `bb pr size` checks the branch size before \
 committing, and `bb ci wait` / `bb ci log` follow CI after a push. Run `bb help` for every command.";
 

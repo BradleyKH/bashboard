@@ -12,7 +12,9 @@ import {
   scrimPresetFor,
   agentHooksFrom,
   setupSteps,
+  skillOffer,
 } from './setupModel';
+import type { SkillStatus } from './skillInstall';
 
 describe('setupSteps', () => {
   const base = { gitFound: true, defaultShell: 'gitBash', shellIntegrationStatus: 'installed' as const };
@@ -41,6 +43,16 @@ describe('setupSteps', () => {
 
   it('skips the step when no agent is detected', () => {
     expect(setupSteps({ ...base, ...noHooks })).toEqual(without);
+  });
+
+  it('shows the agents step for a missing or outdated Claude Code skill, even with every hook in', () => {
+    const skill = (state: SkillStatus['state'], detected = true): SkillStatus => ({ detected, path: 'p', state });
+    expect(setupSteps({ ...base, agents: [claudeIn], skill: skill('missing') })).toEqual(withAgents);
+    expect(setupSteps({ ...base, agents: [claudeIn], skill: skill('outdated') })).toEqual(withAgents);
+    expect(setupSteps({ ...base, agents: [claudeIn], skill: skill('current') })).toEqual(without);
+    expect(setupSteps({ ...base, agents: [claudeIn], skill: skill('foreign') })).toEqual(without);
+    expect(setupSteps({ ...base, agents: [], skill: skill('missing', false) })).toEqual(without);
+    expect(setupSteps({ ...base, agents: [claudeIn], skill: null })).toEqual(without);
   });
 
   const hooks = noHooks;
@@ -275,5 +287,21 @@ describe('repoFolderPlaceholder', () => {
   it('shows a home-relative path on Linux and macOS', () => {
     expect(repoFolderPlaceholder('linux')).toBe('~/source/repos');
     expect(repoFolderPlaceholder('macos')).toBe('~/source/repos');
+  });
+});
+
+describe('skillOffer', () => {
+  const skill = (over: Partial<SkillStatus>): SkillStatus => ({ detected: true, path: 'p', state: 'missing', ...over });
+
+  it('offers an install or update only once Claude Code has run here', () => {
+    expect(skillOffer(skill({}))).toBe('install');
+    expect(skillOffer(skill({ state: 'outdated' }))).toBe('update');
+    expect(skillOffer(skill({ detected: false }))).toBeNull();
+    expect(skillOffer(null)).toBeNull();
+  });
+
+  it("offers nothing for a current skill or the user's own file", () => {
+    expect(skillOffer(skill({ state: 'current' }))).toBeNull();
+    expect(skillOffer(skill({ state: 'foreign' }))).toBeNull();
   });
 });

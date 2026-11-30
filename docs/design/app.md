@@ -125,7 +125,9 @@ from the command; for the other commands the words after it are ordinary argumen
   A merged pull request ends the wait with exit 0 whatever its runs say. Exit 2 means "unknown",
   not "failed". The decision is a pure function of the previous state, the new status or error,
   and the elapsed time, so each rule is unit tested.
-- **`bb skill install`** writes the skill compiled into `bb` (`src-tauri/skills/bashboard/SKILL.md`)
+- **`bb skill install`** writes the skill compiled into `bb` and the app
+  (`src-tauri/skills/bashboard/SKILL.md`, installed by `skill_install.rs`, which `bb` includes by
+  path and the Help tab's Setup list (4.18) also calls)
   to `~/.claude/skills/bashboard/SKILL.md` under the user's home folder (`HOME`, else
   `USERPROFILE`), creating the folders. It overwrites only a file whose front matter carries
   `bashboard-skill: true`, so a file the user wrote by that name is left alone and the command
@@ -532,10 +534,15 @@ has Back, Next, and Skip setup.
    pin the checked ones that are, in one write to `ship.pinnedRepos` with each clone as the
    pin's `root` (4.20), skipping repos already pinned. Pins cost polling and, on Bitbucket, the
    request budget, so pinning is a choice rather than a side effect of favoriting.
-6. **Agents.** Shown while a detected agent (3.2) lacks the hooks; lists each detected agent
+6. **Agents.** Shown while a detected agent (3.2) lacks the hooks, or while Claude Code has run
+   here and the Claude Code skill (3.13) is missing or out of date; lists each detected agent
    with its hook state (Codex and Copilot marked as a preview), explains the hooks, and runs each
    agent's install with its confirmation (3.3). An installed Codex hook that is not yet trusted
-   says Codex will ask to trust it on its next start.
+   says Codex will ask to trust it on its next start. Below the hooks, the skill is offered as
+   an opt-in (`skillOffer` in `setupModel.ts`): a note on what it teaches and the path it writes,
+   and Install skill (Update skill for an older copy), which writes it at once through the same
+   code as `bb skill install`. A current skill, or the user's own file by that name, is not
+   offered.
 7. **Look.** Applied live, in the Settings tab's terms (6.2). Background (None, Swirling
    Lights, Galaxy, Matrix, Wave, Image, Slideshow; `backdrop.style`). Image and Slideshow open the native picker
    (`backdrop_image_pick`, 6.5) for a file or folder and save the style only once it returns a
@@ -580,11 +587,16 @@ The Shortcuts tab's recorder sees keys first while it records (4.5).
   unbound, under Take the tour, which closes the dialog and starts the tour (4.29), and followed
   by a link to the full user guide. Below it, Setup (`setupStatus.ts`) checks Git
   Bash, or Git off Windows (3.15), the shell integration lines of each installed shell that takes them (3.14), and the
-  hooks of each agent (3.3, one row per agent, "Codex hooks (preview)" and the like), each row
+  hooks of each agent (3.3, one row per agent, "Codex hooks (preview)" and the like), with the
+  Claude Code skill (3.13) under the Claude Code hooks row once `~/.claude` exists, each row
   reading ✓, !, or • with a short status and, where the app can fix it, a button: Install Git
   (winget or the Command Line Tools installer, or Download without either), Install or Update for the shell lines, and Install for the
   hooks, which opens that agent's hook preview (3.3) over the dialog. An agent that has not run
-  on this machine reads "<agent> has not run on this machine".
+  on this machine reads "<agent> has not run on this machine". The skill row offers Install
+  without a warning, since the hooks' session-start note already names the main commands, warns
+  with Update when an older copy of the skill is installed, and shows a file without the
+  `bashboard-skill: true` marker as the user's own, with no button. Install writes the file
+  directly, with no preview, through the same code as `bb skill install`.
   Missing lines warn only for the default shell; other shells get the button without the warning.
   The checks rerun on each visit and after each fix. Run setup closes the dialog and opens the
   setup wizard (4.17).

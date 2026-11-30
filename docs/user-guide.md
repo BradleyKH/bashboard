@@ -1409,7 +1409,8 @@ those keys themselves.
   button that walks you through the main keys one at a time, and a Setup list that
   checks Git Bash (Git on macOS, where Install opens Apple's Command Line Tools installer, and on
   Linux, where Copy command copies your distribution's install command to run yourself), each shell's [current-folder lines](setup.md#new-panes-in-the-current-folder),
-  and the hooks of each coding agent that has run here. Anything missing has an Install button, and **Run setup** reopens the
+  the hooks of each coding agent that has run here, and, once Claude Code has run here, the
+  [Claude Code skill](setup.md#telling-an-agent-about-bb) that teaches it `bb`. Anything missing has an Install button, and **Run setup** reopens the
   setup wizard.
 - **Settings** edits every setting (see [Settings](settings.md)); type in its filter to narrow the
   list. The window behind it stays undimmed, so color and brightness changes show as they will look.

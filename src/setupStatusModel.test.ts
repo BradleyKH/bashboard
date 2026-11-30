@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { gitRow, hooksRow, shellRow } from './setupStatusModel';
+import { gitRow, hooksRow, shellRow, skillRow } from './setupStatusModel';
 import type { HookInstallPreview } from './hookInstall';
 import type { ShellIntegrationPreview } from './shellIntegration';
+import type { SkillStatus } from './skillInstall';
 
 const preview = (over: Partial<ShellIntegrationPreview>): ShellIntegrationPreview => ({
   shell: 'gitBash',
@@ -145,5 +146,38 @@ describe('hooksRow', () => {
     expect(row.fix).toBeUndefined();
     expect(hooksRow('codex', hooks({ ...base, trust: 'trusted' }))).toMatchObject({ level: 'ok', text: 'Installed' });
     expect(hooksRow('codex', hooks({ ...base, trust: 'unknown' })).level).toBe('info');
+  });
+});
+
+describe('skillRow', () => {
+  const status = (over: Partial<SkillStatus>): SkillStatus => ({
+    detected: true,
+    path: '~/.claude/skills/bashboard/SKILL.md',
+    state: 'missing',
+    ...over,
+  });
+
+  it('has no row until Claude Code has run here, or when the check failed', () => {
+    expect(skillRow(status({ detected: false }))).toBeNull();
+    expect(skillRow(null)).toBeNull();
+  });
+
+  it('offers a missing skill without a warning', () => {
+    const row = skillRow(status({}));
+    expect(row).toMatchObject({ id: 'skill:claude', label: 'Claude Code skill', level: 'info' });
+    expect(row?.fix).toEqual({ kind: 'skill', label: 'Install' });
+  });
+
+  it('warns about an outdated skill and offers Update', () => {
+    const row = skillRow(status({ state: 'outdated' }));
+    expect(row?.level).toBe('missing');
+    expect(row?.fix).toEqual({ kind: 'skill', label: 'Update' });
+  });
+
+  it('reports a current skill as installed and leaves a foreign one alone', () => {
+    expect(skillRow(status({ state: 'current' }))).toMatchObject({ level: 'ok' });
+    const foreign = skillRow(status({ state: 'foreign' }));
+    expect(foreign?.level).toBe('info');
+    expect(foreign?.fix).toBeUndefined();
   });
 });

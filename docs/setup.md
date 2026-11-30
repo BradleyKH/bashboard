@@ -269,7 +269,7 @@ An agent running in a pane can use the [pane CLI](user-guide.md#pane-cli) as any
 it only reaches for `bb` when it knows the command exists. With an agent's Bashboard hooks
 installed (Claude Code, Codex, or Copilot), each session started in a pane learns it at session
 start: the `SessionStart` hook adds a short note to the agent's context naming `bb term`,
-`bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`. The hook runs again when a
+`bb browse`, `bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`. The hook runs again when a
 session resumes, and for Claude Code and Codex when it clears or compacts, so the note outlasts a
 cleared or compacted context. Sessions outside a pane get nothing. Turn it off with `terminal.announceBb` in [Settings](settings.md#terminal), the "Tell
 agents about bb" toggle.
@@ -282,21 +282,26 @@ For more than that note, or without hooks, add a few lines to your global `~/.cl
 
 When `BASHBOARD_PANE_ID` is set, I am running in a Bashboard pane, and `bb` drives the app:
 `bb term --tab -- <command>` runs a long-lived command (a dev server, a test watcher) in its own
-tab, `bb edit <path>:<line>` opens a file in the editor, and `<command> | bb scratch` shows
-output in a scratch pad. `bb help` lists the rest.
+tab, `bb browse <port>` shows a local page such as that dev server, `bb edit <path>:<line>`
+opens a file in the editor, and `<command> | bb scratch` shows output in a scratch pad.
+`bb help` lists the rest.
 ```
 
 Claude Code can also learn `bb` from a skill, which loads when it is relevant instead of sitting
-in every conversation. Run `bb skill install` in any terminal to write it to
+in every conversation. Click Install skill in the setup wizard's Coding agents step, click
+Install beside Claude Code skill in the Setup list of the Help tab (F1), or run
+`bb skill install` in any terminal, to write it to
 `~/.claude/skills/bashboard/SKILL.md`. It covers the pane commands, `bb pr size`, and `bb ci`: before
 committing, check the branch with `bb pr size` and propose a split when it is over the threshold;
 after a push, wait for CI with `bb ci wait`, and when it fails read `bb ci log` and fix the cause. Re-running
 or canceling a pipeline stays refused until you turn on `ship.cliWrites` in
-[Settings](settings.md#settings), and the skill tells the agent not to work around that. Running
-the command again updates the skill, or says it is already up to date; it replaces only a file
-that carries the marker `bashboard-skill: true`, and otherwise stops with an error, so a skill of
-your own with that name is safe. The file goes under `HOME`, or `USERPROFILE` when `HOME` is
-unset.
+[Settings](settings.md#settings), and the skill tells the agent not to work around that. The Setup
+row shows Update when a newer Bashboard brings a newer skill, and running the command again
+updates it too, or says it is already up to date. Either way only a file that carries the marker
+`bashboard-skill: true` is replaced; otherwise the row leaves it alone and the command stops
+with an error, so a skill of your own with that name is safe. `bb` writes under `HOME`, or
+`USERPROFILE` when `HOME` is unset; the Setup row writes to the same `.claude` folder as the
+Claude Code hooks.
 
 ## Agent hooks
 

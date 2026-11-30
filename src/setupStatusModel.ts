@@ -5,6 +5,7 @@ import type { HookInstallPreview } from './hookInstall';
 import { hookAction } from './hookInstallModel';
 import type { AgentId } from './savedWorkspace';
 import type { IntegrationShell, ShellIntegrationPreview } from './shellIntegration';
+import type { SkillStatus } from './skillInstall';
 
 export type StatusLevel = 'ok' | 'missing' | 'info';
 
@@ -13,7 +14,8 @@ export type StatusFix =
   | { kind: 'gitDownload' }
   | { kind: 'gitCopy'; command: string }
   | { kind: 'shell'; shell: IntegrationShell }
-  | { kind: 'hooks'; agent: AgentId };
+  | { kind: 'hooks'; agent: AgentId }
+  | { kind: 'skill' };
 
 /** One line of the Help tab's setup status (docs/design/app.md section 4.18). */
 export interface StatusRow {
@@ -118,4 +120,34 @@ export function hooksRow(agent: AgentId, preview: HookInstallPreview | null): St
     text: `Not installed; terminals won't show when ${name} is waiting or done`,
     fix: { kind: 'hooks', agent, label: 'Install' },
   };
+}
+
+/**
+ * The Claude Code skill that teaches `bb`, or null when there is no row: Claude Code has not run
+ * here, or the status could not be read. Optional, since the hooks' session-start note already
+ * names the main commands, so a missing skill is offered without a warning.
+ */
+export function skillRow(status: SkillStatus | null): StatusRow | null {
+  if (!status?.detected) return null;
+  const base = { id: 'skill:claude', label: 'Claude Code skill' };
+  switch (status.state) {
+    case 'current':
+      return { ...base, level: 'ok', text: `Installed in ${status.path}` };
+    case 'foreign':
+      return { ...base, level: 'info', text: `${status.path} is your own skill, so Bashboard leaves it alone` };
+    case 'outdated':
+      return {
+        ...base,
+        level: 'missing',
+        text: `Out of date in ${status.path}`,
+        fix: { kind: 'skill', label: 'Update' },
+      };
+    case 'missing':
+      return {
+        ...base,
+        level: 'info',
+        text: `Not installed; teaches Claude the bb commands, waiting on CI, and checking branch size. Writes ${status.path}`,
+        fix: { kind: 'skill', label: 'Install' },
+      };
+  }
 }

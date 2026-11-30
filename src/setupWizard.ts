@@ -19,6 +19,7 @@ import {
   pinsToAdd,
   repoFolderPlaceholder,
   setupSteps,
+  skillOffer,
   type AgentHooks,
   type AutoColors,
   type Choice,
@@ -27,6 +28,7 @@ import {
   type SetupStepUi,
 } from './setupModel';
 import { renderShellIntegrationStep } from './setupShellIntegrationStep';
+import type { SkillStatus } from './skillInstall';
 import { repoId } from './shipOverviewModel';
 import { shipOverviewStore } from './shipOverviewStore';
 import {
@@ -46,6 +48,8 @@ export interface SetupWizardCallbacks {
   addFavorites(list: Favorite[]): void;
   /** Runs the agent's install with its confirmation; resolves when that closes, true if installed. */
   installHooks(agent: AgentId): Promise<boolean>;
+  /** Writes the Claude Code skill that teaches `bb`; rejects with the reason it could not. */
+  installSkill(): Promise<string>;
   /** Re-read after Git installs, so the agents step shows current hook state. */
   getHookState(): Promise<AgentHooks[]>;
   /** Installs Git and refreshes the shell profiles; rejects with the installer's error. */
@@ -59,6 +63,8 @@ export interface SetupWizardCallbacks {
 
 export interface SetupWizardOpenOptions {
   agents: AgentHooks[];
+  /** Null when its state could not be read, which leaves the skill out. */
+  skill: SkillStatus | null;
   gitFound: boolean;
   installer: GitInstaller | null;
   installCommand: string | null;
@@ -122,6 +128,8 @@ export class SetupWizard {
   private hooksDone = new Set<AgentId>();
   /** The agent whose install is running. */
   private installing: AgentId | null = null;
+  private skillInstalling = false;
+  private skillDone = false;
 
   private base!: BaseStepOptions;
   private installer: GitInstaller | null = null;
@@ -153,6 +161,7 @@ export class SetupWizard {
     if (this.backdrop) this.close();
     this.base = {
       agents: opts.agents,
+      skill: opts.skill,
       gitFound: opts.gitFound,
     };
     this.installer = opts.installer;
@@ -180,6 +189,8 @@ export class SetupWizard {
     this.pinOn = false;
     this.hooksDone = new Set();
     this.installing = null;
+    this.skillInstalling = false;
+    this.skillDone = false;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'setup-wizard-backdrop';
@@ -790,15 +801,68 @@ export class SetupWizard {
         }
         const install = this.button(`${update ? 'Update' : 'Install'} ${name} hooks`, () => void this.install(agent));
         install.classList.add('setup-wizard-primary');
-        install.disabled = this.installing !== null;
+        install.disabled = this.installing !== null || this.skillInstalling;
         row.append(install);
       }
       this.content.append(row);
     }
+    this.renderSkill();
+  }
+
+  /** The opt-in Claude Code skill, below the hooks; nothing when there is nothing to offer. */
+  private renderSkill(): void {
+    const skill = this.base.skill;
+    const offer = skillOffer(skill);
+    if (!skill || (offer === null && !this.skillDone)) return;
+    this.content.append(
+      this.note(
+        `Optional: a Claude Code skill that teaches Claude the bb command, including waiting on CI after a push, reading why it failed, and checking branch size before committing. Claude loads it only when it is relevant. It is written to ${skill.path}.`,
+      ),
+    );
+    const row = document.createElement('div');
+    row.className = 'setup-wizard-actions';
+    const label = document.createElement('span');
+    label.textContent = 'Claude Code skill';
+    row.append(label);
+    if (this.skillDone) {
+      const status = document.createElement('span');
+      status.className = 'setup-wizard-done';
+      status.textContent = 'Skill installed';
+      row.append(status);
+    } else {
+      if (offer === 'update') {
+        const status = document.createElement('span');
+        status.textContent = 'Skill out of date';
+        row.append(status);
+      }
+      const install = this.button(offer === 'update' ? 'Update skill' : 'Install skill', () => void this.installSkill());
+      install.disabled = this.installing !== null || this.skillInstalling;
+      row.append(install);
+    }
+    this.content.append(row);
+  }
+
+  private async installSkill(): Promise<void> {
+    if (this.skillInstalling || this.installing !== null) return;
+    const owner = this.backdrop;
+    this.skillInstalling = true;
+    this.setError('');
+    this.rerender('agents');
+    let failure = '';
+    try {
+      await this.callbacks.installSkill();
+    } catch (err) {
+      failure = errorText(err);
+    }
+    this.skillInstalling = false;
+    if (this.backdrop !== owner) return;
+    if (!failure) this.skillDone = true;
+    this.rerender('agents');
+    if (failure && this.steps[this.index] === 'agents') this.setError(failure);
   }
 
   private async install(agent: AgentId): Promise<void> {
-    if (this.installing !== null) return;
+    if (this.installing !== null || this.skillInstalling) return;
     const owner = this.backdrop;
     this.installing = agent;
     this.rerender('agents');

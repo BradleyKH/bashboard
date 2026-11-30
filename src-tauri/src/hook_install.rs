@@ -878,6 +878,34 @@ pub fn hooks_install(agent: Option<String>) -> Result<(), String> {
     install_for(&target(parse_agent(agent)?)?, &bundled_hook()?)
 }
 
+/// The Bashboard skill's state for the Help tab's Setup list (docs/design/app.md section 4.18).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillStatus {
+    /// Whether `~/.claude` exists, i.e. Claude Code has run here; the row shows only then.
+    pub detected: bool,
+    pub path: String,
+    pub state: &'static str,
+}
+
+#[tauri::command]
+pub fn skill_install_status() -> Result<SkillStatus, String> {
+    use crate::skill_install::{SkillState, skill_path, skill_state};
+    let home = claude_dir()?;
+    let state = match skill_state(&home)? {
+        SkillState::Missing => "missing",
+        SkillState::Current => "current",
+        SkillState::Outdated => "outdated",
+        SkillState::Foreign => "foreign",
+    };
+    Ok(SkillStatus { detected: home.is_dir(), path: skill_path(&home).display().to_string(), state })
+}
+
+#[tauri::command]
+pub fn skill_install() -> Result<String, String> {
+    crate::skill_install::install_skill(&claude_dir()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

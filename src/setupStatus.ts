@@ -4,7 +4,8 @@ import { hookInstallPreview, type HookInstallPreview } from './hookInstall';
 import type { AgentId } from './savedWorkspace';
 import { profileName, type ShellProfile } from './profiles';
 import { shellIntegrationInstall, shellIntegrationPreview } from './shellIntegration';
-import { gitRow, hooksRow, shellRow, type StatusFix, type StatusRow } from './setupStatusModel';
+import { gitRow, hooksRow, shellRow, skillRow, type StatusFix, type StatusRow } from './setupStatusModel';
+import { skillInstall, skillInstallStatus, type SkillStatus } from './skillInstall';
 import { copyText } from './copyText';
 
 export interface SetupStatusCallbacks {
@@ -59,16 +60,21 @@ export class SetupStatus {
     const shells = profiles
       .flatMap((p) => (p.integration ? [p.id] : []))
       .sort((a, b) => Number(b === preferred) - Number(a === preferred));
-    const [git, hooks, shellPreviews] = await Promise.all([
+    const [git, hooks, skill, shellPreviews] = await Promise.all([
       gitInstallStatus().catch((): GitInstallStatus | null => null),
       this.hookPreviews(),
+      skillInstallStatus().catch((): SkillStatus | null => null),
       Promise.all(shells.map((shell) => shellIntegrationPreview(shell).catch((e: unknown) => String(e)))),
     ]);
     if (generation !== this.generation) return;
     const rows: StatusRow[] = [
       gitRow(git),
       ...shells.map((shell, i) => shellRow(shell, profileName(shell, profiles), shellPreviews[i], shell === preferred)),
-      ...hooks.map(([agent, preview]) => hooksRow(agent, preview)),
+      ...hooks.flatMap(([agent, preview]) => {
+        const row = hooksRow(agent, preview);
+        const skillLine = agent === 'claude' ? skillRow(skill) : null;
+        return skillLine ? [row, skillLine] : [row];
+      }),
     ];
     this.rows.replaceChildren(...rows.map((r) => this.rowElement(r)));
   }
@@ -129,6 +135,7 @@ export class SetupStatus {
     try {
       if (fix.kind === 'gitInstall') await this.callbacks.installGit();
       else if (fix.kind === 'shell') await shellIntegrationInstall(fix.shell);
+      else if (fix.kind === 'skill') await skillInstall();
       else await this.callbacks.installHooks(fix.agent);
     } catch (err) {
       this.error.textContent = err instanceof Error ? err.message : String(err);

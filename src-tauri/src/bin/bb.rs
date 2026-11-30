@@ -21,6 +21,11 @@ mod hook_client;
 #[path = "../statusline_client.rs"]
 mod statusline_client;
 
+// The skill state and its marker check serve the app's Setup list; `bb` only installs.
+#[allow(dead_code)]
+#[path = "../skill_install.rs"]
+mod skill_install;
+
 use credential_store::{
     AZURE_DEVOPS_USER, BITBUCKET_TARGET, BITBUCKET_USER, STORE_NAME, clean_token,
 };
@@ -926,8 +931,6 @@ fn iso_secs(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
-/// The skill Claude Code loads to learn `bb`, installed by `bb skill install`.
-const SKILL: &str = include_str!("../../skills/bashboard/SKILL.md");
 const SKILL_USAGE: &str = "usage: bb skill install";
 
 fn skill(rest: &[String]) -> Result<(), String> {
@@ -939,7 +942,7 @@ fn skill(rest: &[String]) -> Result<(), String> {
     } else {
         "could not find the home folder (HOME is unset)"
     })?;
-    println!("{}", install_skill(std::path::Path::new(&home))?);
+    println!("{}", skill_install::install_skill(&std::path::Path::new(&home).join(".claude"))?);
     Ok(())
 }
 
@@ -949,41 +952,6 @@ fn home_dir() -> Option<String> {
         .into_iter()
         .filter_map(|v| std::env::var(v).ok())
         .find(|h| !h.is_empty())
-}
-
-fn install_skill(home: &std::path::Path) -> Result<String, String> {
-    let dir = home.join(".claude").join("skills").join("bashboard");
-    let path = dir.join("SKILL.md");
-    let shown = path.display();
-    match std::fs::read_to_string(&path) {
-        Ok(existing) if existing == SKILL => {
-            return Ok(format!("The Bashboard skill at {shown} is already up to date."));
-        }
-        // Someone else's skill by the same name is theirs to move, not ours to replace.
-        Ok(existing) if !is_bashboard_skill(&existing) => {
-            return Err(format!(
-                "{shown} exists and is not Bashboard's (its front matter lacks \
-                 \"bashboard-skill: true\"); move it aside to install"
-            ));
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("could not read {shown}: {e}")),
-    }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    std::fs::write(&path, SKILL).map_err(|e| format!("could not write {shown}: {e}"))?;
-    Ok(format!("Installed the Bashboard skill at {shown}."))
-}
-
-/// Whether a skill file's front matter carries the `bashboard-skill: true` marker.
-fn is_bashboard_skill(text: &str) -> bool {
-    let mut lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
-    if lines.next() != Some("---") {
-        return false;
-    }
-    lines
-        .take_while(|l| *l != "---")
-        .any(|l| l == "bashboard-skill: true")
 }
 
 fn is_help(command: &str) -> bool {
@@ -1983,33 +1951,5 @@ mod tests {
         assert_eq!(m(&["rerun"]), "Re-running run 5.");
         assert_eq!(m(&["rerun", "--failed"]), "Re-running the failed jobs of run 5.");
         assert_eq!(m(&["cancel"]), "Canceled run 5.");
-    }
-
-    #[test]
-    fn skill_marker() {
-        assert!(is_bashboard_skill(SKILL));
-        assert!(is_bashboard_skill("---\r\nname: x\r\nbashboard-skill: true\r\n---\r\nbody"));
-        assert!(!is_bashboard_skill("---\nname: x\n---\nbashboard-skill: true\n"));
-        assert!(!is_bashboard_skill("name: x\nbashboard-skill: true\n"));
-        assert!(!is_bashboard_skill("---\nbashboard-skill: false\n---\n"));
-    }
-
-    #[test]
-    fn skill_install_writes_and_refuses_foreign_files() {
-        let home = std::env::temp_dir().join(format!("bb-skill-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        let path = home.join(".claude/skills/bashboard/SKILL.md");
-        assert!(install_skill(&home).unwrap().starts_with("Installed"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL);
-        assert!(install_skill(&home).unwrap().contains("already up to date"));
-        // An older copy of ours is replaced.
-        std::fs::write(&path, "---\nbashboard-skill: true\n---\nold").unwrap();
-        assert!(install_skill(&home).unwrap().starts_with("Installed"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL);
-        // Someone else's is left alone.
-        std::fs::write(&path, "---\nname: bashboard\n---\nmine").unwrap();
-        assert!(install_skill(&home).unwrap_err().contains("bashboard-skill: true"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "---\nname: bashboard\n---\nmine");
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

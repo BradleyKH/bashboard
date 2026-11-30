@@ -70,6 +70,7 @@ mod settings;
 mod settings_edit;
 mod setup;
 mod shell_integration;
+mod skill_install;
 mod size_route;
 mod system;
 #[cfg(target_os = "linux")]
@@ -311,6 +312,8 @@ pub fn run() {
             history::index::session_history_repo_root,
             hook_install::hooks_install_preview,
             hook_install::hooks_install,
+            hook_install::skill_install_status,
+            hook_install::skill_install,
             workspace::workspace_load,
             workspace::workspace_save,
             workspace::favorites_load,

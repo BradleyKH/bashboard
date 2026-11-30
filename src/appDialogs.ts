@@ -22,6 +22,7 @@ import { SetupStatus } from './setupStatus';
 import { SetupWizard } from './setupWizard';
 import { shellIntegrationInstall, shellIntegrationPreview } from './shellIntegration';
 import { shipOverviewStore } from './shipOverviewStore';
+import { skillInstall, skillInstallStatus } from './skillInstall';
 import { pinProvider } from './shipOverviewText';
 import { ShortcutsTab } from './shortcutsTab';
 import type { Workspace } from './workspace';
@@ -136,6 +137,7 @@ export class AppDialogs {
         if (list.length > 0) deps.favorites.updateFavorites([...state.favorites, ...list]);
       },
       installHooks: hooks.install,
+      installSkill: skillInstall,
       getHookState: () => hooks.detectedPreviews().then(agentHooksFrom),
       installGit: () => gitInstall().then(refreshProfiles),
       openGitDownload: () => {
@@ -191,7 +193,7 @@ export class AppDialogs {
   /** Resolves once the wizard closes. */
   async showSetup(): Promise<void> {
     await this.deps.refreshProfiles();
-    const [previews, git] = await Promise.all([
+    const [previews, git, skill] = await Promise.all([
       this.deps.hooks.detectedPreviews().catch((e: unknown) => {
         console.warn('hook install state unavailable:', e);
         return [];
@@ -200,10 +202,15 @@ export class AppDialogs {
         console.warn('git install state unavailable:', e);
         return null;
       }),
+      skillInstallStatus().catch((e: unknown) => {
+        console.warn('skill install state unavailable:', e);
+        return null;
+      }),
     ]);
     this.appDialog.close();
     this.setupWizard.open({
       agents: agentHooksFrom(previews),
+      skill,
       // An unknown Git state skips the Git step rather than offering an install that may not apply.
       gitFound: git?.gitFound ?? true,
       installer: git?.installer ?? null,
