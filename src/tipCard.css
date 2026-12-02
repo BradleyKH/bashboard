@@ -1,0 +1,99 @@
+/* Bottom right, under the modals (4, 5) and menus; toasts and the update banner stack above it. */
+.tip-card {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 24px));
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: 6px;
+  background: rgba(6, 12, 18, 0.94);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  color: #d6dde2;
+  font: 12px system-ui, sans-serif;
+  user-select: none;
+  opacity: 1;
+  transition: opacity 1.5s ease;
+}
+
+.tip-card-fading {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tip-card {
+    transition: none;
+  }
+}
+
+.tip-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tip-card-counter {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #7f8c94;
+}
+
+.tip-card-nav {
+  display: flex;
+  gap: 2px;
+}
+
+.tip-card p {
+  margin: 0;
+  line-height: 1.6;
+  color: #b8c3c9;
+}
+
+.tip-card kbd {
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef3f5;
+  font: 11px ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.tip-card-button {
+  min-width: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #9aa6ad;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.tip-card-button:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #eef3f5;
+}
+
+.tip-card-off {
+  align-self: flex-start;
+  padding: 0;
+  font-size: 11px;
+  line-height: 16px;
+  color: #7f8c94;
+}
+
+.tip-card-off:hover {
+  background: transparent;
+  text-decoration: underline;
+}

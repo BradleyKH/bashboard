@@ -55,7 +55,7 @@ import type { PaneKind } from './paneKinds';
 import { Workspace } from './workspace';
 import { fontsReady } from './fontsReady';
 import { listenFileDrops } from './fileDrop';
-import { checkForUpdate } from './updater';
+import { checkForUpdate, updateNoticeShown } from './updater';
 import { closeContextMenu } from './contextMenu';
 import { installTextFieldMenu } from './textFieldMenu';
 import type { AppState } from './appState';
@@ -68,6 +68,7 @@ import { PaletteController } from './paletteController';
 import { SessionsDialog } from './sessionsDialog';
 import { sessionRepoRoot } from './sessionHistoryApi';
 import { TourController } from './tourController';
+import { TipController } from './tipController';
 import { AppDialogs } from './appDialogs';
 import { listenAppEvents, listenSettingsChanges } from './appEvents';
 import { answerWatchdog } from './pageWatchdog';
@@ -166,6 +167,7 @@ const state: AppState = {
   hideNoticeShown: false,
   tourDone: false,
   appImageOfferShown: false,
+  lastTip: null,
 };
 setKeyHintBindings(state.settings.keybindings);
 
@@ -396,6 +398,7 @@ const hooks = new HookOffer({ panel, focusTerminal });
 void hooks.refresh();
 const confirmDialog = new ConfirmDialog();
 const checkForUpdatesNow = (): void => void checkForUpdate({ manual: true, confirm: (o) => confirmDialog.open(o) });
+const tips = new TipController({ state, save: () => saver.schedule() });
 const palette = new PaletteController({ ...controllerDeps, repo, favorites, focusCard, checkForUpdatesNow });
 const sessionsDialog = new SessionsDialog({
   focusPty: (ptyId) => workspace.revealPty(ptyId),
@@ -415,7 +418,10 @@ const dialogs = new AppDialogs({
   favorites,
   refreshProfiles,
   checkForUpdatesNow,
-  startTour: () => tour.start(),
+  startTour: () => {
+    tips.hide();
+    tour.start();
+  },
   onTabOpened: (tab) => tour.signal({ type: 'dialog', tab }),
 });
 // Opened before the first pane mounts so the pane fits the narrowed area and keeps focus.
@@ -447,6 +453,7 @@ const workspace = new Workspace(document.getElementById('panes') as HTMLElement,
   onOpenAccounts: (host, opts) => dialogs.openAccounts(host, opts),
   onToggleBackdrop: toggleBackdrop,
   onToggleFullscreen: toggleFullscreen,
+  onShowTip: () => tips.show(),
   onAttention: (paneId, cause) => {
     if (appWindow && !document.hasFocus()) {
       appWindow
@@ -522,6 +529,7 @@ const saver = new DebouncedSaver(
     dashboardHideNoticeShown: state.hideNoticeShown || undefined,
     tourDone: state.tourDone || undefined,
     appImageOfferShown: state.appImageOfferShown || undefined,
+    lastTip: state.lastTip ?? undefined,
     textZoom: textZoomSnapshot(),
     textWrap: textWrapSnapshot(),
     filesView: filesView() === 'folder' ? ('folder' as const) : undefined,
@@ -600,6 +608,7 @@ try {
   if (saved?.dashboardHideNoticeShown) state.hideNoticeShown = true;
   if (saved?.tourDone) state.tourDone = true;
   if (saved?.appImageOfferShown) state.appImageOfferShown = true;
+  if (saved?.lastTip) state.lastTip = saved.lastTip;
   if (saved?.textZoom) loadTextZoom(saved.textZoom);
   if (saved?.textWrap) loadTextWrap(saved.textWrap);
   if (saved?.filesView) loadFilesView(saved.filesView);
@@ -629,5 +638,16 @@ syncGitFetchRoots(workspace.panes());
 // The AppImage menu offer waits for the first run's setup and tour card, so it never lands on them.
 const firstRunDone = payload.firstRun ? dialogs.showSetup().then(() => tour.offer()) : Promise.resolve();
 void firstRunDone.then(() => offerAppImageEntry({ state, save: () => saver.schedule() }));
-void checkForUpdate({ manual: false, confirm: (o) => confirmDialog.open(o) });
+const updateChecked = checkForUpdate({ manual: false, confirm: (o) => confirmDialog.open(o) });
+// Design 4.34: the first run has the setup wizard and tour instead. The tip waits for the update
+// check (capped, since an unreachable server can take a while) so it never lands beside the
+// banner, then a moment more so the restored panes have drawn.
+if (!payload.firstRun) {
+  const capped = new Promise<void>((resolve) => setTimeout(resolve, 8000));
+  void Promise.race([updateChecked, capped]).then(() =>
+    setTimeout(() => {
+      if (!updateNoticeShown()) tips.offer();
+    }, 2000),
+  );
+}
 listenSettingsChanges({ state, workspace, panel, dialogs, applyBackdropSettings, refreshProfiles });

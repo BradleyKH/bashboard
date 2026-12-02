@@ -7,8 +7,8 @@ on first run, accepts `//` comments, and reloads when you save it. An invalid va
 to its default and shows a notice naming the field. If a save leaves the file as invalid JSON,
 the running settings stay in effect and a notice appears until the file is fixed.
 
-Most settings take effect on save. `dashboard.visibleOnStart` and `restore.*` apply at the next
-launch, and `shell.*` applies to panes opened after the change.
+Most settings take effect on save. `dashboard.visibleOnStart`, `restore.*`, and
+`tips.showOnStartup` apply at the next launch, and `shell.*` applies to panes opened after the change.
 
 Most settings can also be changed in the Settings tab, which the dashboard's **⚙** button and
 Ctrl+Comma open; its filter field narrows the list as you type. Changes save to settings.json and
@@ -330,6 +330,14 @@ the scrollback already saved, at the next close:
 
 ```jsonc
 "restore": { "enabled": true, "resumeSessions": true, "scrollback": true }
+```
+
+`tips.showOnStartup` (default `true`, **Show a tip at launch** in the Restore section of the
+Settings tab) shows one tip about a key or feature in the bottom right at each launch after the
+first (see [Tips](user-guide.md#tips)):
+
+```jsonc
+"tips": { "showOnStartup": true }
 ```
 
 ## Dashboard

@@ -91,6 +91,8 @@ export interface Settings {
   git: { autoFetchMinutes: number; branchSizeThreshold: number };
   /** Cloud-context chips: `badge` shows or hides all of them; `productionPattern` is a case-insensitive regex (docs/design/terminal.md section 4.25). */
   cloud: { badge: boolean; productionPattern: string };
+  /** A tip card at launch (docs/design/app.md section 4.34). */
+  tips: { showOnStartup: boolean };
   localModels: { ollamaUrl: string; lmStudioUrl: string; minContext: number };
   /**
    * `hosts` maps a lowercased host name to its forge kind, for self-hosted hosts. The Overview tab
@@ -177,6 +179,7 @@ export const DEFAULT_SETTINGS: Settings = {
   editor: { preferred: 'default', command: '' },
   git: { autoFetchMinutes: 5, branchSizeThreshold: 400 },
   cloud: { badge: false, productionPattern: 'prod|prd|live' },
+  tips: { showOnStartup: true },
   localModels: { ollamaUrl: '', lmStudioUrl: '', minContext: 64000 },
   ship: { hosts: {}, overviewRefreshMinutes: 5, pinnedRepos: [], cliWrites: false },
   localBrowser: {

@@ -26,4 +26,6 @@ export interface AppState {
   tourDone: boolean;
   /** Set once the AppImage menu entry offer has been shown, accepted or not; restored from the saved workspace. */
   appImageOfferShown: boolean;
+  /** The id of the startup tip shown last, so the next launch shows the one after it; restored from the saved workspace. */
+  lastTip: string | null;
 }

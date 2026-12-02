@@ -253,6 +253,13 @@ pub struct CloudSettings {
     pub production_pattern: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TipsSettings {
+    /// Shows a tip card at launch (docs/design/app.md section 4.34).
+    pub show_on_startup: bool,
+}
+
 /// Forge kinds `ship.hosts` accepts.
 pub const FORGE_KINDS: [&str; 4] = ["github", "gitlab", "bitbucket", "azureDevOps"];
 
@@ -436,6 +443,7 @@ pub struct Settings {
     pub editor: Editor,
     pub git: GitSettings,
     pub cloud: CloudSettings,
+    pub tips: TipsSettings,
     pub local_models: LocalModels,
     pub ship: Ship,
     pub local_browser: LocalBrowser,
@@ -539,6 +547,7 @@ impl Default for Settings {
             editor: Editor { preferred: "default".into(), command: String::new() },
             git: GitSettings { auto_fetch_minutes: 5, branch_size_threshold: 400 },
             cloud: CloudSettings { badge: false, production_pattern: "prod|prd|live".into() },
+            tips: TipsSettings { show_on_startup: true },
             local_models: LocalModels { ollama_url: String::new(), lm_studio_url: String::new(), min_context: 64000 },
             ship: Ship {
                 hosts: HashMap::new(),

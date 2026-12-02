@@ -1,8 +1,8 @@
 .update-notice {
   position: fixed;
   right: 12px;
-  /* Sits above the toast stack in the same corner. */
-  bottom: 64px;
+  /* Sits above the toast stack in the same corner, and above the tip card while it shows. */
+  bottom: calc(64px + var(--corner-card-height, 0px));
   z-index: 10000;
   max-width: 420px;
   padding: 8px 12px;

@@ -190,6 +190,8 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   `true` reads as absent.
 - `appImageOfferShown` (whether the AppImage menu entry offer has been shown, 3.32): false;
   anything but `true` reads as absent.
+- `lastTip` (the id of the startup tip shown last, 4.34): none, so the next tip is the first;
+  anything but a non-empty string reads as absent.
 - `filesView` (the view a new Files pane starts in, 4.12): the Tree view; any value but
   `"folder"` or `"tree"` reads as absent.
 - `filesSorts` (the sort a new Files pane starts at, by folder, 4.12): an object from a folder's
@@ -373,6 +375,8 @@ section keeps the file's shape with its defaults, and the rules a user does not 
   "git": { "autoFetchMinutes": 5, "branchSizeThreshold": 400 },
   // Section 4.25.
   "cloud": { "badge": false, "productionPattern": "prod|prd|live" },
+  // Section 4.34; read at launch.
+  "tips": { "showOnStartup": true },
   // Added to or overriding the defaults in 4.5. The Shortcuts tab (4.18) rewrites this list
   // one entry per line; comments inside it are not kept, comments elsewhere in the file are.
   "keybindings": [

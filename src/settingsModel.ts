@@ -658,6 +658,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       { path: ['restore', 'enabled'], label: 'Restore panes at launch', kind: 'toggle', applies: 'nextLaunch', half: true },
       { path: ['restore', 'resumeSessions'], label: 'Resume agent sessions', kind: 'toggle', applies: 'nextLaunch', half: true },
       { path: ['restore', 'scrollback'], label: 'Restore terminal scrollback', kind: 'toggle', applies: 'nextLaunch', half: true },
+      { path: ['tips', 'showOnStartup'], label: 'Show a tip at launch', kind: 'toggle', hint: 'Show a tip from the command palette any time', applies: 'nextLaunch', half: true },
     ],
   },
 ];

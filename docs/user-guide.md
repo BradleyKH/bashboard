@@ -36,6 +36,7 @@
 - [Text size](#text-size)
 - [Background and effects](#background-and-effects)
 - [Help, settings, and shortcuts](#help-settings-and-shortcuts)
+  - [Tips](#tips)
 - [Pane CLI](#pane-cli)
 - [Keys on macOS](#keys-on-macos)
 
@@ -1222,7 +1223,7 @@ hold no passwords. A SQL Server host can be `host\instance`.
 ### Schema tree and the editor
 
 Once connected, the tree at the left lists the server's databases (PostgreSQL and SQL Server) or a
-SQLite file's tables, views, and indexes. Expand a level to load the next; a table opens to its
+SQLite file's tables, views, and indexes. Click a row to expand it and load the next level; a table opens to its
 columns, with their types and a **PK** on primary keys, and an Indexes folder. The filter box above
 narrows the names loaded so far. Double-click a name, or press Enter, to put it in the editor,
 quoted for the database. A table or view's right-click menu offers **Select top 1000**, **Count
@@ -1567,6 +1568,16 @@ those keys themselves.
   need a folder you can write to.
   If an update fails to install, the banner says why, the running version stays as it was, and
   **Try again** or **Download** finishes the job.
+
+### Tips
+
+Each launch after the first shows a tip in the bottom right: a key or feature worth knowing, with
+your current keys. The arrows on the card step through the rest, × closes it for now, and
+**Don't show tips at launch** turns them off (**Show a tip at launch** in Settings turns them back
+on). The card never takes focus, so you can keep typing, and it fades away after 30 seconds unless
+the pointer is over it. The next launch picks up after the last tip you saw. **Show a tip** in the
+command palette shows one any time; it has no default key, so bind the `showTip` action in the
+Shortcuts tab to give it one.
 
 ## Pane CLI
 

@@ -160,6 +160,9 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
     case 'showAbout':
       ctx.hooks.onOpenDialog?.('about');
       return true;
+    case 'showTip':
+      ctx.hooks.onShowTip?.();
+      return true;
     case 'toggleBackdrop':
       ctx.hooks.onToggleBackdrop?.();
       return true;

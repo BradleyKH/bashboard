@@ -696,6 +696,28 @@ The last card offers to close the panes opened while the tour ran, in any tab, o
 every open pane is one of those, it keeps one, since closing a window's last pane closes the
 window. Closing goes through `requestClosePane`, so a scratch pad with text still asks first.
 
+## 4.34 Startup tips (`src/tipsModel.ts`, `src/tipController.ts`, `src/tipCard.ts`)
+
+One short tip at launch, for the keys and features people otherwise find late. It shows when
+`tips.showOnStartup` (8) is on and the launch is not the first run, which has the setup wizard and
+tour (4.17, 4.29) instead. It waits for the update check, up to 8 seconds, and then 2 seconds more,
+and stays away when the update banner (3.16) is up. Starting the tour hides it. The `showTip`
+action, which has no default key, shows it any time, whatever the setting.
+
+`TIPS` holds the tips in a fixed order, each with an id. Their text names actions as the tour does
+(`{action}`, 4.29), so the card shows the live keys, and "Mod" reads Cmd on macOS. A tip whose
+action has no key, or whose feature the OS lacks, is left out. Each launch shows the tip after
+`lastTip` (the workspace field in 8), wrapping to the first, and the tip on screen becomes
+`lastTip`, so the next launch moves on from wherever browsing stopped. A `lastTip` that is not
+shown on this machine still places the next one by its spot in `TIPS`.
+
+The card sits in the bottom right, under the modals and menus. It shows "Tip · n of N", previous
+and next buttons that wrap, a close button that hides it for the session, and "Don't show tips at
+launch", which saves `tips.showOnStartup` as false and says in a toast how to get tips back. Like
+the tour card it never takes focus. After 30 seconds it fades out and closes, unless the pointer
+is over it; previous or next starts the 30 seconds again. While it shows, toasts and the update
+banner stack above it, through `--corner-card-height` on `:root`.
+
 ## 3.34 Window size (`src-tauri/src/window_fit.rs`)
 
 The main window asks for 1200 by 800 logical pixels (`tauri.conf.json`). Windows and an X11

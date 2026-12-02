@@ -14,6 +14,11 @@ export interface CheckForUpdateOptions {
 
 let notice: UpdateNotice | null = null;
 
+/** Whether the update banner is up, which the startup tip waits behind (docs/design/app.md section 4.34). */
+export function updateNoticeShown(): boolean {
+  return notice !== null;
+}
+
 /** Checks for a newer release and offers it in a banner (docs/design/app.md section 3.16). */
 export async function checkForUpdate(opts: CheckForUpdateOptions): Promise<void> {
   // The updater has no installed bundle to replace under `pnpm tauri dev`.

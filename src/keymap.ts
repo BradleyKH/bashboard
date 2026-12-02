@@ -44,6 +44,7 @@ export type Action =
   | { type: 'showAccounts' }
   | { type: 'showCli' }
   | { type: 'showAbout' }
+  | { type: 'showTip' }
   | { type: 'toggleFullscreen' }
   | { type: 'mediaPlayPause' }
   | { type: 'mediaNext' }

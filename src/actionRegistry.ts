@@ -120,6 +120,7 @@ export const ACTION_REGISTRY = [
   { name: 'showShortcuts', arg: 'none', label: 'Keyboard shortcuts', section: 'Workspace' },
   { name: 'showCli', arg: 'none', label: 'Pane CLI reference', section: 'Workspace' },
   { name: 'showAbout', arg: 'none', label: 'About Bashboard', section: 'Workspace' },
+  { name: 'showTip', arg: 'none', label: 'Show a tip', section: 'Workspace' },
 ] as const satisfies readonly ActionRow[];
 
 type Row = (typeof ACTION_REGISTRY)[number];

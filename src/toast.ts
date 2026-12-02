@@ -6,7 +6,8 @@ function getContainer(): HTMLElement {
   Object.assign(container.style, {
     position: 'fixed',
     right: '12px',
-    bottom: '12px',
+    // Above the tip card while it shows (tipCard.ts).
+    bottom: 'calc(12px + var(--corner-card-height, 0px))',
     zIndex: '10000',
     display: 'flex',
     flexDirection: 'column',

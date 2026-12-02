@@ -80,6 +80,8 @@ export interface WorkspaceHooks {
   onOpenAccounts?: (host: string | null, opts?: { openTokenForm?: boolean; org?: string }) => void;
   onToggleBackdrop?: () => void;
   onToggleFullscreen?: () => void;
+  /** Shows the startup tip card on demand (docs/design/app.md section 4.34). */
+  onShowTip?: () => void;
   /** Called whenever a pane's attention is newly raised (docs/design/sessions.md section 4.7). */
   onAttention?: (paneId: string, cause: AttentionCause) => void;
   /** Pointer position during a pane drag, `null` when it ends. */

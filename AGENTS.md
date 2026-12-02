@@ -19,6 +19,12 @@ The other docs are user-facing, and a user-visible change updates the one that o
 gains a line when a new chord could collide with WebView2 or xterm.js). The README is install
 instructions, a doc index, and a short feature summary above them.
 
+The startup tips in `src/tipsModel.ts` restate user-guide behavior in a sentence or two, so a
+change to a feature a tip describes updates that tip in the same change, or removes it. Tests
+catch a tip naming an action missing from the registry, but not prose that has gone stale. A notable
+new feature that people would otherwise find late is worth a tip of its own. Keep each tip's `id`
+stable, since the saved `lastTip` points at it.
+
 ## Commands
 
 ```sh

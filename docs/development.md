@@ -207,7 +207,9 @@ them rather than keeping it in `tauri.conf.json`, so a local build does not try 
 `AZURE_CLIENT_ID`, the release ships unsigned, the workflow logs a warning, and the release text
 says the installer is unsigned.
 
-Before each release, run the [keyboard checklist](#keyboard-checklist).
+Before each release, run the [keyboard checklist](#keyboard-checklist), and skim the startup tips
+in `src/tipsModel.ts` against the release's changes: reword or remove any a change made stale, and
+add one for a new feature people would otherwise find late.
 
 ## Keyboard checklist
 

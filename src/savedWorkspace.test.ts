@@ -758,6 +758,9 @@ describe('parseSavedWorkspace', () => {
     expect(parseSavedWorkspace({ ...v3([]), appImageOfferShown: true })?.appImageOfferShown).toBe(true);
     expect(parseSavedWorkspace({ ...v3([]), appImageOfferShown: false })).not.toHaveProperty('appImageOfferShown');
     expect(parseSavedWorkspace({ ...v3([]), appImageOfferShown: 'yes' })).not.toHaveProperty('appImageOfferShown');
+    expect(parseSavedWorkspace({ ...v3([]), lastTip: 'zoom' })?.lastTip).toBe('zoom');
+    expect(parseSavedWorkspace({ ...v3([]), lastTip: '' })).not.toHaveProperty('lastTip');
+    expect(parseSavedWorkspace({ ...v3([]), lastTip: 3 })).not.toHaveProperty('lastTip');
   });
 
   it('keeps a saved element order and cleans it', () => {

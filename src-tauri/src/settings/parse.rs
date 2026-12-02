@@ -713,6 +713,9 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
             d.cloud.production_pattern.clone(),
         ),
     };
+    let tips = TipsSettings {
+        show_on_startup: pick(&root, &["tips", "showOnStartup"], &mut w, |v| v.as_bool(), d.tips.show_on_startup),
+    };
     let local_models = LocalModels {
         ollama_url: pick(&root, &["localModels", "ollamaUrl"], &mut w, string, d.local_models.ollama_url.clone()),
         lm_studio_url: pick(&root, &["localModels", "lmStudioUrl"], &mut w, string, d.local_models.lm_studio_url.clone()),
@@ -828,6 +831,7 @@ pub(super) fn try_parse_settings(text: &str) -> Result<(Settings, Vec<String>), 
             editor,
             git,
             cloud,
+            tips,
             local_models,
             ship,
             local_browser,
@@ -1752,6 +1756,19 @@ mod tests {
         let v = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(v["cloud"]["badge"], false);
         assert_eq!(v["cloud"]["productionPattern"], "prod|prd|live");
+    }
+
+    #[test]
+    fn tips_show_on_startup_parses() {
+        assert!(Settings::default().tips.show_on_startup);
+        let (s, w) = parse_settings(r#"{ "tips": { "showOnStartup": false } }"#);
+        assert!(!s.tips.show_on_startup);
+        assert!(w.is_empty(), "{w:?}");
+        let (s, w) = parse_settings(r#"{ "tips": { "showOnStartup": "no" } }"#);
+        assert!(s.tips.show_on_startup);
+        assert!(w[0].starts_with("tips.showOnStartup"), "{w:?}");
+        let v = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(v["tips"]["showOnStartup"], true);
     }
 
     #[test]

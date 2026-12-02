@@ -342,21 +342,27 @@ export class SchemaTree {
     const row = key === null ? undefined : this.rowFor(key);
     if (!row) return;
     this.cursor = row.key;
-    if (e.target instanceof Element && e.target.closest('.schema-twisty')) {
+    if (row.node.expandable && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       this.toggle(row);
       return;
     }
     this.render();
   }
 
+  /**
+   * Inserts a name only: its two clicks already toggled an expandable row open and shut, so
+   * toggling here as Enter does would leave it flipped.
+   */
   private onDoubleClick(e: MouseEvent): void {
     if (e.target instanceof Element && e.target.closest('.schema-twisty')) return;
     const key = this.rowKeyOf(e.target);
     const row = key === null ? undefined : this.rowFor(key);
-    if (row) this.activate(row);
+    if (!row) return;
+    const text = insertText(row.node, this.dialect);
+    if (text !== null) this.opts.onInsert(text);
   }
 
-  /** Enter and double click: a name goes into the editor, and anything with children opens or closes. */
+  /** Enter: a name goes into the editor, and anything with children opens or closes. */
   private activate(row: TreeRow): void {
     const text = insertText(row.node, this.dialect);
     if (text !== null) this.opts.onInsert(text);

@@ -618,6 +618,8 @@ its nullability in the tooltip, and an index shows its columns.
 - **Keys:** Up, Down, Home, and End move; Right and Left expand and collapse (or move to the first
   child or the parent); Enter inserts a name or toggles; the Menu key and Shift+F10 open the cursor
   row's menu.
+- **A click** anywhere on a row with children (its arrow, chip, or name) expands or collapses
+  it, as in the Files tree.
 - **Double-click or Enter** on a table, view, materialized view, function, procedure, or column
   inserts its quoted, qualified name at the editor's cursor and focuses the editor.
 - **A table or view's menu:** Select top 1000 (`SELECT TOP (1000) * FROM [s].[t]` on SQL Server,
