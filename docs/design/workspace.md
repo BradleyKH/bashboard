@@ -304,8 +304,11 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
   so does replacing a scratch pad, or a Database pane, that is not empty (4.15, 4.33). A terminal chosen from the menu runs the
   default profile. The menu lists Containers only while a container engine is available (3.10),
   whatever `dashboard.sections.containers` says. It is drawn by the shared context menu module (4.4)
-  below the button, with the current kind checked; choosing the current kind does nothing. The
-  title strip's right-click menu offers the same entries as its Change kind submenu.
+  below the button, with the current kind checked and each kind's letter, the one Launch uses
+  (4.6, from `PANE_KINDS`); a letter chooses its kind, and choosing the current kind does nothing. The
+  title strip's right-click menu offers the same entries as its Change kind submenu, and
+  `openKindMenu` (Ctrl+Shift+K, 4.5) opens the menu on the focused pane's strip, its current
+  kind focused for the arrow keys.
 - **Opening.** Ctrl+Shift+S, E, G, and H (4.5), Launch, and the Open menu on dashboard
   rows (4.6) open a pane as a split of the focused pane, the way a favorite does: when there is
   no room, a toast says so and the pane opens collapsed. A Git pane for a repo that already has

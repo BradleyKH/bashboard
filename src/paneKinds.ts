@@ -9,6 +9,8 @@ export interface PaneKindInfo {
   icon: string;
   /** False for kinds with no working folder, which take one from elsewhere when replaced. */
   hasFolder: boolean;
+  /** The letter that chooses it in the kind menu and the Launch menu. */
+  key: string;
 }
 
 /**
@@ -20,17 +22,17 @@ export const SHIP_ICON = '\u{1F680}\u{FE0E}';
 
 /** In kind menu order: Terminal, then the rest alphabetical by label. */
 export const PANE_KINDS: readonly PaneKindInfo[] = [
-  { kind: 'terminal', label: 'Terminal', icon: '❯', hasFolder: true },
-  { kind: 'containers', label: 'Containers', icon: '⬡', hasFolder: false },
-  { kind: 'database', label: 'Database', icon: '⛁', hasFolder: false },
-  { kind: 'files', label: 'Files', icon: '🗀', hasFolder: true },
-  { kind: 'git', label: 'Git', icon: '⎇', hasFolder: true },
+  { kind: 'terminal', label: 'Terminal', icon: '❯', hasFolder: true, key: 't' },
+  { kind: 'containers', label: 'Containers', icon: '⬡', hasFolder: false, key: 'c' },
+  { kind: 'database', label: 'Database', icon: '⛁', hasFolder: false, key: 'd' },
+  { kind: 'files', label: 'Files', icon: '🗀', hasFolder: true, key: 'f' },
+  { kind: 'git', label: 'Git', icon: '⎇', hasFolder: true, key: 'g' },
   // U+FE0E keeps the globe a text glyph rather than a color emoji.
-  { kind: 'browser', label: 'Local Browser', icon: '\u{1F310}︎', hasFolder: false },
-  { kind: 'ports', label: 'Ports', icon: '⇄', hasFolder: false },
-  { kind: 'scratch', label: 'Scratch', icon: '▤', hasFolder: false },
-  { kind: 'search', label: 'Search', icon: '⌕', hasFolder: true },
-  { kind: 'ship', label: 'Ship', icon: SHIP_ICON, hasFolder: true },
+  { kind: 'browser', label: 'Local Browser', icon: '\u{1F310}︎', hasFolder: false, key: 'b' },
+  { kind: 'ports', label: 'Ports', icon: '⇄', hasFolder: false, key: 'r' },
+  { kind: 'scratch', label: 'Scratch', icon: '▤', hasFolder: false, key: 'p' },
+  { kind: 'search', label: 'Search', icon: '⌕', hasFolder: true, key: 's' },
+  { kind: 'ship', label: 'Ship', icon: SHIP_ICON, hasFolder: true, key: 'o' },
 ];
 
 export function paneKindInfo(kind: PaneKind): PaneKindInfo {

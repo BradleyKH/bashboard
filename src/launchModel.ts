@@ -29,16 +29,16 @@ export interface LaunchOption {
 // Kind menu order (4.11). Terminal names no action: splitAuto opens at the focused pane's folder,
 // which can be below the repo root the Launch terminal opens at.
 const OPTIONS: readonly LaunchOption[] = [
-  { kind: 'terminal', label: 'Terminal', icon: paneKindInfo('terminal').icon, key: 't', title: 'Terminal at the repo root' },
-  { kind: 'containers', label: 'Containers', icon: paneKindInfo('containers').icon, key: 'c', title: 'Docker and Podman containers', menuOnly: true },
-  { kind: 'database', label: 'Database', icon: paneKindInfo('database').icon, key: 'd', title: 'Run SQL against a saved connection', action: 'openDatabase', menuOnly: true },
-  { kind: 'files', label: 'Files', icon: paneKindInfo('files').icon, key: 'f', title: 'Files at the repo root', action: 'openFiles' },
-  { kind: 'git', label: 'Git', icon: paneKindInfo('git').icon, key: 'g', title: 'Git pane for the repo', action: 'openGit' },
-  { kind: 'browser', label: 'Local Browser', icon: paneKindInfo('browser').icon, key: 'b', title: 'Browse a local dev server', menuOnly: true },
-  { kind: 'ports', label: 'Ports', icon: paneKindInfo('ports').icon, key: 'r', title: 'Listening dev servers', menuOnly: true },
-  { kind: 'scratch', label: 'Scratch', icon: paneKindInfo('scratch').icon, key: 'p', title: 'Scratch pad', action: 'newScratch' },
-  { kind: 'search', label: 'Search', icon: paneKindInfo('search').icon, key: 's', title: 'Search the repo\'s code', action: 'openSearch' },
-  { kind: 'ship', label: 'Ship', icon: paneKindInfo('ship').icon, key: 'o', title: 'Pipelines and pull requests for the repo' },
+  { kind: 'terminal', label: 'Terminal', icon: paneKindInfo('terminal').icon, key: paneKindInfo('terminal').key, title: 'Terminal at the repo root' },
+  { kind: 'containers', label: 'Containers', icon: paneKindInfo('containers').icon, key: paneKindInfo('containers').key, title: 'Docker and Podman containers', menuOnly: true },
+  { kind: 'database', label: 'Database', icon: paneKindInfo('database').icon, key: paneKindInfo('database').key, title: 'Run SQL against a saved connection', action: 'openDatabase', menuOnly: true },
+  { kind: 'files', label: 'Files', icon: paneKindInfo('files').icon, key: paneKindInfo('files').key, title: 'Files at the repo root', action: 'openFiles' },
+  { kind: 'git', label: 'Git', icon: paneKindInfo('git').icon, key: paneKindInfo('git').key, title: 'Git pane for the repo', action: 'openGit' },
+  { kind: 'browser', label: 'Local Browser', icon: paneKindInfo('browser').icon, key: paneKindInfo('browser').key, title: 'Browse a local dev server', menuOnly: true },
+  { kind: 'ports', label: 'Ports', icon: paneKindInfo('ports').icon, key: paneKindInfo('ports').key, title: 'Listening dev servers', menuOnly: true },
+  { kind: 'scratch', label: 'Scratch', icon: paneKindInfo('scratch').icon, key: paneKindInfo('scratch').key, title: 'Scratch pad', action: 'newScratch' },
+  { kind: 'search', label: 'Search', icon: paneKindInfo('search').icon, key: paneKindInfo('search').key, title: 'Search the repo\'s code', action: 'openSearch' },
+  { kind: 'ship', label: 'Ship', icon: paneKindInfo('ship').icon, key: paneKindInfo('ship').key, title: 'Pipelines and pull requests for the repo' },
 ];
 
 /** Git and Ship need a repo, so a folder that is not one leaves them out. */

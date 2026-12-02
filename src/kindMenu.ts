@@ -10,7 +10,7 @@ export function setKindMenuFilter(filter: (kind: PaneKind) => boolean): void {
   kindFilter = filter;
 }
 
-/** One item per offered kind, the current one checked; choosing the current kind does nothing. */
+/** One item per offered kind with its letter, the current one checked; choosing the current kind does nothing. */
 export function kindMenuItems(
   current: PaneKind,
   onChoose: (kind: PaneKind) => void,
@@ -22,7 +22,7 @@ export function kindMenuItems(
       () => {
         if (info.kind !== current) onChoose(info.kind);
       },
-      { icon: info.icon, checked: info.kind === current },
+      { icon: info.icon, key: info.key, checked: info.kind === current },
     ),
   );
 }

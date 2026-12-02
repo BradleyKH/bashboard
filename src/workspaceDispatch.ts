@@ -33,6 +33,8 @@ export interface DispatchContext {
   requestClosePane(id: string): Promise<void>;
   collapsePane(id: string): void;
   toggleZoom(): void;
+  /** Opens the pane's kind menu from its title strip (docs/design/workspace.md section 4.11). */
+  openKindMenu(id: string): void;
   moveFocus(direction: Direction): void;
   cyclePaneFocus(step: 1 | -1): void;
   resizePane(direction: Direction): void;
@@ -127,6 +129,9 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
       return true;
     case 'openLaunch':
       ctx.hooks.onOpenLaunchMenu?.();
+      return true;
+    case 'openKindMenu':
+      ctx.openKindMenu(ctx.store.focusedId);
       return true;
     case 'openPalette':
       ctx.hooks.onOpenPalette?.();

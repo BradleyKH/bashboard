@@ -237,6 +237,8 @@ Run through this in a `pnpm tauri dev` session or the built app:
 - Ctrl+Shift+X opens the focused pane's repo root in the preferred editor
 - Ctrl+Shift+L opens the Launch menu over the focused pane, a letter chooses an entry, and the
   highlighted entry previews where its pane will open; confirm WebView2 does not take Ctrl+Shift+L
+- Ctrl+Shift+K opens the focused pane's kind menu with the current kind focused, and choosing a
+  kind for a terminal running Claude Code asks first; confirm WebView2 does not take Ctrl+Shift+K
 - Ctrl+Shift+Z zooms the focused pane, restores the layout on a second press, and does nothing
   in a tab with one pane
 - Ctrl+Alt+Left and Ctrl+Alt+Right move focus to the previous and next pane and reach the app,

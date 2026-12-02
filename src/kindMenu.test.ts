@@ -21,6 +21,13 @@ describe('kindMenuItems', () => {
     expect(items.every((i) => i.icon)).toBe(true);
   });
 
+  it('gives each kind the letter Launch uses, no two alike', () => {
+    const items = kindMenuItems('terminal', vi.fn(), () => true);
+    const keys = items.map((i) => i.key);
+    expect(new Set(keys).size).toBe(items.length);
+    expect(items.find((i) => i.label === 'Ship')!.key).toBe('o');
+  });
+
   it('does not call onChoose for the current kind', () => {
     const onChoose = vi.fn();
     const items = kindMenuItems('files', onChoose, () => true);

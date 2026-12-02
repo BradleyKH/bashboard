@@ -114,7 +114,7 @@ export class TitleStrip {
     this.kindButton.className = 'strip-kind';
     this.kindButton.addEventListener('click', (e) => {
       e.stopPropagation();
-      kindMenu.open(this.kindButton, this.kind, (k) => this.hooks.onChooseKind?.(k));
+      this.openKindMenu();
     });
     this.setKind(kind);
 
@@ -183,6 +183,11 @@ export class TitleStrip {
       ),
       target: this.el,
     }));
+  }
+
+  /** Opens the kind menu under the kind button, for its click and for the openKindMenu action. */
+  openKindMenu(): void {
+    kindMenu.open(this.kindButton, this.kind, (k) => this.hooks.onChooseKind?.(k));
   }
 
   setKind(kind: PaneKind): void {

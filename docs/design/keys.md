@@ -30,6 +30,7 @@ Cmd+Shift+Z, Cmd+X, Cmd+A, Cmd+Q, Cmd+H, Cmd+M), which is why zoom is Cmd+Shift+
 | Ctrl+Shift+O | Cmd+Shift+O | Open a favorite (picker; Enter opens it as a split, Ctrl+Enter opens it collapsed) | `openFavorite` |
 | Ctrl+Shift+R | Cmd+Shift+R | Open a named layout (picker; opens it as a new tab, 4.6) | `openLayout` |
 | Ctrl+Shift+L | Cmd+Shift+L | Open the Launch menu over the focused pane (4.6) | `openLaunch` |
+| Ctrl+Shift+K | Cmd+Shift+K | Open the focused pane's kind menu, to change its kind in place (4.11) | `openKindMenu` |
 | Ctrl+Shift+P | Cmd+Shift+P | Open the command palette (below) | `openPalette` |
 | Alt+Shift+T | Cmd+Option+T | Split with a chosen shell (picker of the available profiles; Enter opens a split, Ctrl+Enter opens it collapsed) | `splitWithProfile` |
 | Ctrl+Shift+T | Cmd+T | New tab (4.10) | `newTab` |

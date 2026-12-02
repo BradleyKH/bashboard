@@ -33,6 +33,7 @@ export type Action =
   | { type: 'openFavorite' }
   | { type: 'openLayout' }
   | { type: 'openLaunch' }
+  | { type: 'openKindMenu' }
   | { type: 'openPalette' }
   | { type: 'openSessions' }
   | { type: 'nextAttention' }

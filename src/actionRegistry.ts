@@ -103,6 +103,7 @@ export const ACTION_REGISTRY = [
   { name: 'toggleDashboard', arg: 'none', label: 'Toggle dashboard', section: 'Workspace' },
   { name: 'focusDashboard', arg: 'none', label: 'Move focus to the dashboard and back', section: 'Workspace' },
   { name: 'openLaunch', arg: 'none', label: 'Launch a pane or the editor', section: 'Workspace' },
+  { name: 'openKindMenu', arg: 'none', label: "Change the focused pane's kind", section: 'Workspace' },
   { name: 'openFavorite', arg: 'none', label: 'Open a favorite folder', section: 'Workspace' },
   { name: 'openLayout', arg: 'none', label: 'Open a saved layout', section: 'Workspace' },
   { name: 'splitWithProfile', arg: 'none', label: 'Split with a chosen shell', section: 'Workspace' },

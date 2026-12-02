@@ -225,6 +225,7 @@ mod tests {
         let s = Settings::default();
         assert_eq!(find(&s, "ctrl+shift+r").map(|k| k.action.as_str()), Some("openLayout"));
         assert_eq!(find(&s, "ctrl+shift+l").map(|k| k.action.as_str()), Some("openLaunch"));
+        assert_eq!(find(&s, "ctrl+shift+k").map(|k| k.action.as_str()), Some("openKindMenu"));
         assert_eq!(find(&s, "ctrl+shift+p").map(|k| k.action.as_str()), Some("openPalette"));
         assert_eq!(find(&s, "alt+shift+t").map(|k| k.action.as_str()), Some("splitWithProfile"));
         assert_eq!(find(&s, "ctrl+shift+t").map(|k| k.action.as_str()), Some("newTab"));
@@ -347,9 +348,9 @@ mod tests {
     #[test]
     fn new_chord_is_added() {
         let (s, _) =
-            parse_settings(r#"{ "keybindings": [ { "keys": "ctrl+shift+k", "action": "splitAuto" } ] }"#);
+            parse_settings(r#"{ "keybindings": [ { "keys": "ctrl+shift+y", "action": "splitAuto" } ] }"#);
         assert_eq!(s.keybindings.len(), default_keybindings().len() + 1);
-        assert!(find(&s, "ctrl+shift+k").is_some());
+        assert!(find(&s, "ctrl+shift+y").is_some());
         assert!(find(&s, "ctrl+w").is_some());
     }
 
@@ -407,6 +408,7 @@ mod tests {
             ("ctrl+shift+o", "openFavorite", None, None, None),
             ("ctrl+shift+r", "openLayout", None, None, None),
             ("ctrl+shift+l", "openLaunch", None, None, None),
+            ("ctrl+shift+k", "openKindMenu", None, None, None),
             ("ctrl+shift+p", "openPalette", None, None, None),
             ("alt+shift+t", "splitWithProfile", None, None, None),
             ("ctrl+shift+t", "newTab", None, None, None),
@@ -480,6 +482,7 @@ mod tests {
             ("cmd+shift+o", "openFavorite", None, None, None),
             ("cmd+shift+r", "openLayout", None, None, None),
             ("cmd+shift+l", "openLaunch", None, None, None),
+            ("cmd+shift+k", "openKindMenu", None, None, None),
             ("cmd+shift+p", "openPalette", None, None, None),
             ("cmd+option+t", "splitWithProfile", None, None, None),
             ("cmd+t", "newTab", None, None, None),

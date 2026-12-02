@@ -106,7 +106,10 @@ keystrokes. Shift+Enter sends a newline
 without submitting, for multi-line prompts in Claude Code.
 
 Each title strip starts with the kind menu, which turns the pane into another kind in place
-(asking first when a scratch pad or Database pane has text or a terminal is running a command), and ends with
+(asking first when a scratch pad or Database pane has text or a terminal is running a command
+or a coding agent session). Ctrl+Shift+K (Cmd+Shift+K on macOS) opens it on the focused pane, so
+you can change a pane's kind from the keyboard: type a kind's letter, the same one Launch shows,
+or use the arrow keys and Enter. The title strip ends with
 collapse, zoom, and close buttons, in that order. The close button closes the pane as Ctrl+W
 does. Right-click a title strip for the same actions, plus **Move to new tab** (see
 [Tabs](#tabs)) and, on a terminal, **New pin** (see [Pins](#pins)).
