@@ -16,7 +16,7 @@ use rusqlite::{Batch, Connection, ErrorCode, InterruptHandle, OpenFlags, Rows, S
 
 use super::{
     Cell, CellValue, Column, ConnectionRecord, CutValue, EventSink, FullCell, Interrupter,
-    ResultSnapshot, RunEvent, RunOptions, SchemaKind, SchemaNode, Session, SessionInfo,
+    ResultSnapshot, RowSink, RunEvent, RunOptions, SchemaKind, SchemaNode, Session, SessionInfo,
 };
 
 /// An open cursor nobody fetches from is closed after this long, releasing its read lock.
@@ -30,6 +30,7 @@ const MAX_SAFE_INTEGER: u64 = 1 << 53;
 enum Command {
     Run { script: String, options: RunOptions, sink: EventSink },
     FetchMore { result_index: usize, limit: usize, sink: EventSink },
+    Drain { result_index: usize, rows: RowSink, sink: EventSink },
     Schema { path: Vec<String>, reply: Sender<Result<Vec<SchemaNode>, String>> },
     Close,
 }
@@ -136,6 +137,11 @@ impl Session for SqliteSession {
         self.send(Command::FetchMore { result_index, limit, sink })
     }
 
+    fn drain(&self, result_index: usize, rows: RowSink, sink: EventSink) -> Result<(), String> {
+        self.shared.busy.store(true, Ordering::SeqCst);
+        self.send(Command::Drain { result_index, rows, sink })
+    }
+
     fn in_transaction(&self) -> bool {
         self.shared.in_transaction.load(Ordering::SeqCst)
     }
@@ -226,7 +232,7 @@ fn worker(conn: Connection, rx: Receiver<Command>, shared: Arc<Shared>) {
             Command::Run { script, options, sink } => {
                 queued = run_script(&conn, &rx, &shared, &script, options, sink);
             }
-            Command::FetchMore { result_index, sink, .. } => {
+            Command::FetchMore { result_index, sink, .. } | Command::Drain { result_index, sink, .. } => {
                 cursor_gone(&conn, &shared, result_index, sink);
             }
             Command::Schema { path, reply } => {
@@ -369,6 +375,16 @@ fn hold(
                     }
                 }
             }
+            // The drain runs here, so CURSOR_IDLE (only this recv_timeout) cannot close the cursor
+            // under it. The cursor ends with the drain whatever the outcome.
+            Ok(Command::Drain { result_index, rows: mut row_sink, sink }) => {
+                if result_index != cursor.index {
+                    cursor_gone(conn, shared, result_index, sink);
+                    continue;
+                }
+                drain_cursor(conn, shared, rows, cursor, &mut row_sink, sink);
+                return None;
+            }
             // Answered in place: reading the catalog does not disturb the open cursor.
             Ok(Command::Schema { path, reply }) => {
                 let _ = reply.send(schema(conn, &path));
@@ -377,6 +393,72 @@ fn hold(
             Err(RecvTimeoutError::Timeout) => return None,
             Err(RecvTimeoutError::Disconnected) => return Some(Command::Close),
         }
+    }
+}
+
+/// What stops a drain: the database, or the caller's row sink (a full disk).
+enum DrainStop {
+    Database(rusqlite::Error),
+    Sink(String),
+}
+
+/// Hands the rest of a held cursor to `row_sink` whole, without touching the kept rows, and ends
+/// with `done`.
+fn drain_cursor(
+    conn: &Connection,
+    shared: &Shared,
+    rows: &mut Rows,
+    cursor: &mut Cursor,
+    row_sink: &mut RowSink,
+    mut sink: EventSink,
+) {
+    let started = Instant::now();
+    let kept = lock_results(shared).get(cursor.index).map_or(0, |k| k.rows.len());
+    // Rows streamed past max_rows were never kept, so kept rows plus the drain would skip them.
+    if cursor.read > kept as u64 {
+        sink(RunEvent::Error {
+            message: "Rows past database.maxRows were not kept; run the query again to save all rows.".into(),
+            code: None,
+            offset: None,
+        });
+        finish(conn, shared, &mut sink, started, false);
+        return;
+    }
+    let mut cancelled = false;
+    match drain_rows(rows, cursor, row_sink) {
+        Ok(()) => {}
+        Err(DrainStop::Database(e)) => cancelled = report(&mut sink, e, None),
+        Err(DrainStop::Sink(message)) => sink(RunEvent::Error { message, code: None, offset: None }),
+    }
+    finish(conn, shared, &mut sink, started, cancelled);
+}
+
+fn drain_rows(rows: &mut Rows, cursor: &mut Cursor, row_sink: &mut RowSink) -> Result<(), DrainStop> {
+    loop {
+        let row = match cursor.lookahead.take() {
+            Some(row) => row,
+            None => match rows.next().map_err(DrainStop::Database)? {
+                Some(row) => convert_row(row).map_err(DrainStop::Database)?,
+                None => return Ok(()),
+            },
+        };
+        cursor.read += 1;
+        row_sink(row.into_iter().map(|(cell, full)| whole_cell(cell, full)).collect())
+            .map_err(DrainStop::Sink)?;
+    }
+}
+
+/// A converted value with its cut undone, as `result_snapshot` restores kept rows.
+fn whole_cell(cell: Cell, full: Option<Full>) -> FullCell {
+    match (cell, full) {
+        (_, Some(Full::Text(text))) => FullCell::Text(text),
+        (_, Some(Full::Binary(bytes))) => FullCell::Binary(bytes),
+        (Cell::Null, None) => FullCell::Null,
+        (Cell::Bool(b), None) => FullCell::Bool(b),
+        (Cell::Number(n), None) => FullCell::Number(n),
+        (Cell::Text(text), None) => FullCell::Text(text),
+        // A cut cell with no full value is a blob whose hex is whole.
+        (Cell::Cut(cut), None) => FullCell::Binary(unhex(&cut.cut)),
     }
 }
 
@@ -1161,6 +1243,173 @@ mod tests {
         assert_eq!(row[4], FullCell::Number(2.5));
         assert_eq!(row[5], FullCell::Text("9007199254740993".into()));
         assert!(session.result_snapshot(1).is_none());
+    }
+
+    const COUNTING: &str = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000)
+         SELECT x, CASE WHEN x = 3000 THEN printf('%.70000c', 'y') ELSE 'r' END AS t FROM c;";
+
+    type Drained = Arc<Mutex<Vec<Vec<FullCell>>>>;
+
+    /// A row sink that records every row it is handed.
+    fn recording() -> (RowSink, Drained) {
+        let drained: Drained = Arc::new(Mutex::new(Vec::new()));
+        let seen = drained.clone();
+        (
+            Box::new(move |row| {
+                seen.lock().unwrap().push(row);
+                Ok(())
+            }),
+            drained,
+        )
+    }
+
+    const NOT_OPEN: &str = "Result 1 is no longer open; run the query again.";
+
+    #[test]
+    fn drain_hands_over_the_rest_whole_without_keeping_or_streaming_them() {
+        let db = temp_db("drain", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        let events = run(&*session, COUNTING, RunOptions { limit: 100, max_rows: 1000 });
+        assert!(events.contains(&RunEvent::ResultEnd { result_index: 0, row_count: 100, more: true }));
+
+        let (rows, drained) = recording();
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        let events = collect(rx);
+        assert_eq!(done(&events), (false, false));
+        assert_eq!(events.len(), 1, "only done: {events:?}");
+
+        let drained = drained.lock().unwrap();
+        assert_eq!(drained.len(), 4900);
+        for (i, row) in drained.iter().enumerate() {
+            assert_eq!(row[0], FullCell::Number((i + 101) as f64));
+            let expected = if i + 101 == 3000 { "y".repeat(70_000) } else { "r".into() };
+            assert_eq!(row[1], FullCell::Text(expected), "row {}", i + 101);
+        }
+        // The kept rows are untouched.
+        assert_eq!(session.result_snapshot(0).unwrap().rows.len(), 100);
+
+        // The drain closed the cursor.
+        let (events_sink, rx) = sink();
+        session.fetch_more(0, 100, events_sink).unwrap();
+        assert_eq!(errors(&collect(rx))[0].0, NOT_OPEN);
+        let (rows, again) = recording();
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        assert_eq!(errors(&collect(rx))[0].0, NOT_OPEN);
+        assert!(again.lock().unwrap().is_empty());
+        // The session still runs queries.
+        assert_eq!(done(&run(&*session, "SELECT 1;", OPTIONS)), (false, false));
+    }
+
+    #[test]
+    fn drain_without_an_open_cursor_answers_no_longer_open() {
+        let db = temp_db("drain-none", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        run(&*session, "SELECT 1;", OPTIONS);
+        let (rows, drained) = recording();
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        let events = collect(rx);
+        assert_eq!(errors(&events)[0].0, NOT_OPEN);
+        assert_eq!(done(&events), (false, false));
+        assert!(drained.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn drain_of_another_result_leaves_the_open_cursor_alone() {
+        let db = temp_db("drain-other", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        run(&*session, COUNTING, RunOptions { limit: 100, max_rows: 1000 });
+        let (rows, _) = recording();
+        let (events_sink, rx) = sink();
+        session.drain(3, rows, events_sink).unwrap();
+        assert_eq!(errors(&collect(rx))[0].0, "Result 4 is no longer open; run the query again.");
+        let (events_sink, rx) = sink();
+        session.fetch_more(0, 10, events_sink).unwrap();
+        assert_eq!(rows_of(&collect(rx), 0).len(), 10);
+    }
+
+    #[test]
+    fn drain_stops_cancelled_on_an_interrupt() {
+        let db = temp_db("drain-interrupt", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        run(&*session, COUNTING, RunOptions { limit: 100, max_rows: 1000 });
+
+        let (first_tx, first_rx) = mpsc::channel();
+        let count = Arc::new(Mutex::new(0usize));
+        let counted = count.clone();
+        let rows: RowSink = Box::new(move |_| {
+            let mut n = counted.lock().unwrap();
+            *n += 1;
+            if *n == 1 {
+                let _ = first_tx.send(());
+                // Gives the other thread time to interrupt before the next step.
+                thread::sleep(Duration::from_millis(300));
+            }
+            Ok(())
+        });
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        first_rx.recv_timeout(Duration::from_secs(20)).expect("the drain started");
+        session.interrupter().interrupt();
+        let events = collect(rx);
+        assert_eq!(done(&events), (false, true));
+        assert!(errors(&events).is_empty(), "{events:?}");
+        assert!(*count.lock().unwrap() < 4900);
+    }
+
+    #[test]
+    fn drain_stops_with_an_error_when_the_row_sink_fails() {
+        let db = temp_db("drain-sink", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        run(&*session, COUNTING, RunOptions { limit: 100, max_rows: 1000 });
+        let count = Arc::new(Mutex::new(0usize));
+        let counted = count.clone();
+        let rows: RowSink = Box::new(move |_| {
+            let mut n = counted.lock().unwrap();
+            *n += 1;
+            if *n == 10 { Err("No space left on device.".into()) } else { Ok(()) }
+        });
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        let events = collect(rx);
+        assert_eq!(errors(&events), vec![("No space left on device.".to_string(), None, None)]);
+        assert_eq!(done(&events), (false, false));
+        assert_eq!(*count.lock().unwrap(), 10);
+        // The cursor is closed after a failed drain too.
+        let (events_sink, rx) = sink();
+        session.fetch_more(0, 10, events_sink).unwrap();
+        assert_eq!(errors(&collect(rx))[0].0, NOT_OPEN);
+    }
+
+    #[test]
+    fn drain_refuses_when_the_cursor_read_past_the_kept_rows() {
+        let db = temp_db("drain-refuse", "");
+        let session = open_session(&record(&db, false), None, None).unwrap();
+        run(&*session, COUNTING, RunOptions { limit: 100, max_rows: 150 });
+        let (events_sink, rx) = sink();
+        session.fetch_more(0, 100, events_sink).unwrap();
+        assert!(collect(rx).contains(&RunEvent::ResultEnd { result_index: 0, row_count: 200, more: true }));
+
+        let (rows, drained) = recording();
+        let (events_sink, rx) = sink();
+        session.drain(0, rows, events_sink).unwrap();
+        let events = collect(rx);
+        assert_eq!(
+            errors(&events),
+            vec![(
+                "Rows past database.maxRows were not kept; run the query again to save all rows.".to_string(),
+                None,
+                None
+            )]
+        );
+        assert_eq!(done(&events), (false, false));
+        assert!(drained.lock().unwrap().is_empty());
+        // The refusal closes the cursor.
+        let (events_sink, rx) = sink();
+        session.fetch_more(0, 10, events_sink).unwrap();
+        assert_eq!(errors(&collect(rx))[0].0, NOT_OPEN);
     }
 
     #[test]

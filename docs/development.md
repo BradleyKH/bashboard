@@ -149,8 +149,10 @@ bash scripts/macos/assert-bundle.sh universal-apple-darwin
 `.github/workflows/ci.yml` workflow runs the type check, tests, and Rust tests on every push to
 `main` and every pull request, then builds the installer and uploads it as the
 `bashboard-installer` artifact on the workflow run. Its `macos` job runs the same checks on a
-Mac runner and builds a universal `.app` (not uploaded); for a `.dmg` to hand to a tester, run
-the `macOS preview` workflow from the Actions tab. Its `linux` job builds the `.deb`, `.rpm`,
+Mac runner and builds an Apple silicon `.app` (not uploaded); for a universal build, or a
+`.dmg` to hand to a tester, run the `macOS preview` workflow from the Actions tab. CI builds
+with thin LTO and 16 codegen units to save time, so only the release and preview workflows
+build with the shipped release profile. Its `linux` job builds the `.deb`, `.rpm`,
 AppImage, and Arch package (from the `.rpm`, in an Arch container) and uploads them as the
 `bashboard-linux` artifact; [Testing a Linux
 build](linux-testing.md) lists what to check with them.

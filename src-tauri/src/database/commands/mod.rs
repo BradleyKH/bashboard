@@ -439,7 +439,6 @@ pub async fn db_export(
     to_file: bool,
     table: Option<String>,
 ) -> Result<ExportResult, String> {
-    use tauri_plugin_dialog::DialogExt;
     // The blocking dialog call must stay off the main thread.
     blocking(move || {
         let state = app.state::<DatabaseState>();
@@ -447,23 +446,81 @@ pub async fn db_export(
         if !to_file {
             return Ok(ExportResult { text: Some(text), path: None, rows });
         }
-        let (label, ext) = match format {
-            ExportFormat::Csv => ("CSV", "csv"),
-            ExportFormat::Json => ("JSON", "json"),
-            ExportFormat::Markdown => ("Markdown", "md"),
-            ExportFormat::Insert => ("SQL", "sql"),
+        let Some(path) = save_path(&app, format)? else {
+            return Ok(ExportResult { text: None, path: None, rows });
         };
-        let picked = app
-            .dialog()
-            .file()
-            .set_file_name(format!("result.{ext}"))
-            .add_filter(label, &[ext])
-            .add_filter("All files", &["*"])
-            .blocking_save_file();
-        let Some(picked) = picked else { return Ok(ExportResult { text: None, path: None, rows }) };
-        let path = picked.into_path().map_err(|e| e.to_string())?;
         std::fs::write(&path, text).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
         Ok(ExportResult { text: None, path: Some(path.to_string_lossy().into_owned()), rows })
+    })
+    .await
+}
+
+/// Asks for an export's file with the save dialog. Blocking, so it must stay off the main thread.
+/// None when the dialog was cancelled.
+fn save_path(app: &AppHandle, format: ExportFormat) -> Result<Option<PathBuf>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (label, ext) = match format {
+        ExportFormat::Csv => ("CSV", "csv"),
+        ExportFormat::Json => ("JSON", "json"),
+        ExportFormat::Markdown => ("Markdown", "md"),
+        ExportFormat::Insert => ("SQL", "sql"),
+    };
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(format!("result.{ext}"))
+        .add_filter(label, &[ext])
+        .add_filter("All files", &["*"])
+        .blocking_save_file();
+    let Some(picked) = picked else { return Ok(None) };
+    picked.into_path().map(Some).map_err(|e| e.to_string())
+}
+
+/// A `db_export_all` progress report: the rows written so far.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgress {
+    rows: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportAllResult {
+    /// Where the file went; None for a cancelled save dialog or a cancelled export.
+    path: Option<String>,
+    /// Rows written, kept plus drained.
+    rows: usize,
+    cancelled: bool,
+}
+
+/// Saves a whole result past `database.maxRows` to a file chosen with the save dialog: the kept
+/// rows, then the rest of its open cursor. Takes minutes on a big result, on a blocking thread;
+/// `db_cancel(run_id)` stops it.
+#[tauri::command]
+pub async fn db_export_all(
+    app: AppHandle,
+    run_id: String,
+    result_index: usize,
+    format: ExportFormat,
+    table: Option<String>,
+    on_progress: Channel<ExportProgress>,
+) -> Result<ExportAllResult, String> {
+    blocking(move || {
+        let Some(path) = save_path(&app, format)? else {
+            return Ok(ExportAllResult { path: None, rows: 0, cancelled: false });
+        };
+        let (rows, cancelled) = app.state::<DatabaseState>().export_all(
+            &run_id,
+            result_index,
+            format,
+            table.as_deref(),
+            &path,
+            move |rows| {
+                let _ = on_progress.send(ExportProgress { rows });
+            },
+        )?;
+        let path = (!cancelled).then(|| path.to_string_lossy().into_owned());
+        Ok(ExportAllResult { path, rows, cancelled })
     })
     .await
 }

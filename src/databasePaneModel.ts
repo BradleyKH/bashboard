@@ -70,6 +70,19 @@ export function fetchAllLimit(maxRows: number, rowCount: number): number {
 }
 
 /**
+ * Whether Save all rows to file is offered: the cursor is open, and the core still keeps every row
+ * read. Rows streamed past `database.maxRows` are not kept, so an export of such a result is refused.
+ */
+export function canExportAll(more: boolean, rowCount: number, maxRows: number): boolean {
+  return more && rowCount <= Math.floor(maxRows);
+}
+
+/** The footer while Save all rows to file runs, from the rows written so far. */
+export function exportingText(rows: number): string {
+  return `Exporting ${rows.toLocaleString()} ${rows === 1 ? 'row' : 'rows'}…`;
+}
+
+/**
  * The INSERT export's target from the tree's last Select top, unquoted as `schema.table`: the
  * core splits it on `.` and quotes each part for the engine. Null gives the core's default.
  */

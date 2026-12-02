@@ -4,16 +4,19 @@
 //! directly.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::super::export::{self, ExportFormat};
+use super::super::export::{self, ExportFormat, ExportWriter};
 use super::super::{
-    open_session, token, CellValue, ConnectionRecord, Credential, Engine, EventSink, Interrupter, RunEvent,
-    RunOptions, Secret, Session, SessionInfo,
+    open_session, token, CellValue, ConnectionRecord, Credential, Engine, EventSink, FullCell, Interrupter,
+    RowSink, RunEvent, RunOptions, Secret, Session, SessionInfo,
 };
 use super::auth::{self, AuthSource, OpenError, TokenRunner};
 use super::metadata::Metadata;
@@ -27,6 +30,9 @@ pub(super) type Opener = Box<
         + Send
         + Sync,
 >;
+
+/// The least time between two `db_export_all` progress reports.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// What the page sees after a SQL Server run ends cancelled, by the user or a timeout.
 pub const SQLSERVER_CANCEL_MESSAGE: &str = "SQL Server has no way to stop a running query, so \
@@ -60,6 +66,7 @@ pub(super) struct Inner {
 pub struct DatabaseState {
     pub(super) inner: Mutex<Inner>,
     next_run: AtomicU64,
+    activity: Activity,
     open: Opener,
     run_token: TokenRunner,
     pub(super) metadata: Metadata,
@@ -76,6 +83,7 @@ impl DatabaseState {
         DatabaseState {
             inner: Mutex::new(Inner::default()),
             next_run: AtomicU64::new(1),
+            activity: Activity::default(),
             open,
             run_token,
             metadata: Metadata::default(),
@@ -146,7 +154,7 @@ impl DatabaseState {
                 reopened = true;
             }
             let interrupter = session.interrupter();
-            let sink = watched_sink(emit.clone(), interrupter.clone(), timeout);
+            let sink = self.activity.track(pane_id, watched_sink(emit.clone(), interrupter.clone(), timeout));
             match session.run(sql.clone(), options, sink) {
                 Ok(()) => {
                     let run_id = format!("run-{}", self.next_run.fetch_add(1, Ordering::SeqCst));
@@ -197,7 +205,7 @@ impl DatabaseState {
             (run.pane_id.clone(), run.emit.clone())
         };
         let (session, _) = self.pane_session(&pane_id)?;
-        let sink = watched_sink(emit, session.interrupter(), timeout);
+        let sink = self.activity.track(&pane_id, watched_sink(emit, session.interrupter(), timeout));
         session.fetch_more(result_index, limit, sink).inspect_err(|_| {
             self.mark_dropped(&pane_id, &session);
         })
@@ -229,6 +237,60 @@ impl DatabaseState {
         let snapshot = session.result_snapshot(result_index).ok_or_else(gone)?;
         let text = export::format(&snapshot, format, engine, table.unwrap_or_default());
         Ok((text, snapshot.rows.len()))
+    }
+
+    /// Saves a whole result of the pane's current run to `target`: its kept rows, then the rest of
+    /// its open cursor through `Session::drain`, written to `<target>.partial` and renamed over
+    /// `target` on success, the partial file deleted otherwise. Blocks until the drain ends,
+    /// holding no lock; `progress` gets the rows written so far at most every 250 ms. Returns the
+    /// rows written and whether `db_cancel` stopped it (which leaves no file).
+    pub fn export_all(
+        &self,
+        run_id: &str,
+        result_index: usize,
+        format: ExportFormat,
+        table: Option<&str>,
+        target: &Path,
+        progress: impl Fn(usize) + Send + 'static,
+    ) -> Result<(usize, bool), String> {
+        let gone = || "That result is no longer kept; run the query again to export it.".to_string();
+        let (pane_id, session, engine, forward) = {
+            let inner = self.inner.lock_or_recover();
+            let run = inner.runs.get(run_id).ok_or_else(gone)?;
+            let pane = inner.panes.get(&run.pane_id).ok_or_else(gone)?;
+            (run.pane_id.clone(), pane.session.clone(), pane.record.engine, run.emit.clone())
+        };
+        let _in_flight = self
+            .activity
+            .enter_alone(&pane_id)
+            .ok_or("Wait for the running query or export to finish, then save all rows.")?;
+        let snapshot = session.result_snapshot(result_index).ok_or_else(gone)?;
+        let partial = crate::atomic_file::with_suffix(target, ".partial");
+        let file = File::create(&partial).map_err(|e| format!("Could not write {}: {e}", partial.display()))?;
+        let table = table.unwrap_or_default();
+        let writer = ExportWriter::new(BufWriter::new(file), format, engine, table, &snapshot.columns);
+        let drain = Drain { session: &session, result_index, engine, forward, partial: &partial };
+        let outcome = drain.run(writer, &snapshot.rows, Box::new(progress));
+        if matches!(outcome, Err(DrainError::Failed(_))) {
+            self.mark_dropped(&pane_id, &session);
+        }
+        match outcome {
+            Ok((rows, false)) => match std::fs::rename(&partial, target) {
+                Ok(()) => Ok((rows, false)),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&partial);
+                    Err(format!("Could not write {}: {e}", target.display()))
+                }
+            },
+            Ok((rows, true)) => {
+                let _ = std::fs::remove_file(&partial);
+                Ok((rows, true))
+            }
+            Err(DrainError::Reported(e)) | Err(DrainError::Failed(e)) => {
+                let _ = std::fs::remove_file(&partial);
+                Err(e)
+            }
+        }
     }
 
     /// Moves a pane to another database on the same server. SQL Server runs `USE` on the
@@ -422,4 +484,150 @@ fn watched_sink(emit: Emit, interrupter: Arc<dyn Interrupter>, timeout: Option<D
             let _ = done_tx.send(());
         }
     })
+}
+
+/// Counts each pane's runs, fetches, and exports in flight, so `export_all` can refuse to start
+/// beside one: a drain queued behind a fetch would miss the rows that fetch keeps.
+#[derive(Default, Clone)]
+struct Activity(Arc<Mutex<HashMap<String, usize>>>);
+
+impl Activity {
+    fn enter(&self, pane_id: &str) -> InFlight {
+        *self.0.lock_or_recover().entry(pane_id.to_string()).or_insert(0) += 1;
+        InFlight { activity: self.clone(), pane_id: pane_id.to_string() }
+    }
+
+    /// Enters only when nothing else of the pane is in flight.
+    fn enter_alone(&self, pane_id: &str) -> Option<InFlight> {
+        let mut counts = self.0.lock_or_recover();
+        if counts.get(pane_id).is_some_and(|&n| n > 0) {
+            return None;
+        }
+        counts.insert(pane_id.to_string(), 1);
+        Some(InFlight { activity: self.clone(), pane_id: pane_id.to_string() })
+    }
+
+    /// Wraps a run's or fetch's sink so the pane counts as busy until its `done`. A sink dropped
+    /// without one (the session closed, or `run` refused the work) ends it too.
+    fn track(&self, pane_id: &str, mut sink: EventSink) -> EventSink {
+        let mut in_flight = Some(self.enter(pane_id));
+        Box::new(move |event| {
+            // Released before `done` reaches the page, so an export it starts on seeing `done`
+            // is never refused.
+            if matches!(event, RunEvent::Done { .. }) {
+                in_flight.take();
+            }
+            sink(event);
+        })
+    }
+}
+
+struct InFlight {
+    activity: Activity,
+    pane_id: String,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        let mut counts = self.activity.0.lock_or_recover();
+        if let Some(n) = counts.get_mut(&self.pane_id) {
+            *n -= 1;
+            if *n == 0 {
+                counts.remove(&self.pane_id);
+            }
+        }
+    }
+}
+
+enum DrainError {
+    /// An `error` event from the drain, or a write that failed before it started.
+    Reported(String),
+    /// The session could not take the drain or ended it without `done`.
+    Failed(String),
+}
+
+/// One `export_all` drain: the session and result it reads, and the partial file it writes.
+struct Drain<'a> {
+    session: &'a Arc<dyn Session>,
+    result_index: usize,
+    engine: Engine,
+    /// The run's emitter, which gets the drain's `message` events (the SQL Server cancel notice).
+    forward: Emit,
+    partial: &'a Path,
+}
+
+type Writer = ExportWriter<BufWriter<File>>;
+
+impl Drain<'_> {
+    /// Writes `kept`, drains the rest through `writer`, and finishes the file. Returns the rows
+    /// written and whether the drain was cancelled.
+    fn run(
+        &self,
+        mut writer: Writer,
+        kept: &[Vec<FullCell>],
+        progress: Box<dyn Fn(usize) + Send>,
+    ) -> Result<(usize, bool), DrainError> {
+        let path = self.partial.display().to_string();
+        let write_error = |e: std::io::Error| DrainError::Reported(format!("Could not write {path}: {e}"));
+        for row in kept {
+            writer.row(row).map_err(write_error)?;
+        }
+        // The engine owns the row sink and may drop it late, so the writer is shared to be
+        // finished here once `done` arrives.
+        let shared = Arc::new(Mutex::new(Some(writer)));
+        let written = Arc::new(AtomicUsize::new(kept.len()));
+        let rows: RowSink = {
+            let (shared, written, path) = (shared.clone(), written.clone(), path.clone());
+            let mut reported: Option<Instant> = None;
+            Box::new(move |row| {
+                {
+                    let mut writer = shared.lock_or_recover();
+                    let writer = writer.as_mut().ok_or("The export already ended.")?;
+                    writer.row(&row).map_err(|e| format!("Could not write {path}: {e}"))?;
+                }
+                let n = written.fetch_add(1, Ordering::SeqCst) + 1;
+                if reported.is_none_or(|at| at.elapsed() >= PROGRESS_EVERY) {
+                    reported = Some(Instant::now());
+                    progress(n);
+                }
+                Ok(())
+            })
+        };
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let mut emit: Emit = Arc::new(move |event| {
+            let _ = tx.lock_or_recover().send(event);
+        });
+        if self.engine == Engine::Sqlserver {
+            emit = sqlserver_cancel_notice(emit);
+        }
+        // No query timeout: database.queryTimeoutSeconds does not apply to a drain.
+        self.session.drain(self.result_index, rows, Box::new(move |event| emit(event))).map_err(DrainError::Failed)?;
+        let mut error = None;
+        let cancelled = loop {
+            match rx.recv() {
+                Ok(RunEvent::Done { cancelled, .. }) => break cancelled,
+                Ok(RunEvent::Error { message, .. }) => {
+                    error.get_or_insert(message);
+                }
+                Ok(event @ RunEvent::Message { .. }) => (self.forward)(event),
+                Ok(_) => {}
+                Err(_) => return Err(DrainError::Failed("The database session is closed.".into())),
+            }
+        };
+        let total = written.load(Ordering::SeqCst);
+        if cancelled {
+            return Ok((total, true));
+        }
+        if let Some(error) = error {
+            return Err(DrainError::Reported(error));
+        }
+        let writer = shared
+            .lock_or_recover()
+            .take()
+            .ok_or_else(|| DrainError::Reported("The export already ended.".into()))?;
+        let mut out = writer.finish().map_err(write_error)?;
+        out.flush().map_err(write_error)?;
+        Ok((total, false))
+    }
 }

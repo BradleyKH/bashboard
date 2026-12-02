@@ -32,7 +32,9 @@ import { openExportMenu, type ExportSource } from './databasePaneExport';
 import { filteredRows, ResultFilter } from './databasePaneFilter';
 import {
   appendPlan,
+  canExportAll,
   confirmOptionsFor,
+  exportingText,
   databaseNames,
   databaseSwitch,
   fetchAllLimit,
@@ -216,6 +218,10 @@ export class DatabasePane implements PaneView {
   private runId: string | null = null;
   private running = false;
   private fetching = false;
+  /** Save all rows to file is draining the result's cursor; the rows written so far show in the footer. */
+  private exporting = false;
+  private exportRows = 0;
+  private exportIndex = 0;
   private cancelPending = false;
   private runStart = 0;
   private state: RunState = newRunState();
@@ -327,7 +333,11 @@ export class DatabasePane implements PaneView {
     this.fetchMoreBtn = this.button('Fetch more', 'Fetch the next rows of this result', () => this.fetchMore(false));
     this.fetchAllBtn = this.button('Fetch all', 'Fetch the rest of this result, up to database.maxRows rows', () => this.fetchMore(true));
     this.exportBtn = this.button('Export', 'Copy or save this result as CSV, JSON, Markdown, or SQL INSERT', () =>
-      openExportMenu(this.exportBtn, () => this.exportSource()),
+      openExportMenu(this.exportBtn, () => this.exportSource(), {
+        begin: (resultIndex) => this.beginExportAll(resultIndex),
+        progress: (rows) => this.exportAllProgress(rows),
+        end: (closed) => this.endExportAll(closed),
+      }),
     );
     footer.append(this.footerTextEl, this.fetchMoreBtn, this.fetchAllBtn, this.exportBtn);
     results.append(head, this.panels, footer);
@@ -762,7 +772,7 @@ export class DatabasePane implements PaneView {
   private async switchDatabase(name: string): Promise<void> {
     const conn = this.connection();
     const how = conn ? databaseSwitch(conn.engine) : null;
-    if (!conn || !how || !this.session || this.running || this.fetching || this.connecting || this.confirming) {
+    if (!conn || !how || !this.session || this.running || this.fetching || this.exporting || this.connecting || this.confirming) {
       this.dbPicker.revert();
       return;
     }
@@ -812,7 +822,7 @@ export class DatabasePane implements PaneView {
   }
 
   private async run(sql: string, start: number): Promise<void> {
-    if (this.running || this.fetching || this.connecting || this.confirming) return;
+    if (this.running || this.fetching || this.exporting || this.connecting || this.confirming) return;
     const conn = this.connection();
     if (!conn || !(await this.confirmRun(conn, sql))) return;
     if (!this.session && !(await this.connect())) return;
@@ -865,7 +875,7 @@ export class DatabasePane implements PaneView {
     const text = generatedStatement(sql);
     const plan = appendPlan(this.editor.getText(), text);
     this.editor.insert(plan.insert, { from: plan.from, to: plan.to });
-    if (this.running || this.fetching || this.connecting || this.confirming) {
+    if (this.running || this.fetching || this.exporting || this.connecting || this.confirming) {
       showToast('A query is running; the new one was added to the editor');
       return;
     }
@@ -898,14 +908,14 @@ export class DatabasePane implements PaneView {
   }
 
   private cancel(): void {
-    if (!this.running && !this.fetching) return;
+    if (!this.running && !this.fetching && !this.exporting) return;
     if (this.runId) void dbCancel(this.runId).catch((e: unknown) => this.message(`Could not cancel: ${e}`, true));
     else this.cancelPending = true;
   }
 
   /** Fetch more reads `database.rowLimit` rows; Fetch all the rest, up to `database.maxRows` in all. */
   private fetchMore(all: boolean): void {
-    if (this.current.kind !== 'result' || !this.runId || this.running || this.fetching) return;
+    if (this.current.kind !== 'result' || !this.runId || this.running || this.fetching || this.exporting) return;
     const index = this.current.index;
     const rowCount = this.state.results[index]?.rowCount ?? 0;
     const limit = all ? fetchAllLimit(this.settings.database.maxRows, rowCount) : this.settings.database.rowLimit;
@@ -928,13 +938,41 @@ export class DatabasePane implements PaneView {
   private exportSource(): ExportSource | null {
     const tab = this.currentTab();
     const result = tab ? this.state.results[tab.index] : undefined;
-    if (!tab || !result || !this.runId || this.running || this.fetching) return null;
+    if (!tab || !result || !this.runId || this.running || this.fetching || this.exporting) return null;
     return {
       runId: this.runId,
       resultIndex: tab.index,
       rows: result.rowCount,
       table: insertTableName(this.sidebar.tree.lastBrowsed()),
+      saveAll: canExportAll(result.more, result.rowCount, this.settings.database.maxRows),
     };
+  }
+
+  private beginExportAll(resultIndex: number): void {
+    this.exporting = true;
+    this.exportIndex = resultIndex;
+    this.exportRows = 0;
+    // So Esc in the editor reaches cancel() and the run keys do nothing, as for a run.
+    this.editor.setRunning(true);
+    this.renderToolbar();
+    this.renderFooter();
+  }
+
+  private exportAllProgress(rows: number): void {
+    if (this.disposed) return;
+    this.exportRows = rows;
+    this.renderFooter();
+  }
+
+  /** The core closes the cursor however the export ends, so the result has no more rows to fetch. */
+  private endExportAll(closed: boolean): void {
+    this.exporting = false;
+    if (this.disposed) return;
+    this.editor.setRunning(false);
+    const result = this.state.results[this.exportIndex];
+    if (closed && result) result.more = false;
+    this.renderToolbar();
+    this.renderFooter();
   }
 
   private onEvent(gen: number, ev: RunEvent): void {
@@ -1026,7 +1064,7 @@ export class DatabasePane implements PaneView {
 
   /** Drops the last run's tabs and messages; the core keeps its copy until the next run replaces it. */
   private clearResults(): void {
-    if (this.running || this.fetching) return;
+    if (this.running || this.fetching || this.exporting) return;
     this.state = newRunState();
     this.elapsedMs = null;
     this.runId = null;
@@ -1139,8 +1177,10 @@ export class DatabasePane implements PaneView {
   private renderFooter(): void {
     const tab = this.currentTab();
     const result = tab ? this.state.results[tab.index] : undefined;
-    const busy = this.running || this.fetching;
-    if (result) {
+    const busy = this.running || this.fetching || this.exporting;
+    if (this.exporting) {
+      this.footerTextEl.textContent = exportingText(this.exportRows);
+    } else if (result) {
       const shown = tab && tab.filter.trim() !== '' ? tab.grid.matchCount().shown : null;
       this.footerTextEl.textContent = footerText(result, busy ? null : this.elapsedMs, shown);
     } else if (busy) {
@@ -1199,7 +1239,7 @@ export class DatabasePane implements PaneView {
 
   private renderToolbar(): void {
     const conn = this.connection();
-    const busy = this.running || this.fetching;
+    const busy = this.running || this.fetching || this.exporting;
     this.picker.disabled = busy || this.connecting || this.confirming;
     this.dbPicker.element.disabled = busy || this.connecting || this.confirming;
     this.editBtn.disabled = !conn;

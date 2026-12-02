@@ -354,3 +354,76 @@ fn schema_tree_reaches_columns_and_indexes() {
     assert!(session.schema(&path(&["no_such_db", "dbo", "Tables"])).unwrap().is_empty());
     assert!(session.schema(&path(&["bb_schema_test", "dbo", "Nope"])).is_err());
 }
+
+fn drain(session: &dyn Session, index: usize) -> (Vec<Vec<crate::database::FullCell>>, Vec<RunEvent>) {
+    let rows = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = rows.clone();
+    let (sink, rx) = sink();
+    session
+        .drain(
+            index,
+            Box::new(move |row| {
+                into.lock().unwrap().push(row);
+                Ok(())
+            }),
+            sink,
+        )
+        .expect("drain");
+    let events = collect(rx);
+    let rows = std::mem::take(&mut *rows.lock().unwrap());
+    (rows, events)
+}
+
+#[test]
+#[ignore = "needs BASHBOARD_TEST_MSSQL"]
+fn drains_a_long_result_whole_and_stops_at_its_end() {
+    use crate::database::FullCell;
+    let session = connect();
+    // A later result in the same batch must not be started by the drain.
+    // One long value checks the cut is undone without holding 250,000 of them in memory.
+    let sql = "SELECT n, CASE WHEN n = 11 THEN REPLICATE(CAST(N'x' AS nvarchar(max)), 70000) END AS t \
+               FROM (SELECT TOP (250000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n \
+               FROM sys.all_objects a CROSS JOIN sys.all_objects b) s ORDER BY n; SELECT 'after'";
+    let events = run_with(&*session, sql, RunOptions { limit: 10, max_rows: 100 });
+    assert_eq!(ends(&events), vec![(0, 10, true)]);
+    let (rows, events) = drain(&*session, 0);
+    assert!(errors(&events).is_empty(), "{events:?}");
+    assert!(
+        events.iter().all(|e| !matches!(e, RunEvent::Rows { .. } | RunEvent::ResultStart { .. } | RunEvent::ResultEnd { .. })),
+        "{events:?}"
+    );
+    assert_eq!(done(&events), (false, false));
+    assert_eq!(rows.len(), 250_000 - 10);
+    assert_eq!(rows[0][0], FullCell::Number(11.0));
+    assert_eq!(rows.last().unwrap()[0], FullCell::Number(250_000.0));
+    assert_eq!(rows[0][1], FullCell::Text("x".repeat(70000)));
+    assert_eq!(rows[1][1], FullCell::Null);
+    // Nothing was kept past the run's rows, and the cursor is closed.
+    assert_eq!(session.result_snapshot(0).unwrap().rows.len(), 10);
+    assert!(session.result_snapshot(1).is_none());
+    assert!(errors(&fetch(&*session, 0, 10))[0].0.contains("no longer open"));
+    assert_eq!(rows_of(&run(&*session, "SELECT 1"), 0), vec![vec![Cell::Number(1.0)]]);
+}
+
+#[test]
+#[ignore = "needs BASHBOARD_TEST_MSSQL"]
+fn drain_refuses_rows_past_max_rows_and_a_sink_error_keeps_the_session() {
+    let session = connect();
+    run_with(&*session, SERIES, RunOptions { limit: 5, max_rows: 5 });
+    fetch(&*session, 0, 5);
+    let (rows, events) = drain(&*session, 0);
+    assert!(rows.is_empty());
+    assert_eq!(errors(&events)[0].0, "Rows past database.maxRows were not kept; run the query again to save all rows.");
+    assert!(errors(&fetch(&*session, 0, 5))[0].0.contains("no longer open"));
+    assert!(errors(&drain(&*session, 0).1)[0].0.contains("no longer open"));
+
+    run_with(&*session, &format!("BEGIN TRANSACTION; {SERIES}"), RunOptions { limit: 5, max_rows: 100 });
+    let (sink, rx) = sink();
+    session.drain(0, Box::new(|_| Err("The disk is full.".into())), sink).expect("drain");
+    let events = collect(rx);
+    assert_eq!(errors(&events)[0].0, "The disk is full.");
+    assert_eq!(done(&events), (true, false));
+    // The connection and its transaction survive the abandoned stream.
+    assert_eq!(rows_of(&run(&*session, "SELECT @@TRANCOUNT"), 0), vec![vec![Cell::Number(1.0)]]);
+    run(&*session, "ROLLBACK");
+}

@@ -5,7 +5,7 @@ use tiberius::numeric::Numeric;
 use tiberius::time::{Date, DateTime, DateTime2, DateTimeOffset, SmallDateTime, Time};
 use tiberius::{ColumnData, ColumnType};
 
-use super::super::{Cell, CutValue};
+use super::super::{Cell, CutValue, FullCell};
 
 pub const TEXT_CUT_BYTES: usize = 64 * 1024;
 pub const BLOB_CUT_BYTES: usize = 256;
@@ -54,6 +54,33 @@ pub fn convert(column: ColumnType, data: &ColumnData<'_>) -> (Cell, Option<Full>
         ColumnData::DateTimeOffset(v) => v.map(|v| Cell::Text(datetimeoffset(v))),
     };
     (cell.unwrap_or(Cell::Null), None)
+}
+
+/// Converts one value whole, for a drain to a file: text and binary of any length, never cut.
+pub fn convert_whole(column: ColumnType, data: &ColumnData<'_>) -> FullCell {
+    match data {
+        ColumnData::String(v) => v.as_deref().map_or(FullCell::Null, |s| FullCell::Text(s.to_string())),
+        ColumnData::Xml(v) => v.as_deref().map_or(FullCell::Null, |x| FullCell::Text(x.to_string())),
+        ColumnData::Binary(v) => v.as_deref().map_or(FullCell::Null, |b| FullCell::Binary(b.to_vec())),
+        _ => {
+            let (cell, full) = convert(column, data);
+            whole(cell, full)
+        }
+    }
+}
+
+/// A converted value with its cut undone, as `result_snapshot` restores kept rows.
+pub fn whole(cell: Cell, full: Option<Full>) -> FullCell {
+    match (cell, full) {
+        (_, Some(Full::Text(text))) => FullCell::Text(text),
+        (_, Some(Full::Binary(bytes))) => FullCell::Binary(bytes),
+        (Cell::Null, None) => FullCell::Null,
+        (Cell::Bool(b), None) => FullCell::Bool(b),
+        (Cell::Number(n), None) => FullCell::Number(n),
+        (Cell::Text(text), None) => FullCell::Text(text),
+        // A cut cell with no full value is binary short enough that its hex is whole.
+        (Cell::Cut(cut), None) => FullCell::Binary(unhex(&cut.cut)),
+    }
 }
 
 fn real(f: f64) -> Cell {
@@ -340,6 +367,43 @@ mod tests {
         assert!(matches!(cell, Cell::Cut(CutValue { full_length: 300, .. })));
         assert_eq!(full, Some(Full::Binary(big)));
         assert_eq!(unhex("00ff10"), vec![0, 255, 16]);
+    }
+
+    #[test]
+    fn whole_values_are_never_cut() {
+        let whole_of = |column, data: ColumnData<'_>| convert_whole(column, &data);
+        let long = "é".repeat(TEXT_CUT_BYTES);
+        assert_eq!(whole_of(ColumnType::NVarchar, ColumnData::String(Some(Cow::Borrowed(&long)))), FullCell::Text(long.clone()));
+        let xml = tiberius::xml::XmlData::new("<a>".to_string() + &"b".repeat(TEXT_CUT_BYTES) + "</a>");
+        let FullCell::Text(xml_text) = whole_of(ColumnType::Xml, ColumnData::Xml(Some(Cow::Owned(xml)))) else { panic!() };
+        assert_eq!(xml_text.len(), TEXT_CUT_BYTES + 7);
+        let big = vec![7u8; 300];
+        assert_eq!(whole_of(ColumnType::BigVarBin, ColumnData::Binary(Some(Cow::Borrowed(&big)))), FullCell::Binary(big));
+        let small = [0xde, 0xad];
+        assert_eq!(whole_of(ColumnType::BigBinary, ColumnData::Binary(Some(Cow::Borrowed(&small)))), FullCell::Binary(small.to_vec()));
+        assert_eq!(whole_of(ColumnType::NVarchar, ColumnData::String(None)), FullCell::Null);
+        assert_eq!(whole_of(ColumnType::BigVarBin, ColumnData::Binary(None)), FullCell::Null);
+        // Everything else shares the cut conversion's mapping.
+        assert_eq!(whole_of(ColumnType::Int4, ColumnData::I32(Some(-7))), FullCell::Number(-7.0));
+        assert_eq!(whole_of(ColumnType::Int8, ColumnData::I64(Some((1 << 53) + 1))), FullCell::Text("9007199254740993".into()));
+        assert_eq!(whole_of(ColumnType::Money, ColumnData::F64(Some(1.5))), FullCell::Text("1.5000".into()));
+        assert_eq!(whole_of(ColumnType::Bitn, ColumnData::Bit(Some(false))), FullCell::Bool(false));
+        assert_eq!(whole_of(ColumnType::Intn, ColumnData::I32(None)), FullCell::Null);
+    }
+
+    #[test]
+    fn whole_undoes_a_cut() {
+        let long = "x".repeat(TEXT_CUT_BYTES + 1);
+        let (cell, full) = convert(ColumnType::NVarchar, &ColumnData::String(Some(Cow::Borrowed(&long))));
+        assert_eq!(whole(cell, full), FullCell::Text(long));
+        let small = [0xde, 0xad];
+        let (cell, full) = convert(ColumnType::BigVarBin, &ColumnData::Binary(Some(Cow::Borrowed(&small))));
+        assert_eq!(whole(cell, full), FullCell::Binary(small.to_vec()));
+        let big = vec![1u8; BLOB_CUT_BYTES + 1];
+        let (cell, full) = convert(ColumnType::BigVarBin, &ColumnData::Binary(Some(Cow::Borrowed(&big))));
+        assert_eq!(whole(cell, full), FullCell::Binary(big));
+        assert_eq!(whole(Cell::Null, None), FullCell::Null);
+        assert_eq!(whole(Cell::Text("a".into()), None), FullCell::Text("a".into()));
     }
 
     #[test]

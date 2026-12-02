@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { SchemaNode } from './databaseApi';
 import {
   appendPlan,
+  canExportAll,
   clipboardNeedsConfirm,
   confirmOptionsFor,
   databaseChoices,
   databaseNames,
   databaseSwitch,
+  exportingText,
   fetchAllLimit,
   generatedStatement,
   insertTableName,
@@ -127,5 +129,28 @@ describe('passwordPromptError', () => {
     );
     expect(passwordPromptError('bashboard:auth-failed')).toBe('The server refused the password.');
     expect(passwordPromptError('connection refused')).toBeNull();
+  });
+});
+
+describe('canExportAll', () => {
+  it('is offered while the cursor is open and every row read is kept', () => {
+    expect(canExportAll(true, 1000, 100000)).toBe(true);
+    expect(canExportAll(true, 100000, 100000)).toBe(true);
+  });
+
+  it('is withheld once rows past maxRows were streamed without being kept', () => {
+    expect(canExportAll(true, 100001, 100000)).toBe(false);
+  });
+
+  it('is withheld when the cursor is closed', () => {
+    expect(canExportAll(false, 10, 100000)).toBe(false);
+  });
+});
+
+describe('exportingText', () => {
+  it('shows the rows written with thousands separators', () => {
+    expect(exportingText(120000)).toBe('Exporting 120,000 rows…');
+    expect(exportingText(0)).toBe('Exporting 0 rows…');
+    expect(exportingText(1)).toBe('Exporting 1 row…');
   });
 });

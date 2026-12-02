@@ -21,6 +21,9 @@ pub use types::*;
 /// Receives a run's events in order, on whatever thread the engine reads on.
 pub type EventSink = Box<dyn FnMut(RunEvent) + Send>;
 
+/// Receives each row of a drained cursor whole, in order. An error stops the drain.
+pub type RowSink = Box<dyn FnMut(Vec<FullCell>) -> Result<(), String> + Send>;
+
 /// Stops whatever its session is running. Shared so a cancel command or a query timeout can call
 /// it from any thread while the run holds the session.
 pub trait Interrupter: Send + Sync {
@@ -49,6 +52,19 @@ pub trait Session: Send + Sync {
     /// Continues the result set that stopped at the limit, reading up to `limit` more rows. Ends
     /// with `resultEnd` and `done`, or with `error` and `done` when that cursor is gone.
     fn fetch_more(&self, result_index: usize, limit: usize, sink: EventSink) -> Result<(), String>;
+
+    /// Continues the open cursor of `result_index` to its end, handing each row to `rows` as whole
+    /// values: never cut, never kept, never sent as `rows` events. A `rows` error (a full disk)
+    /// stops the drain and is reported as an `error` event; an interrupt stops it with
+    /// `done { cancelled: true }`. The cursor is closed at the end in every case. The sink sees
+    /// no `resultStart`, `rows`, or `resultEnd`, only `message`, `error`, and `done`. A closed or
+    /// unknown cursor answers like `fetch_more`. A cursor that has read past the kept rows (rows
+    /// streamed beyond `max_rows`) is refused with `error` and `done` before anything is read,
+    /// since those rows are gone and an export of kept plus drained rows would skip them.
+    fn drain(&self, result_index: usize, rows: RowSink, sink: EventSink) -> Result<(), String> {
+        let _ = (result_index, rows, sink);
+        Err("This engine cannot export past the kept rows.".into())
+    }
 
     /// Whether a transaction is open, as of the end of the last run or fetch.
     fn in_transaction(&self) -> bool;

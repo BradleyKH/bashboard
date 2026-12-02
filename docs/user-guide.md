@@ -1325,7 +1325,15 @@ up to 100,000 rows. Only a script's last result can fetch more, since the connec
 place for that one. **Export** copies or saves the fetched rows as CSV, JSON, Markdown (handy for
 pasting into an agent's prompt), or SQL `INSERT` statements, each to the clipboard or a file; a
 clipboard export over 1,000 rows asks first, and the `INSERT` names the table you last chose
-**Select top 1000** on. Set the page size, the most rows kept, and a query timeout in the Database
+**Select top 1000** on. While a result shows "more available" and holds no more than the most rows
+kept, the Export menu also has **Save all rows to file**, in the same four formats. It writes the
+fetched rows and then reads the rest of the result straight to the file, without the row cap and
+without running the query again, and long values are written whole. The footer counts the rows
+written ("Exporting 120,000 rows..."), the toolbar's **Cancel** or Esc in the editor stops it, and a
+cancelled or failed export leaves no file. Afterward the result has no more rows to fetch, and the
+grid keeps only the rows it had fetched. If **Fetch more** has read past the most rows kept, run the
+query again to save all rows. On SQL Server, cancelling closes the connection, as cancelling a
+query does. Set the page size, the most rows kept, and a query timeout in the Database
 section of Settings (`database.rowLimit`, `database.maxRows`, `database.queryTimeoutSeconds`, and
 `database.confirmWrites`).
 

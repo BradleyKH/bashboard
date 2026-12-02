@@ -211,6 +211,36 @@ export function dbExport(
   return invoke<ExportResult>('db_export', { runId, resultIndex, format, toFile, table: table ?? null });
 }
 
+/** `path` is null when the save dialog was cancelled; `cancelled` when the export was stopped (the partial file is gone). */
+export interface ExportAllResult {
+  path: string | null;
+  rows: number;
+  cancelled: boolean;
+}
+
+/**
+ * Exports a whole result to a file, reading the rest of its open cursor past `database.maxRows`.
+ * `onProgress` gets the rows written so far; `dbCancel(runId)` stops it, and the cursor is closed
+ * afterward whatever the outcome.
+ */
+export function dbExportAll(
+  runId: string,
+  resultIndex: number,
+  format: ExportFormat,
+  table: string | null | undefined,
+  onProgress: (rows: number) => void,
+): Promise<ExportAllResult> {
+  const channel = new Channel<{ rows: number }>();
+  channel.onmessage = (msg) => onProgress(msg.rows);
+  return invoke<ExportAllResult>('db_export_all', {
+    runId,
+    resultIndex,
+    format,
+    table: table ?? null,
+    onProgress: channel,
+  });
+}
+
 /** Switches a SQL Server pane's database with `USE`; a Postgres pane reconnects instead. */
 export function dbUseDatabase(paneId: string, name: string): Promise<void> {
   return invoke<void>('db_use_database', { paneId, name });

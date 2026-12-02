@@ -348,6 +348,7 @@ pub fn run() {
             database::commands::db_pick_file,
             database::commands::db_schema,
             database::commands::db_export,
+            database::commands::db_export_all,
             database::commands::db_use_database,
             database::commands::db_proposal_settle,
             database::commands::db_proposal_attach,

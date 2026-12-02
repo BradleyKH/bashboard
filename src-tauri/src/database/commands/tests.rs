@@ -923,3 +923,153 @@ fn agent_queries_are_recorded_unless_refused_before_the_run() {
     );
     assert!(seen[2].1.error.as_deref().unwrap().contains("can only read"));
 }
+
+/// 3,000 numbered rows; with `limit` 100 the cursor stays open after the run.
+const THREE_THOUSAND: &str =
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000) SELECT x FROM c";
+
+/// An empty SQLite file and an output folder, both removed on drop.
+struct ExportAllDir(std::path::PathBuf);
+
+impl ExportAllDir {
+    fn new(name: &str) -> ExportAllDir {
+        let dir = std::env::temp_dir().join(format!("bashboard-db-export-all-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+        ExportAllDir(dir)
+    }
+    /// A state with pane `p` connected and `THREE_THOUSAND` run with `max_rows`, and the run's id.
+    fn run(&self, max_rows: usize) -> (DatabaseState, String) {
+        let state = DatabaseState::default();
+        state.connect("p", sqlite_file(&self.0.join("db.sqlite")), None, None, no_store).unwrap();
+        let (emit, rx) = emitter();
+        let options = RunOptions { limit: 100, max_rows };
+        let run = state.run("p", THREE_THOUSAND.into(), options, None, emit).unwrap();
+        assert!(until_done(&rx).contains(&RunEvent::ResultEnd { result_index: 0, row_count: 100, more: true }));
+        (state, run)
+    }
+    fn target(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(name)
+    }
+    /// Asserts neither `name` nor its `.partial` exists.
+    fn assert_no_file(&self, name: &str) {
+        assert!(!self.target(name).exists(), "{name} exists");
+        assert!(!self.target(&format!("{name}.partial")).exists(), "{name}.partial exists");
+    }
+}
+
+impl Drop for ExportAllDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn export_all_writes_kept_and_drained_rows_then_the_closed_cursor_refuses() {
+    let dir = ExportAllDir::new("whole");
+    let (state, run) = dir.run(500);
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let seen = reports.clone();
+    let target = dir.target("out.csv");
+    let (rows, cancelled) = state
+        .export_all(&run, 0, ExportFormat::Csv, None, &target, move |n| seen.lock_or_recover().push(n))
+        .unwrap();
+    assert_eq!((rows, cancelled), (3000, false));
+    let expected: Vec<String> = std::iter::once("x".to_string()).chain((1..=3000).map(|n| n.to_string())).collect();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), expected.join("\r\n"));
+    assert!(!dir.target("out.csv.partial").exists());
+    // The first drained row reports at once; the kept 100 come before it.
+    assert_eq!(reports.lock_or_recover().first(), Some(&101));
+
+    // The drain closed the cursor, so a second export has nothing open to read.
+    let error = state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("again.csv"), |_| {}).unwrap_err();
+    assert_eq!(error, "Result 1 is no longer open; run the query again.");
+    dir.assert_no_file("again.csv");
+    state.disconnect("p");
+}
+
+#[test]
+fn export_all_cancelled_mid_drain_deletes_the_partial_file() {
+    let dir = ExportAllDir::new("cancel");
+    let (state, run) = dir.run(500);
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let (started_tx, release_rx) = (Mutex::new(started_tx), Mutex::new(release_rx));
+    let outcome = std::thread::scope(|scope| {
+        let export = scope.spawn(|| {
+            state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("out.csv"), move |_| {
+                // The first report holds the drain between two rows until the test has cancelled.
+                let _ = started_tx.lock_or_recover().send(());
+                let _ = release_rx.lock_or_recover().recv();
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(20)).expect("the drain started");
+        assert!(dir.target("out.csv.partial").exists());
+        // Another export of the pane is refused while this one runs, before any file is made.
+        let busy = state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("second.csv"), |_| {});
+        assert!(busy.unwrap_err().starts_with("Wait for the running query"));
+        dir.assert_no_file("second.csv");
+        state.cancel(&run);
+        drop(release_tx);
+        export.join().unwrap()
+    });
+    let (rows, cancelled) = outcome.unwrap();
+    assert!(cancelled);
+    assert!(rows < 3000, "{rows}");
+    dir.assert_no_file("out.csv");
+    state.disconnect("p");
+}
+
+#[test]
+fn export_all_refuses_a_cursor_read_past_the_kept_rows_and_an_unknown_run() {
+    let dir = ExportAllDir::new("refuse");
+    let (state, run) = dir.run(150);
+    let gone = state.export_all("run-unknown", 0, ExportFormat::Csv, None, &dir.target("unknown.csv"), |_| {});
+    assert!(gone.is_err());
+    dir.assert_no_file("unknown.csv");
+    state.fetch_more(&run, 0, 100, None).unwrap();
+    let error = loop {
+        // The fetch is queued on the session's thread; once it ends the export is let through.
+        match state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("out.csv"), |_| {}) {
+            Err(e) if e.starts_with("Wait for the running query") => std::thread::yield_now(),
+            other => break other.unwrap_err(),
+        }
+    };
+    assert_eq!(error, "Rows past database.maxRows were not kept; run the query again to save all rows.");
+    dir.assert_no_file("out.csv");
+    state.disconnect("p");
+}
+
+#[test]
+fn export_all_is_refused_while_a_fetch_is_in_flight() {
+    let dir = ExportAllDir::new("busy");
+    let (state, _) = dir.run(500);
+    // Re-run with an emitter that can hold the session's thread inside a fetch's first event.
+    let (tx, rx) = mpsc::channel();
+    let gate: Arc<Mutex<Option<mpsc::Receiver<()>>>> = Arc::new(Mutex::new(None));
+    let held = gate.clone();
+    let tx = Mutex::new(tx);
+    let emit: Emit = Arc::new(move |event| {
+        let _ = tx.lock_or_recover().send(event);
+        if let Some(release) = held.lock_or_recover().take() {
+            let _ = release.recv();
+        }
+    });
+    let run = state.run("p", THREE_THOUSAND.into(), RunOptions { limit: 100, max_rows: 500 }, None, emit).unwrap();
+    until_done(&rx);
+    let (release_tx, release_rx) = mpsc::channel();
+    *gate.lock_or_recover() = Some(release_rx);
+    state.fetch_more(&run, 0, 100, None).unwrap();
+    // The fetch's first event arrives while the gate holds the session's thread.
+    rx.recv_timeout(Duration::from_secs(20)).expect("the fetch started");
+    let busy = state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("out.csv"), |_| {});
+    assert!(busy.unwrap_err().starts_with("Wait for the running query"));
+    dir.assert_no_file("out.csv");
+    release_tx.send(()).unwrap();
+    until_done(&rx);
+    let (rows, cancelled) =
+        state.export_all(&run, 0, ExportFormat::Csv, None, &dir.target("out.csv"), |_| {}).unwrap();
+    assert_eq!((rows, cancelled), (3000, false));
+    state.disconnect("p");
+}

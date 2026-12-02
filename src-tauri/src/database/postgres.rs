@@ -31,7 +31,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use super::{
     tls, Cell, CellValue, Column, ConnectionRecord, Credential, EventSink, FullCell, Interrupter,
-    ResultSnapshot, RunEvent, RunOptions, SchemaNode, Session, SessionInfo, TlsMode,
+    ResultSnapshot, RowSink, RunEvent, RunOptions, SchemaNode, Session, SessionInfo, TlsMode,
 };
 use values::{hex, unhex, Full};
 
@@ -41,6 +41,7 @@ const CURSOR_IDLE: Duration = Duration::from_secs(10 * 60);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const ROWS_PER_EVENT: usize = 200;
+const DRAIN_BATCH: i32 = 1000;
 const DEFAULT_PORT: u16 = 5432;
 
 enum Command {
@@ -52,6 +53,11 @@ enum Command {
     FetchMore {
         result_index: usize,
         limit: usize,
+        sink: EventSink,
+    },
+    Drain {
+        result_index: usize,
+        rows: RowSink,
         sink: EventSink,
     },
     Schema {
@@ -371,6 +377,14 @@ impl Session for PostgresSession {
         })
     }
 
+    fn drain(&self, result_index: usize, rows: RowSink, sink: EventSink) -> Result<(), String> {
+        self.submit(Command::Drain {
+            result_index,
+            rows,
+            sink,
+        })
+    }
+
     fn in_transaction(&self) -> bool {
         self.shared.in_transaction.load(Ordering::SeqCst)
     }
@@ -445,15 +459,7 @@ impl Session for PostgresSession {
             .map(|(r, row)| {
                 row.iter()
                     .enumerate()
-                    .map(|(c, cell)| match (cell, kept.full.get(&(r, c))) {
-                        (_, Some(Full::Text(text))) => FullCell::Text(text.clone()),
-                        (_, Some(Full::Binary(bytes))) => FullCell::Binary(bytes.clone()),
-                        (Cell::Null, None) => FullCell::Null,
-                        (Cell::Bool(b), None) => FullCell::Bool(*b),
-                        (Cell::Number(n), None) => FullCell::Number(*n),
-                        (Cell::Text(text), None) => FullCell::Text(text.clone()),
-                        (Cell::Cut(cut), None) => FullCell::Binary(unhex(&cut.cut)),
-                    })
+                    .map(|(c, cell)| whole(cell, kept.full.get(&(r, c))))
                     .collect()
             })
             .collect();
@@ -476,6 +482,20 @@ impl Session for PostgresSession {
 impl Drop for PostgresSession {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// A converted cell made whole again from its kept full value, if it has one.
+fn whole(cell: &Cell, full: Option<&Full>) -> FullCell {
+    match (cell, full) {
+        (_, Some(Full::Text(text))) => FullCell::Text(text.clone()),
+        (_, Some(Full::Binary(bytes))) => FullCell::Binary(bytes.clone()),
+        (Cell::Null, None) => FullCell::Null,
+        (Cell::Bool(b), None) => FullCell::Bool(*b),
+        (Cell::Number(n), None) => FullCell::Number(*n),
+        (Cell::Text(text), None) => FullCell::Text(text.clone()),
+        // A cut cell with no kept full value is a bytea short enough that its hex is whole.
+        (Cell::Cut(cut), None) => FullCell::Binary(unhex(&cut.cut)),
     }
 }
 
@@ -632,6 +652,9 @@ async fn worker(mut client: Client, mut rx: UnboundedReceiver<Command>, mut ctx:
                 queued = run_script(&mut client, &mut rx, &mut ctx, &script, options, sink).await;
             }
             Command::FetchMore {
+                result_index, sink, ..
+            }
+            | Command::Drain {
                 result_index, sink, ..
             } => cursor_gone(&mut ctx, result_index, sink),
             Command::Schema { path, reply } => {
@@ -1052,7 +1075,18 @@ async fn hold(
                     }
                 }
             }
+            Command::Drain {
+                result_index,
+                rows,
+                sink,
+            } if result_index == cursor.index => {
+                drain(open, ctx, cursor, rows, sink).await;
+                return None;
+            }
             Command::FetchMore {
+                result_index, sink, ..
+            }
+            | Command::Drain {
                 result_index, sink, ..
             } => cursor_gone(ctx, result_index, sink),
             other => break Some(other),
@@ -1060,6 +1094,98 @@ async fn hold(
     };
     let _ = open.close(true).await;
     next
+}
+
+enum DrainStop {
+    Db(tokio_postgres::Error),
+    Sink(String),
+    Cancelled,
+}
+
+/// Reads the held cursor to its end into `rows`, then closes it as a fetched-out result closes.
+async fn drain(
+    open: Open<'_>,
+    ctx: &mut Ctx,
+    mut cursor: Cursor,
+    rows: RowSink,
+    mut sink: EventSink,
+) {
+    let started = Instant::now();
+    let kept = lock_results(&ctx.shared)
+        .get(cursor.index)
+        .map_or(0, |k| k.rows.len() as u64);
+    if cursor.read > kept {
+        ctx.emit(
+            &mut sink,
+            RunEvent::Error {
+                message: "Rows past database.maxRows were not kept; run the query again to save                           all rows."
+                    .into(),
+                code: None,
+                offset: None,
+            },
+        );
+        let _ = open.close(true).await;
+        ctx.finish(&mut sink, started, false);
+        return;
+    }
+    let cancelled = match drain_portal(&open, &mut cursor, &ctx.shared, rows).await {
+        Ok(()) => {
+            let _ = open.close(true).await;
+            false
+        }
+        Err(DrainStop::Sink(message)) => {
+            let _ = open.close(true).await;
+            ctx.emit(
+                &mut sink,
+                RunEvent::Error {
+                    message,
+                    code: None,
+                    offset: None,
+                },
+            );
+            false
+        }
+        Err(DrainStop::Cancelled) => {
+            let _ = open.close(false).await;
+            true
+        }
+        Err(DrainStop::Db(e)) => {
+            let _ = open.close(false).await;
+            ctx.report(&mut sink, &e, None)
+        }
+    };
+    ctx.finish(&mut sink, started, cancelled);
+}
+
+async fn drain_portal(
+    open: &Open<'_>,
+    cursor: &mut Cursor,
+    shared: &Shared,
+    mut rows: RowSink,
+) -> Result<(), DrainStop> {
+    if let Some(row) = cursor.lookahead.take() {
+        let row = row.iter().map(|(cell, full)| whole(cell, full.as_ref()));
+        rows(row.collect()).map_err(DrainStop::Sink)?;
+    }
+    loop {
+        // A cancel that lands between batches finds no query running on the server, so the
+        // flag is what stops a drain whose time goes to writing rows.
+        if shared.cancel_requested.load(Ordering::SeqCst) {
+            return Err(DrainStop::Cancelled);
+        }
+        let batch = open
+            .tx
+            .query_portal(&open.portal, DRAIN_BATCH)
+            .await
+            .map_err(DrainStop::Db)?;
+        for row in &batch {
+            let row = values::convert_row_whole(row).map_err(DrainStop::Db)?;
+            rows(row).map_err(DrainStop::Sink)?;
+        }
+        if batch.len() < DRAIN_BATCH as usize {
+            return Ok(());
+        }
+    }
 }
 
 fn cursor_gone(ctx: &mut Ctx, result_index: usize, mut sink: EventSink) {

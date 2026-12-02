@@ -1,10 +1,10 @@
 # Proposal: a Database pane
 
-Status: steps 1 through 9 of the plan (connections and SQLite, the schema tree, PostgreSQL, SQL
+Status: steps 1 through 10 of the plan (connections and SQLite, the schema tree, PostgreSQL, SQL
 Server, export with write confirmations and Fetch all, discovery, connection strings with
-`bb db add`, repo config discovery with `bb db import`, and `bb db list` and `bb db query`) are
-implemented and specified in [../database.md](../database.md). MySQL and MariaDB, and streaming an
-export past `database.maxRows`, are proposed.
+`bb db add`, repo config discovery with `bb db import`, `bb db list` and `bb db query`, and
+streaming an export past `database.maxRows`) are implemented and specified in
+[../database.md](../database.md). MySQL and MariaDB are proposed.
 
 ## Problem
 
@@ -387,5 +387,6 @@ Steps 1 through 6 are the first release. After it:
    and the bb skill updated to offer it when an agent finds credentials in a repo.
 8. **Repo config discovery,** as Import from repo in the pane and `bb db import`.
 9. **`bb db list` and `bb db query`,** with `agentAccess`.
-10. **MySQL and MariaDB,** and streaming an export of a whole result set straight to a file past
-    `maxRows`.
+10. **Streaming export,** a whole result set straight to a file past `maxRows`, drained from its
+    open cursor.
+11. **MySQL and MariaDB.**

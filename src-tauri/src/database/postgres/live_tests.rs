@@ -3,12 +3,12 @@
 //! for `docker run -e POSTGRES_PASSWORD=secret -p 127.0.0.1:5432:5432 postgres:17`. Run with
 //! `cargo test database -- --ignored`.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use super::super::{
-    Auth, Cell, ConnectionRecord, Credential, Engine, EventSink, RunEvent, RunOptions, SchemaKind,
-    Secret, Session, Tls, TlsMode,
+    Auth, Cell, ConnectionRecord, Credential, Engine, EventSink, FullCell, RunEvent, RunOptions,
+    SchemaKind, Secret, Session, Tls, TlsMode,
 };
 
 fn settings() -> (ConnectionRecord, String) {
@@ -582,4 +582,85 @@ fn a_write_past_the_limit_is_committed_not_held() {
     let ev = run(&*other, "SELECT count(*) FROM bb_returning", OPTIONS);
     assert_eq!(rows(&ev, 0), vec![vec![Cell::Number(20.0)]]);
     run(&*other, "DROP TABLE bb_returning", OPTIONS);
+}
+
+#[test]
+#[ignore]
+fn drain_reads_the_held_cursor_to_its_end_whole() {
+    let s = session();
+    let limited = RunOptions {
+        limit: 1000,
+        max_rows: 10_000,
+    };
+    let sql = "SELECT g, CASE WHEN g = 200000 THEN repeat('x', 70000) END                FROM generate_series(1, 250000) g";
+    let ev = run(&*s, sql, limited);
+    assert!(
+        ev.contains(&RunEvent::ResultEnd {
+            result_index: 0,
+            row_count: 1000,
+            more: true
+        }),
+        "{ev:?}"
+    );
+    let drained = Arc::new(Mutex::new(Vec::new()));
+    let into = drained.clone();
+    let ev = events(|sink| {
+        s.drain(
+            0,
+            Box::new(move |row| {
+                into.lock().unwrap().push(row);
+                Ok(())
+            }),
+            sink,
+        )
+    });
+    assert!(errors(&ev).is_empty(), "{ev:?}");
+    assert!(matches!(
+        ev.last(),
+        Some(RunEvent::Done {
+            cancelled: false,
+            in_transaction: false,
+            ..
+        })
+    ));
+    let drained = drained.lock().unwrap();
+    assert_eq!(drained.len(), 249_000);
+    assert_eq!(drained[0], vec![FullCell::Number(1001.0), FullCell::Null]);
+    assert_eq!(drained[248_999][0], FullCell::Number(250_000.0));
+    assert_eq!(
+        drained[200_000 - 1001][1],
+        FullCell::Text("x".repeat(70_000))
+    );
+    assert!(!s.in_transaction());
+    // The drain closed the cursor.
+    let ev = events(|sink| s.fetch_more(0, 10, sink));
+    assert_eq!(errors(&ev).len(), 1);
+
+    // A cursor that read past the kept rows is refused, and closed.
+    let ev = run(
+        &*s,
+        "SELECT g FROM generate_series(1, 5000) g",
+        RunOptions {
+            limit: 1000,
+            max_rows: 500,
+        },
+    );
+    assert!(errors(&ev).is_empty(), "{ev:?}");
+    let ev = events(|sink| s.drain(0, Box::new(|_| panic!("nothing is read")), sink));
+    assert!(ev.iter().any(
+        |e| matches!(e, RunEvent::Error { message, .. } if message.contains("database.maxRows"))
+    ));
+    assert!(!s.in_transaction());
+    let ev = events(|sink| s.fetch_more(0, 10, sink));
+    assert_eq!(errors(&ev).len(), 1);
+
+    // A row sink error stops the drain and closes the cursor.
+    run(&*s, "SELECT g FROM generate_series(1, 5000) g", limited);
+    let ev = events(|sink| s.drain(0, Box::new(|_| Err("disk full".into())), sink));
+    assert!(ev
+        .iter()
+        .any(|e| matches!(e, RunEvent::Error { message, .. } if message == "disk full")));
+    assert!(!s.in_transaction());
+    let ev = run(&*s, "SELECT 3", limited);
+    assert_eq!(rows(&ev, 0), vec![vec![Cell::Number(3.0)]]);
 }

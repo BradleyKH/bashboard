@@ -6,8 +6,8 @@ The Database pane connects to a saved database and runs SQL from an editor into 
 with a schema tree beside the editor. It opens PostgreSQL (including Azure Database for PostgreSQL
 and Amazon RDS), SQL Server (local, Azure SQL, and RDS), and SQLite. A saved MySQL record is kept
 and editable, and a connect refuses it with "This database engine is not supported yet." The
-proposal for the whole feature, including what is still proposed (MySQL and MariaDB, and streaming
-an export past `database.maxRows`), is [proposals/database-pane.md](proposals/database-pane.md).
+proposal for the whole feature, including what is still proposed (MySQL and MariaDB), is
+[proposals/database-pane.md](proposals/database-pane.md).
 Connection strings, a repo's config files, and `bb db` bring connections and queries to the pane
 from outside it; each is a paragraph of 3.36 and a section of 4.33.
 
@@ -44,9 +44,9 @@ server engines and none for SQLite, whatever else the record says.
 
 **Sessions.** Each pane has at most one session in `DatabaseState`, so a transaction or temp table
 carries across the pane's runs. A session is behind the `Session` trait: `info`, `run`,
-`fetch_more`, `in_transaction`, `interrupter`, `cell_value`, `schema`, `result_snapshot`,
-`switch_database`, and `close`. The engine reports through an event sink and ends every run or
-fetch with `done`. `db_connect` closes any session the pane already had, and `db_disconnect` closes
+`fetch_more`, `drain`, `in_transaction`, `interrupter`, `cell_value`, `schema`, `result_snapshot`,
+`switch_database`, and `close`. The engine reports through an event sink and ends every run,
+fetch, or drain with `done`. `db_connect` closes any session the pane already had, and `db_disconnect` closes
 the pane's session and forgets its runs. `open_session(record, credential, database)` takes the
 credential its auth mode resolved to and a database that overrides the record's.
 
@@ -307,6 +307,26 @@ there, and returns its `path`, or `path: null` when the dialog was cancelled.
   `'\x..'::bytea`, `0x..`, or `X'..'`, and NULL. `table` names the target, split on `.` with each
   part quoted; `result` when absent.
 
+`db_export_all(runId, resultIndex, format, table?, onProgress) -> { path, rows, cancelled }`
+exports a whole result set past `database.maxRows`, and applies only while the result's cursor is
+open (`resultEnd.more`, so only a script's last result); a closed cursor has nothing more to read,
+and `db_export` already covers it. The core shows the save dialog as `db_export` does
+(`path: null` when cancelled), writes the kept rows, then calls the session's `drain`, which continues the
+open cursor to its end and hands each row over as whole values (no 64 KiB or 256-byte cut), and the
+streaming formatter writes each row straight to the file, so nothing is re-run: a query with side
+effects runs once, and the export sees the grid's transaction. No `database.maxRows` cap applies,
+and the drained rows are neither kept nor sent as `rows` events. `onProgress` is a `Channel` that
+receives `{ rows }`, the count written so far, at most every 250 ms. The file is written as
+`<name>.partial` beside the target and renamed over it on success; on cancel or error it is
+deleted. A write error (such as a full disk) stops the drain and is reported as an `error`. A
+closed or unknown cursor answers as `db_fetch_more` does ("Result N is no longer open; run the
+query again."). A result that has read past `database.maxRows` (Fetch more streams rows past
+it without keeping them) is refused with "Rows past database.maxRows were not kept; run the query
+again to save all rows.", since those rows cannot be read again. `database.queryTimeoutSeconds`
+does not apply to a drain. `db_cancel(runId)` stops the drain engine by engine as under Cancel above (on SQL
+Server it closes the connection), and the command returns `cancelled: true`. The cursor is closed
+at the end in every case, so the result reports no more rows afterward.
+
 **Connection strings.** `conn_string.rs` turns a string into a `ConnectionRecord` and an optional
 password, with no Tauri and no I/O, so a string from a config file, a teammate, or an agent maps to
 fields the same way every time. `parse(input, engine_hint)` reads three grammars:
@@ -527,6 +547,7 @@ container prefills; the commands in this section never read container state.
 | `db_cell(paneId, resultIndex, row, col) -> { text, binary }` | The whole value of a cell of the pane's last run |
 | `db_schema(connectionId, database, path) -> SchemaNode[]` | One level of the schema tree |
 | `db_export(runId, resultIndex, format, toFile, table?) -> { text, path, rows }` | The kept result as text, or written to a file the save dialog chose |
+| `db_export_all(runId, resultIndex, format, table?, onProgress) -> { path, rows, cancelled }` | The kept rows, then the rest of a result whose cursor is open, drained to a file the save dialog chose; progress arrives on `onProgress` (above) |
 | `db_use_database(paneId, name)` | Switches the pane's database (above) |
 | `db_history(connectionId) -> HistoryEntry[]` | The connection's query history, newest first (above) |
 | `db_history_clear(connectionId)` | Deletes the connection's history file; a missing one is not an error |
@@ -817,11 +838,19 @@ many). **Export** shows beside them for any result and is disabled while a run o
 
 **Export.** The Export menu offers CSV, JSON, Markdown, and SQL INSERT, each under **Copy to
 clipboard** or **Save to file**, and exports the shown result through `db_export` (3.36), so cut
-values export whole. The rows are those fetched so far, so Fetch all first for a complete export.
+values export whole. The rows are those fetched so far; Save all rows to file (below) writes the rest too.
 Markdown is the format for pasting into an agent's prompt. A clipboard export over 1,000 rows
 asks first (Save to file avoids the prompt). The `INSERT` target is the table the tree's last Select
 top browsed (`schema.table`), else `result`. A toast reports the rows copied or the file written;
 a cancelled save dialog does nothing.
+
+While the result has more rows and holds no more than `database.maxRows`, the menu adds a **Save all rows to file** heading with the four
+formats, which export through `db_export_all` (3.36): the fetched rows, then the rest of the result
+read from its open cursor, with no `database.maxRows` cap. While it runs the footer reads
+"Exporting 120,000 rows...", the toolbar's **Cancel** (and Esc in the editor) calls `db_cancel`, and Run, Fetch more,
+Fetch all, and Export are disabled. A toast reports the end ("Saved N rows as CSV to path", or
+"Export cancelled"). The cursor is closed afterward, so Fetch more and Fetch all go away, and the
+grid keeps only the rows it had fetched.
 
 **Title strip.** The title is the connection's name, "Database" with none. A 3 px band runs along
 the top of the strip in the connection's `color` when that is `#rgb` or `#rrggbb` (anything else

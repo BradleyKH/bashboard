@@ -6,7 +6,7 @@ import { ConfirmDialog } from './confirmDialog';
 import { openContextMenu } from './contextMenu';
 import { heading, item, type MenuEntry } from './contextMenuModel';
 import { copyText } from './copyText';
-import { dbExport, type ExportFormat } from './databaseApi';
+import { dbExport, dbExportAll, type ExportFormat } from './databaseApi';
 import { clipboardNeedsConfirm, EXPORT_FORMATS, formatLabel } from './databasePaneModel';
 import { showToast } from './toast';
 
@@ -16,6 +16,16 @@ export interface ExportSource {
   resultIndex: number;
   rows: number;
   table: string | null;
+  /** The result's cursor is open and the core kept every row read, so Save all rows to file applies. */
+  saveAll: boolean;
+}
+
+/** What the pane does around a Save all rows to file; `end` always runs. */
+export interface ExportAllHooks {
+  begin: (resultIndex: number) => void;
+  progress: (rows: number) => void;
+  /** `closed` is false only when the save dialog was cancelled, which leaves the cursor open. */
+  end: (closed: boolean) => void;
 }
 
 function rowsText(n: number): string {
@@ -23,11 +33,15 @@ function rowsText(n: number): string {
 }
 
 /** Opens the menu under `anchor`; `source` is read when an item is chosen, so it reflects that moment. */
-export function openExportMenu(anchor: HTMLElement, source: () => ExportSource | null): void {
+export function openExportMenu(anchor: HTMLElement, source: () => ExportSource | null, allHooks: ExportAllHooks): void {
   const entries: MenuEntry[] = [heading('Copy to clipboard')];
   for (const { format, label } of EXPORT_FORMATS) entries.push(item(label, () => void exportResult(source(), format, false)));
   entries.push(heading('Save to file'));
   for (const { format, label } of EXPORT_FORMATS) entries.push(item(`${label}…`, () => void exportResult(source(), format, true)));
+  if (source()?.saveAll) {
+    entries.push(heading('Save all rows to file'));
+    for (const { format, label } of EXPORT_FORMATS) entries.push(item(`${label}…`, () => void exportAll(source(), format, allHooks)));
+  }
   openContextMenu(entries, { anchorEl: anchor, align: 'right' }, { target: anchor });
 }
 
@@ -51,5 +65,25 @@ export async function exportResult(source: ExportSource | null, format: ExportFo
     }
   } catch (e) {
     showToast(`Could not export: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** Writes the kept rows, then the rest of the open cursor, to a file the core's save dialog picks. */
+export async function exportAll(source: ExportSource | null, format: ExportFormat, hooks: ExportAllHooks): Promise<void> {
+  if (!source?.saveAll) return;
+  const label = formatLabel(format);
+  hooks.begin(source.resultIndex);
+  hooks.progress(source.rows);
+  // A cancelled dialog leaves the cursor open, so only the other outcomes (saved, cancelled, failed) end the result.
+  let closed = true;
+  try {
+    const out = await dbExportAll(source.runId, source.resultIndex, format, source.table, hooks.progress);
+    if (out.cancelled) showToast('Export cancelled');
+    else if (out.path) showToast(`Saved ${rowsText(out.rows)} as ${label} to ${out.path}`);
+    else closed = false;
+  } catch (e) {
+    showToast(`Could not export: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    hooks.end(closed);
   }
 }

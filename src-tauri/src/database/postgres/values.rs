@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use tokio_postgres::types::{FromSql, Kind, Type};
 use tokio_postgres::Row;
 
-use super::super::{Cell, CutValue};
+use super::super::{Cell, CutValue, FullCell};
 
 const TEXT_CUT_BYTES: usize = 64 * 1024;
 const BLOB_CUT_BYTES: usize = 256;
@@ -53,6 +53,26 @@ pub fn convert_row(row: &Row) -> Result<Vec<(Cell, Option<Full>)>, tokio_postgre
             Ok(to_cell(decode(row.columns()[i].type_(), raw.0)))
         })
         .collect()
+}
+
+/// A row with every value whole, for a drained export.
+pub fn convert_row_whole(row: &Row) -> Result<Vec<FullCell>, tokio_postgres::Error> {
+    (0..row.len())
+        .map(|i| {
+            let raw: Raw = row.try_get(i)?;
+            Ok(to_whole(decode(row.columns()[i].type_(), raw.0)))
+        })
+        .collect()
+}
+
+pub fn to_whole(value: Value) -> FullCell {
+    match value {
+        Value::Null => FullCell::Null,
+        Value::Bool(b) => FullCell::Bool(b),
+        Value::Number(n) => FullCell::Number(n),
+        Value::Text(text) => FullCell::Text(text),
+        Value::Binary(bytes) => FullCell::Binary(bytes),
+    }
 }
 
 pub fn to_cell(value: Value) -> (Cell, Option<Full>) {
@@ -845,6 +865,30 @@ mod tests {
             matches!(&cell, Cell::Cut(c) if !c.binary && c.full_length == 40_000 && c.cut.len() <= TEXT_CUT_BYTES)
         );
         assert!(matches!(full, Some(Full::Text(t)) if t == long));
+    }
+
+    #[test]
+    fn whole_values_are_never_cut() {
+        let bytes = decode(&Type::BYTEA, Some(&[7u8; 300]));
+        assert_eq!(to_whole(bytes), FullCell::Binary(vec![7u8; 300]));
+        let long = "é".repeat(40_000);
+        assert_eq!(to_whole(Value::Text(long.clone())), FullCell::Text(long));
+        assert_eq!(
+            to_whole(decode(
+                &Type::INT8,
+                Some(&9_007_199_254_740_993i64.to_be_bytes())
+            )),
+            FullCell::Text("9007199254740993".into())
+        );
+        assert_eq!(
+            to_whole(decode(&Type::INT4, Some(&42i32.to_be_bytes()))),
+            FullCell::Number(42.0)
+        );
+        assert_eq!(
+            to_whole(decode(&Type::BOOL, Some(&[1]))),
+            FullCell::Bool(true)
+        );
+        assert_eq!(to_whole(decode(&Type::TEXT, None)), FullCell::Null);
     }
 
     #[test]

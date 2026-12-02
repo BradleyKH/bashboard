@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Thin LTO and parallel codegen shorten the release builds, which dominate CI. The shipped profile
+# in src-tauri/Cargo.toml (fat LTO, one codegen unit) is what release.yml and the macOS preview
+# workflow build, so a fault that only that profile shows surfaces there, not here.
+env:
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
 jobs:
   build:
     runs-on: windows-latest
@@ -73,7 +80,8 @@ jobs:
           if-no-files-found: error
 
   # Development happens on Windows, so this job is the only thing that compiles and tests the
-  # macOS code paths on every push. It builds the universal bundle because that is what ships.
+  # macOS code paths on every push. It builds for Apple silicon only, since a universal bundle
+  # compiles everything twice; the macOS preview workflow builds the universal one.
   macos:
     runs-on: macos-latest
     steps:
@@ -90,7 +98,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -109,18 +117,14 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      - name: Build universal bb
-        working-directory: src-tauri
-        run: bash ../scripts/macos/universal-bb.sh
-
       # Ad-hoc signed, since Apple silicon will not run unsigned code.
       - name: Build app
         run: >
-          pnpm tauri build --target universal-apple-darwin --bundles app
+          pnpm tauri build --target aarch64-apple-darwin --bundles app
           --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
 
       - name: Assert the bundle ships bb
-        run: bash scripts/macos/assert-bundle.sh universal-apple-darwin
+        run: bash scripts/macos/assert-bundle.sh aarch64-apple-darwin
 
   # Ubuntu 22.04 is the oldest distro Linux supports, so building here also checks the glibc floor
   # every Linux package targets.

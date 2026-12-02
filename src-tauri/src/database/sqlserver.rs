@@ -8,7 +8,9 @@
 //! Cancel closes the connection: tiberius 0.12 cannot send an attention packet, and a stream
 //! dropped mid-result leaves the connection unusable. So a cancelled session reports itself
 //! closed, `run` and `fetch_more` fail at once, and the commands reconnect on the next run; temp
-//! tables, `SET` options, and an open transaction are gone with the old connection.
+//! tables, `SET` options, and an open transaction are gone with the old connection. A stream
+//! dropped between items is different: the next query reads the rest of its response through
+//! first (`flush_stream`), so closing a held cursor that way keeps the connection.
 
 mod batches;
 mod capture;
@@ -36,7 +38,7 @@ use tokio_util::compat::Compat;
 
 use super::{
     Cell, CellValue, Column, ConnectionRecord, Credential, EventSink, FullCell, Interrupter,
-    ResultSnapshot, RunEvent, RunOptions, SchemaNode, Session, SessionInfo,
+    ResultSnapshot, RowSink, RunEvent, RunOptions, SchemaNode, Session, SessionInfo,
 };
 use batches::Batch;
 use capture::{Capture, Captured};
@@ -52,6 +54,7 @@ const CURSOR_IDLE: Duration = Duration::from_secs(10 * 60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const ROWS_PER_EVENT: usize = 200;
 const CLOSED: &str = "The SQL Server connection is closed.";
+const NOT_KEPT: &str = "Rows past database.maxRows were not kept; run the query again to save all rows.";
 
 /// Opens a session on `connection`, in `database` when given (else the record's). Blocks while
 /// connecting.
@@ -67,6 +70,7 @@ pub fn open(
 enum Command {
     Run { script: String, options: RunOptions, sink: EventSink },
     FetchMore { result_index: usize, limit: usize, sink: EventSink },
+    Drain { result_index: usize, rows: RowSink, sink: EventSink },
     Schema { path: Vec<String>, reply: mpsc::Sender<Result<Vec<SchemaNode>, String>> },
     Use { name: String, reply: mpsc::Sender<Result<(), String>> },
     Close,
@@ -229,6 +233,12 @@ impl Session for SqlServerSession {
             .inspect_err(|_| self.shared.busy.store(false, Ordering::SeqCst))
     }
 
+    fn drain(&self, result_index: usize, rows: RowSink, sink: EventSink) -> Result<(), String> {
+        self.shared.busy.store(true, Ordering::SeqCst);
+        self.send(Command::Drain { result_index, rows, sink })
+            .inspect_err(|_| self.shared.busy.store(false, Ordering::SeqCst))
+    }
+
     fn in_transaction(&self) -> bool {
         self.shared.in_transaction.load(Ordering::SeqCst)
     }
@@ -323,7 +333,9 @@ async fn worker(mut client: Client, mut rx: UnboundedReceiver<Command>, shared: 
             Command::Run { script, options, sink } => {
                 queued = run_script(&mut client, &mut rx, shared, capture, script, options, sink).await;
             }
-            Command::FetchMore { result_index, sink, .. } => cursor_gone(shared, result_index, sink),
+            Command::FetchMore { result_index, sink, .. } | Command::Drain { result_index, sink, .. } => {
+                cursor_gone(shared, result_index, sink)
+            }
             Command::Schema { path, reply } => {
                 let current = shared.database.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let nodes = match schema::children(&mut client, &current, &path).await {
@@ -350,7 +362,7 @@ async fn worker(mut client: Client, mut rx: UnboundedReceiver<Command>, shared: 
     rx.close();
     while let Ok(command) = rx.try_recv() {
         match command {
-            Command::Run { mut sink, .. } | Command::FetchMore { mut sink, .. } => {
+            Command::Run { mut sink, .. } | Command::FetchMore { mut sink, .. } | Command::Drain { mut sink, .. } => {
                 sink(RunEvent::Error { message: format!("{CLOSED} The next run reconnects."), code: None, offset: None });
                 finish(shared, &mut sink, Instant::now(), false);
             }
@@ -679,14 +691,14 @@ async fn run_script(
 /// How holding a result open ended.
 enum Held {
     /// Another command arrived (handled next, after the stream is dropped), or the cursor sat
-    /// idle too long (None).
+    /// idle too long or a drain stopped without reading it to its end (None).
     Next(Option<Command>),
     /// A fetch read the response to its end, failed, or was cancelled; its `done` is still due.
     Fetched { sink: EventSink, started: Instant, step: Step },
 }
 
 /// Keeps a result's stream open for Fetch more until another command arrives, the response
-/// ends, or it sits idle for `CURSOR_IDLE`. A fetch that reaches a later result of the same batch
+/// ends, a drain closes it, or it sits idle for `CURSOR_IDLE`. A fetch that reaches a later result of the same batch
 /// streams it as a new result, under its own limit. Abandoning the stream leaves the rest of the
 /// response unread; tiberius reads it through before the next query, so statements after the held
 /// result still run on the server, unseen.
@@ -703,8 +715,15 @@ async fn hold(
             Ok(None) => return Held::Next(Some(Command::Close)),
             Ok(Some(command)) => command,
         };
-        let Command::FetchMore { result_index, limit, mut sink } = command else {
-            return Held::Next(Some(command));
+        let (result_index, limit, mut sink) = match command {
+            Command::FetchMore { result_index, limit, sink } => (result_index, limit, sink),
+            Command::Drain { result_index, rows, sink } => {
+                if let Some(held) = drain_held(stream, reader, shared, capture, result_index, rows, sink).await {
+                    return held;
+                }
+                continue;
+            }
+            command => return Held::Next(Some(command)),
         };
         if reader.current.as_ref().map(|c| c.index) != Some(result_index) {
             cursor_gone(shared, result_index, sink);
@@ -719,6 +738,79 @@ async fn hold(
         match step {
             Step::Held => finish(shared, &mut sink, started, false),
             step => return Held::Fetched { sink, started, step },
+        }
+    }
+}
+
+/// Hands the rest of the held result to `rows` whole, and stops at its end without starting a
+/// later result of the batch. None when `result_index` is not the held result, so the cursor stays
+/// open. The refusal and a `rows` error drop the stream between items, leaving the rest of the
+/// response for the next query to read through; the connection and any transaction stay.
+async fn drain_held(
+    stream: &mut QueryStream<'_>,
+    reader: &mut Reader,
+    shared: &Shared,
+    capture: &Capture,
+    result_index: usize,
+    mut rows: RowSink,
+    mut sink: EventSink,
+) -> Option<Held> {
+    let Some(current) = reader.current.as_ref().filter(|c| c.index == result_index) else {
+        cursor_gone(shared, result_index, sink);
+        return None;
+    };
+    let started = Instant::now();
+    let kept = shared.results().get(result_index).map_or(0, |k| k.rows.len() as u64);
+    // Rows streamed past max_rows were never kept, so kept rows plus the drain would skip them.
+    if current.read > kept {
+        sink(RunEvent::Error { message: NOT_KEPT.into(), code: None, offset: None });
+        finish(shared, &mut sink, started, false);
+        return Some(Held::Next(None));
+    }
+    capture.take();
+    capture.arm(true);
+    // The row read past the limit while holding comes first.
+    let mut next_row: Option<Vec<FullCell>> =
+        reader.lookahead.take().map(|row| row.into_iter().map(|(cell, full)| values::whole(cell, full)).collect());
+    let step = loop {
+        let row = match next_row.take() {
+            Some(row) => row,
+            None => {
+                let next = cancellable(shared, stream.try_next()).await;
+                relay_drain_capture(&mut sink, shared, capture);
+                match next {
+                    None => break Step::Cancelled,
+                    Some(Err(e)) => break Step::Failed(e),
+                    // A later result's metadata ends this one; the rest is read through by
+                    // `conclude`'s next query.
+                    Some(Ok(None | Some(QueryItem::Metadata(_)))) => break Step::Ended,
+                    Some(Ok(Some(QueryItem::Row(row)))) => row
+                        .cells()
+                        .map(|(column, data)| values::convert_whole(column.column_type(), data))
+                        .collect(),
+                }
+            }
+        };
+        if let Err(message) = rows(row) {
+            capture.arm(false);
+            sink(RunEvent::Error { message, code: None, offset: None });
+            finish(shared, &mut sink, started, false);
+            return Some(Held::Next(None));
+        }
+    };
+    capture.arm(false);
+    Some(Held::Fetched { sink, started, step })
+}
+
+/// Passes on what the capture saw during a drain: messages and transaction and database changes,
+/// but not row counts, since the drained result reports none.
+fn relay_drain_capture(sink: &mut EventSink, shared: &Shared, capture: &Capture) {
+    for event in capture.take() {
+        match event {
+            Captured::Message(text) => sink(RunEvent::Message { text }),
+            Captured::Done { .. } => {}
+            Captured::Transaction(open) => shared.in_transaction.store(open, Ordering::SeqCst),
+            Captured::Database(name) => *shared.database.lock().unwrap_or_else(|e| e.into_inner()) = name,
         }
     }
 }
