@@ -111,7 +111,7 @@ The Database pane keeps the user's saved connections. `bb db` has two jobs: offe
 to the user, and querying the connections the user opened to agents. You never save a connection
 yourself, and you never see a password.
 
-- `bb db add [--name n] [--tag dev|test|prod] [--engine postgres|sqlserver] [--save-password]
+- `bb db add [--name n] [--tag dev|test|prod] [--engine postgres|sqlserver|mysql] [--save-password]
   [--no-wait]`: when you find database credentials in a repo (an `appsettings` file, user secrets,
   a `.env`, a `DATABASE_URL`), offer them with this. It opens the connection dialog in Bashboard,
   filled in, and waits for the user to save or cancel. Pipe the connection string on standard
@@ -120,7 +120,7 @@ yourself, and you never see a password.
   the shell's history. With `--host`, `--port`, `--database`, `--user`, or `--path` (SQLite) the
   connection is built from those and `--password-stdin` reads the password alone from standard
   input. Without `--engine`, a host means PostgreSQL and the dialog says the engine was guessed, so
-  pass `--engine sqlserver` for SQL Server. It prints `Saved <name> (<id>)`, or exits 1 with
+  pass `--engine sqlserver` for SQL Server or `--engine mysql` for MySQL and MariaDB. It prints `Saved <name> (<id>)`, or exits 1 with
   `cancelled` when the user declined; `--no-wait` returns once the dialog is open. Tag the
   environment honestly: a `prod` connection starts read only.
 - `bb db import [path] [--list] [--no-wait]`: scans the repo of the current folder (or `path`) for
@@ -135,8 +135,10 @@ yourself, and you never see a password.
 - `bb db query <connection> "<sql>" [--format md|csv|json] [--limit n]`: run SQL on one of those,
   by name or id, only when the user has asked you to look at the data or opened the connection for
   that purpose. Each query reads only: a script that writes is refused, and so are `SET`,
-  `BEGIN`, `COMMIT`, `DO`, `CALL`, `set_config`, and `U&` escapes on PostgreSQL. SQLite is read
-  only in the engine; on PostgreSQL and SQL Server only the refusal guards, so keep to `select`.
+  `BEGIN`, `COMMIT`, `DO`, `CALL`, `set_config`, and `U&` escapes on PostgreSQL, and `SET`,
+  `START`, `BEGIN`, `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, and `EXECUTE` on MySQL. SQLite is
+  read only in the engine; on PostgreSQL, SQL Server, and MySQL only the refusal guards, so keep
+  to `select`.
   Results stop at the row limit (a note on standard error says so; narrow the query or pass a
   lower `--limit`). If the database returns an error, it is the output and the exit code is 1.
   `--` ends the options, for SQL that starts with a dash. A connection whose password Bashboard

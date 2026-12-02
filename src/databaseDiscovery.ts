@@ -1,5 +1,5 @@
 // Turns a container or a listening port that looks like a database server into an unsaved
-// connection draft (docs/design/proposals/database-pane.md, Discovery). Pure, no DOM.
+// connection draft (docs/design/database.md section 4.33, "Discovery"). Pure, no DOM.
 import { defaultPort, newConnectionId, type Connection, type Engine } from './connectionsModel';
 import type { Container, ContainerPort } from './containers';
 import type { Listener } from './ports';
@@ -12,17 +12,20 @@ export function isSqliteFile(path: string): boolean {
   return SQLITE_EXTENSION.test(path);
 }
 
-// Only engines the core can open: a MySQL or MariaDB server offers nothing until that engine exists.
-type ImageKind = 'postgres' | 'mssql';
+type ImageKind = 'postgres' | 'mssql' | 'mysql' | 'mariadb';
 
 const KIND_ENGINE: Record<ImageKind, Engine> = {
   postgres: 'postgres',
   mssql: 'sqlserver',
+  mysql: 'mysql',
+  mariadb: 'mysql',
 };
 
 const IMAGE_KINDS: Record<string, ImageKind> = {
   postgres: 'postgres',
   'mssql/server': 'mssql',
+  mysql: 'mysql',
+  mariadb: 'mariadb',
 };
 
 /** The repository path without digest, tag, registry host, or Docker Hub's `library/` prefix. */
@@ -90,12 +93,18 @@ export function draftForContainer(container: Container, env: Record<string, stri
     case 'mssql':
       // The image generates a self-signed certificate, so a fresh container would fail verification.
       return draft(name, engine, port, 'sa', undefined, true);
+    case 'mysql':
+      return draft(name, engine, port, envValue(env, 'MYSQL_USER') ?? 'root', envValue(env, 'MYSQL_DATABASE'), false);
+    case 'mariadb':
+      return draft(name, engine, port, envValue(env, 'MARIADB_USER') ?? 'root', envValue(env, 'MARIADB_DATABASE'), false);
   }
 }
 
 const PROGRAM_ENGINES: Record<string, Engine> = {
   postgres: 'postgres',
   sqlservr: 'sqlserver',
+  mysqld: 'mysql',
+  mariadbd: 'mysql',
 };
 
 /** A draft for a listening database server on localhost, or null for any other program. */

@@ -1,5 +1,5 @@
-//! `bb db`, the Database pane's agent commands (docs/design/proposals/database-pane.md, "Agent
-//! access"). Each posts to `/db`. A connection string or password comes only from standard input,
+//! `bb db`, the Database pane's agent commands (docs/design/database.md section 3.36,
+//! "The `/db` route"). Each posts to `/db`. A connection string or password comes only from standard input,
 //! never an argument, so it stays out of the process list and the shell's history; and no message
 //! here repeats a value the user typed, so a secret in the wrong place is not echoed back.
 
@@ -166,7 +166,7 @@ fn parse_add(flags: &[String]) -> Result<AddArgs, String> {
     Ok(AddArgs {
         name,
         tag: one_of("--tag", tag, &["dev", "test", "prod"])?,
-        engine: one_of("--engine", engine, &["postgres", "sqlserver"])?,
+        engine: one_of("--engine", engine, &["postgres", "sqlserver", "mysql"])?,
         save_password,
         wait,
         fields,
@@ -498,7 +498,8 @@ mod tests {
     #[test]
     fn add_validates_values() {
         assert!(add(&["--tag", "staging"]).unwrap_err().contains("--tag takes dev, test, prod"));
-        assert!(add(&["--engine", "mysql"]).unwrap_err().contains("--engine takes"));
+        assert_eq!(add(&["--engine", "mysql"]).unwrap().engine.as_deref(), Some("mysql"));
+        assert!(add(&["--engine", "oracle"]).unwrap_err().contains("--engine takes postgres, sqlserver, mysql"));
         assert!(add(&["--host", "h", "--port", "70000"]).unwrap_err().contains("--port"));
         assert!(add(&["--host", "h", "--port", "0"]).unwrap_err().contains("--port"));
         assert!(add(&["--name"]).unwrap_err().contains("--name needs a value"));

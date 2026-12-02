@@ -218,11 +218,12 @@ pass a connection string there. Each query runs on a session of its own, with `d
 and `database.queryTimeoutSeconds` applied, so it cannot hold or disturb a pane's transaction.
 
 **Read only is enforced by the engine only on SQLite.** A SQLite file opens with
-`SQLITE_OPEN_READ_ONLY`. PostgreSQL's session starts read only, but a script can turn that off, so
-the core refuses scripts the classifier counts as writes (a data-modifying CTE included) and, for
+`SQLITE_OPEN_READ_ONLY`. PostgreSQL's and MySQL's sessions start read only, but a script can turn that off,
+so the core refuses scripts the classifier counts as writes (a data-modifying CTE included) and, for
 PostgreSQL, statements starting `SET`, `RESET`, `BEGIN`, `START`, `COMMIT`, `ROLLBACK`, `END`,
 `DO`, or `CALL`, any use of `set_config`, and any `U&` Unicode-escaped name or string, which can
-spell a function name past a text match. SQL Server has no read-only mode, so only the classifier
+spell a function name past a text match; for MySQL, statements starting `SET`, `START`, `BEGIN`,
+`COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, or `EXECUTE`. SQL Server has no read-only mode, so only the classifier
 guards it. The classifier is a seatbelt, not a parser, and misses a write hidden in a function call
 or dynamic SQL. The real guarantee is the database login: tick agent access only for a login with
 read rights, and expect everything that login can read to land in the agent's context.

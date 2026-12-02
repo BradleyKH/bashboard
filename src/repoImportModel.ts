@@ -1,5 +1,5 @@
-// The pure half of Import from repo and the unsaved-connections banner (docs/design/proposals/
-// database-pane.md, "Repo config discovery, later"): which scanned candidates the user has not
+// The pure half of Import from repo and the unsaved-connections banner (docs/design/
+// database.md section 4.33, "Import from repo"): which scanned candidates the user has not
 // saved, what a candidate's row says, and the per-repo dismissal of the banner. No DOM, no Tauri.
 import type { NormalizedProposal } from './connectionProposalModel';
 import { matchSaved } from './connectionProposalModel';

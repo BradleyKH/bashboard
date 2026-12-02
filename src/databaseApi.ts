@@ -309,10 +309,10 @@ export function dbImportScan(root: string, register: boolean): Promise<Proposal[
 
 /**
  * Holds a connection string typed into the connection dialog as a proposal, its password kept in
- * the core. `engine` decides a string both SQL Server and PostgreSQL could read. Rejects with the
+ * the core. `engine` decides a keyword string more than one driver could read. Rejects with the
  * parser's message, which names keywords and never values.
  */
-export function dbProposeString(input: string, engine: 'postgres' | 'sqlserver' | null): Promise<Proposal> {
+export function dbProposeString(input: string, engine: 'postgres' | 'sqlserver' | 'mysql' | null): Promise<Proposal> {
   return invoke<Proposal>('db_propose_string', { input, engine });
 }
 

@@ -215,7 +215,7 @@ export const TIPS: readonly Tip[] = [
   },
   {
     id: 'database',
-    text: 'A Database pane runs SQL against PostgreSQL, SQL Server, or SQLite beside your terminals. Open one from Launch ({openLaunch}, then D).',
+    text: 'A Database pane runs SQL against PostgreSQL, SQL Server, MySQL, MariaDB, or SQLite beside your terminals. Open one from Launch ({openLaunch}, then D).',
   },
   {
     id: 'database-import',

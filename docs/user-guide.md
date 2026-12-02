@@ -875,7 +875,8 @@ action) opens the focused pane's repo in your editor directly, or its folder out
 
 **Needs you** sits just under Launch and holds everything you should act on, so you don't scan the
 other sections for it. It has no headings, but it keeps three groups in order, oldest first within
-each. First come terminals waiting for you. Then what is broken: a terminal whose session failed, a
+each. First come terminals waiting for you, whose rows breathe in the accent color like their
+cards in Panes; any other row glows once when it first appears. Then what is broken: a terminal whose session failed, a
 health branch that failed, and your own pull request with changes requested or failing checks.
 Last come what is ready for you: a terminal that finished, your own pull request that is approved
 and ready to merge, pull requests awaiting your review, and a row asking you to sign in when a
@@ -1049,8 +1050,8 @@ Docker Compose from a folder on this machine also gets a **Fix with agent** butt
 its log, with the container's name and image, into an agent terminal in the project's folder (the
 same hand-off as the Ship pane's, without Enter). Shell opens a terminal split beside the pane, running `bash` in
 the container when it has one and `sh` otherwise, titled with the container's name. It needs a
-running container. A right-click on a PostgreSQL or SQL Server container
-that publishes a port also offers **Open in Database**.
+running container. A right-click on a PostgreSQL, SQL Server, MySQL, or MariaDB
+container that publishes a port also offers **Open in Database**.
 
 Container shells are not restored on relaunch and are not saved in layouts. The Containers pane
 itself is.
@@ -1173,27 +1174,29 @@ it.
 
 A **Database** pane runs SQL against a saved database beside your terminals, to check what a
 migration did or what a failing test saw. It opens PostgreSQL (including Azure Database for
-PostgreSQL and Amazon RDS), SQL Server (local, Azure SQL, and RDS), and SQLite files; MySQL and
-MariaDB are not supported yet. Open one from Launch (Ctrl+Shift+L, then **d**), from the kind menu
+PostgreSQL and Amazon RDS), SQL Server (local, Azure SQL, and RDS), MySQL (5.7 and later,
+including RDS), MariaDB (10.5 and later), and SQLite files. Open one from Launch (Ctrl+Shift+L, then **d**), from the kind menu
 at the left of any title strip, or with the `openDatabase` action, which has no default key (bind
 one in Settings or the Shortcuts tab). Each pane is its own connection and query, so two can sit
 side by side, and opening one always makes a new pane.
 
 The toolbar has a button that shows or hides the schema tree, a connection picker, a database
-picker (for PostgreSQL and SQL Server), **New**, **Import from repo**, **Edit**, **Connect**
+picker (for PostgreSQL, SQL Server, and MySQL), **New**, **Import from repo**, **Edit**, **Connect**
 (**Disconnect** while connected), **Run**, **Cancel**, and **History**. The pane connects when you pick a connection, and tries once
 more on relaunch.
 
 ### Connections
 
 **New** starts a connection to a SQLite file (pick **Browse**) and has an **Engine** choice for
-PostgreSQL or SQL Server, which ask for a host, port, database, and user. **Sign in with** is
-**Password**, **Windows authentication** (SQL Server on Windows), **Token command**, or **None**
-(PostgreSQL).
+PostgreSQL, SQL Server, or **MySQL or MariaDB** (one engine for both), which ask for a host, port,
+database, and user. MySQL's port is 3306 and its user defaults to `root`; its Database can stay
+empty, and a query then names its tables with their database (`shop.orders`) or runs `USE shop`
+first. **Sign in with** is **Password**, **Windows authentication** (SQL Server on Windows),
+**Token command**, or **None** (PostgreSQL and MySQL).
 
 To start from a connection string instead, paste it into **Connection string** at the top of the
 New dialog and press **Fill in** (or Enter). It takes a SQL Server (SqlClient) or PostgreSQL
-(Npgsql) keyword string or a `postgres://` URL, and opens the dialog filled in, the same way as a
+(Npgsql) keyword string or a `postgres://` or `mysql://` URL, and opens the dialog filled in, the same way as a
 string from [Import from repo or an agent](#connections-from-a-repo-and-from-agents): it lists
 what the parser left out, says when the engine was guessed (a string either engine could read is
 taken as SQL Server unless PostgreSQL is chosen), and keeps a password from the string without
@@ -1206,18 +1209,19 @@ showing it.
 - **Token command.** For cloud sign-in that issues short-lived tokens: a program and its arguments,
   one per line, run without a shell each time the pane connects, whose first line of output is the
   password (an access token, for SQL Server). **Fill from a preset** offers Azure SQL and Azure
-  Database for PostgreSQL with Microsoft Entra, and Amazon RDS IAM; replace the `<region>`-style
-  placeholders it leaves. Any other command works too, such as `op read` or `pass`. A command that
-  fails shows its error in the pane's Messages.
+  Database for PostgreSQL with Microsoft Entra, and Amazon RDS IAM (PostgreSQL or MySQL); replace
+  the `<region>`-style placeholders it leaves. Any other command works too, such as `op read` or
+  `pass`. A command that fails shows its error in the pane's Messages. On MySQL the token goes as a
+  clear-text password, so the connection must use TLS and fails under **Disable**.
 - **TLS.** **Prefer** (the default for `localhost`) encrypts when the server offers it without
   checking its certificate; **Require** encrypts the same way; **Verify** (the default for any other
   host) also checks the certificate against your system's store, plus the **CA file** you give. RDS
   needs Verify with Amazon's `global-bundle.pem` as the CA file. **Trust server certificate**, which
   a local SQL Server with a self-signed certificate needs, skips the check and warns that anyone in
   between could pose as the server.
-- **Read only** opens a SQLite file so it cannot be changed. For PostgreSQL it asks the server not
-  to allow writes, which a query can undo; SQL Server has no such mode, so there it makes the pane
-  confirm every write (a login with only read rights is the real guarantee).
+- **Read only** opens a SQLite file so it cannot be changed. For PostgreSQL and MySQL it asks the
+  server not to allow writes, which a query can undo; SQL Server has no such mode, so there it makes
+  the pane confirm every write (a login with only read rights is the real guarantee).
 - **Allow agents to query (bb db query)** lets an agent in any pane run read-only SQL on this
   connection without ever seeing its password. It is off by default and warns when ticked; see
   [Connections from a repo and from agents](#connections-from-a-repo-and-from-agents).
@@ -1232,16 +1236,18 @@ returns to choosing a connection.
 
 ### Schema tree and the editor
 
-Once connected, the tree at the left lists the server's databases (PostgreSQL and SQL Server) or a
-SQLite file's tables, views, and indexes. Click a row to expand it and load the next level; a table opens to its
+Once connected, the tree at the left lists the server's databases (PostgreSQL, SQL Server, and
+MySQL) or a SQLite file's tables, views, and indexes. A MySQL database holds the folders Tables,
+Views, Procedures, and Functions directly, since a MySQL database is its schema. Click a row to
+expand it and load the next level; a table opens to its
 columns, with their types and a **PK** on primary keys, and an Indexes folder. The filter box above
 narrows the names loaded so far. Double-click a name, or press Enter, to put it in the editor,
 quoted for the database. A table or view's right-click menu offers **Select top 1000**, **Count
 rows**, **Copy name**, **Insert name at cursor**, and **Refresh**; the first two add the query to
 the editor and run it. Drag the divider at the tree's right edge to widen or narrow it. A pane
 narrower than about 560 px keeps the tree behind the toolbar button.
-For PostgreSQL and SQL Server, the database picker in the toolbar switches databases: PostgreSQL
-reconnects, and SQL Server runs `USE`.
+For PostgreSQL, SQL Server, and MySQL, the database picker in the toolbar switches databases:
+PostgreSQL reconnects, and SQL Server and MySQL run `USE`.
 
 Type SQL in the editor, which completes keywords, the tables the tree has loaded, and their columns,
 and press:
@@ -1258,10 +1264,13 @@ instead.
 
 Several statements run in order; the script stops at its first error, and the word where the
 database reports it is underlined in the editor. SQL Server scripts can use `GO` lines (with an
-optional count, `GO 3`) and `PRINT`, as in SSMS. Transactions carry across runs in the same pane,
-and an "In transaction" marker shows while one is open. **Cancel** stops a PostgreSQL or SQLite
-query; SQL Server cannot cancel one, so it closes the connection (its temp tables and settings go
-with it) and the next run reconnects, which the pane says. The editor's text is saved as you type
+optional count, `GO 3`) and `PRINT`, as in SSMS. MySQL scripts can use `DELIMITER` lines, as in
+the `mysql` client, so a procedure or trigger body that holds `;` runs as one statement, and a
+statement's warnings appear in Messages. Transactions carry across runs in the same pane,
+and an "In transaction" marker shows while one is open. **Cancel** stops a PostgreSQL, MySQL, or
+SQLite query; SQL Server cannot cancel one, so it closes the connection (its temp tables and settings go
+with it) and the next run reconnects, which the pane says. MySQL does the same when the server has
+not stopped the query five seconds after Cancel. The editor's text is saved as you type
 and comes back on relaunch.
 
 Before it runs, the pane asks about statements that can do damage: an `UPDATE` or `DELETE` with no
@@ -1315,7 +1324,8 @@ grid:
   and the grid's selection follows. Esc closes it.
 - `NULL` is drawn apart from an empty string.
 
-Big integers, exact decimals, dates, and UUIDs show as text so no digit is lost. One exception:
+Big integers, exact decimals, dates, and UUIDs show as text so no digit is lost; a MySQL zero date
+shows as the server stores it (`0000-00-00`). One exception:
 SQL Server `money` and `smallmoney` values past about 900 billion lose their last digits, so
 cast them to `decimal` in the query.
 
@@ -1361,8 +1371,9 @@ changes (until you quit Bashboard). The check reads no passwords and opens nothi
 
 **Connection strings from an agent.** When an agent finds database credentials in a repo, it can
 run `bb db add` to offer them: the same dialog opens, filled in from a SQL Server (SqlClient) or
-PostgreSQL (Npgsql) keyword string or a `postgres://` URL, and the agent waits for you to save or
-cancel. If the string could be either engine, the dialog says it was guessed, so check it. `bb db
+PostgreSQL (Npgsql) keyword string or a `postgres://` or `mysql://` URL, and the agent waits for
+you to save or cancel. If the string could be either engine, the dialog says it was guessed, so
+check it. `bb db
 import` offers the repo's candidates the same way. An agent never saves a connection itself.
 
 **Agent access.** With **Allow agents to query (bb db query)** ticked, an agent runs `bb db list`
@@ -1370,10 +1381,11 @@ to see the connections it may use and `bb db query <connection> "<sql>"` to read
 query uses a session of its own, stops at `database.rowLimit` rows (or the agent's `--limit`), and
 never sees the password, so a connection whose password Bashboard does not hold yet fails with a
 message to connect to it once in a pane. Read only is only as strong as the database makes it:
-SQLite opens the file read only, but for PostgreSQL and SQL Server Bashboard refuses SQL that looks
-like a write, which can miss one hidden in a function or dynamic SQL, so use a login with only read
-rights. PostgreSQL scripts that start `SET`, `BEGIN`, `COMMIT`, `DO`, `CALL`, or similar, use
-`set_config`, or use `U&` escapes are refused too. Whatever the agent reads goes into its
+SQLite opens the file read only, but for PostgreSQL, MySQL, and SQL Server Bashboard refuses SQL
+that looks like a write, which can miss one hidden in a function or dynamic SQL, so use a login with
+only read rights. PostgreSQL scripts that start `SET`, `BEGIN`, `COMMIT`, `DO`, `CALL`, or similar,
+use `set_config`, or use `U&` escapes are refused too, and so are MySQL scripts that start `SET`,
+`START`, `BEGIN`, `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, or `EXECUTE`. Whatever the agent reads goes into its
 conversation, so tick the box only for databases you are happy to show it.
 
 ### Opening a database from elsewhere
@@ -1381,7 +1393,7 @@ conversation, so tick the box only for databases you are happy to show it.
 - In the Files pane, a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file's menu has **Open in Database**,
   which saves a connection named after the file the first time. Dropping such a file on a Database
   pane (see [Dragging paths](#dragging-paths-onto-terminals)) opens it there.
-- In the Containers pane, a PostgreSQL or SQL Server container that publishes a
+- In the Containers pane, a PostgreSQL, SQL Server, MySQL, or MariaDB container that publishes a
   port has **Open in Database** in its right-click menu, and so does a database server's row in
   the Ports pane or the dashboard's Ports section. Each opens a Database pane with the connection
   dialog filled in (host `localhost`, the port, and the image's usual user and database); nothing is
@@ -1659,7 +1671,7 @@ apply to them. `bb edit` opens a pane only when your editor is Vim or Neovim.
 | `bb ci rerun [--failed] [--run ID]` | Re-runs a run, or only its failed jobs; needs `ship.cliWrites` |
 | `bb ci cancel [--run ID]`     | Cancels a run; needs `ship.cliWrites`                                         |
 | `bb worktree new <branch> [--from <ref>] [--agent <id>] [--prompt <text>]` | Creates a worktree on a new branch, copies `.worktreeinclude` files, and opens a terminal in it, running `.bashboard/setup.sh` after you approve it |
-| `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver] [--save-password] [--no-wait]` | Reads a connection string from standard input and opens the connection dialog filled in (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds it from those, with `--password-stdin` for the password); prints the saved name and id, or exits 1 when you cancel |
+| `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver\|mysql] [--save-password] [--no-wait]` | Reads a connection string from standard input and opens the connection dialog filled in (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds it from those, with `--password-stdin` for the password); prints the saved name and id, or exits 1 when you cancel |
 | `bb db import [path] [--list] [--no-wait]` | Offers the connection strings found in the repo's config files in the Import from repo list; `--list` prints them instead, never a password |
 | `bb db list`                  | Lists the connections that allow agents: name, id, engine, and tag            |
 | `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs read-only SQL on a connection that allows agents, by name or id, and prints the result (Markdown by default) |
@@ -1722,7 +1734,8 @@ read from standard input, never an argument, so it stays out of the process list
 history: `echo "$DATABASE_URL" | bb db add --name orders --tag dev`, or `printf %s "$PGPASSWORD" |
 bb db add --host localhost --database app --user me --password-stdin`. With field flags and no
 `--engine`, the connection is PostgreSQL and the dialog says the engine was guessed; `--path` makes
-a SQLite connection. Both commands wait until you save or cancel in the dialog (12 minutes at
+a SQLite connection. A keyword string both drivers could read is taken as the `--engine` you give,
+and `--engine mysql` is the only way to read a MySQL one (`Server=db;Uid=me;Pwd=...`). Both commands wait until you save or cancel in the dialog (12 minutes at
 most), print `Saved <name> (<id>)` or exit 1 with "cancelled", and return at once with
 `--no-wait`. `bb db import` outside a git repo scans the folder itself, and says "No candidates
 found" with `--list` or when there is nothing to offer. `bb db query` prints the result text and,

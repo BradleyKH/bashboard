@@ -1,5 +1,5 @@
-//! The repo config scan behind Import from repo and `bb db import` (docs/design/proposals/
-//! database-pane.md "Repo config discovery, later"): finds connection strings in appsettings
+//! The repo config scan behind Import from repo and `bb db import` (docs/design/
+//! database.md section 3.36, "Repo scan"): finds connection strings in appsettings
 //! files, .NET user secrets, and `.env` files, and parses each with `conn_string`. Pure
 //! filesystem reads, no Tauri.
 //!

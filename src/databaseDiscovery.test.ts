@@ -96,9 +96,25 @@ describe('draftForContainer', () => {
     expect(draft?.database).toBeUndefined();
   });
 
-  it('returns null for MySQL and MariaDB, which the core cannot open yet', () => {
-    expect(draftForContainer(container('mysql:8', [tcp(3306, 3306)]), { MYSQL_USER: 'web' })).toBeNull();
-    expect(draftForContainer(container('mariadb:11', [tcp(3306, 3306)]), {})).toBeNull();
+  it('drafts a MySQL container with MYSQL_USER and MYSQL_DATABASE when set', () => {
+    const draft = draftForContainer(container('mysql:8', [tcp(3307, 3306)]), { MYSQL_USER: 'web', MYSQL_DATABASE: 'shop' });
+    expect(draft).toMatchObject({ engine: 'mysql', user: 'web', database: 'shop', port: 3307, auth: 'password', tls: { mode: 'prefer', trustServerCertificate: false } });
+  });
+
+  it('drafts a MySQL container as root with no database when the environment has neither', () => {
+    const draft = draftForContainer(container('mysql:8', [tcp(3306, 3306)]), {});
+    expect(draft).toMatchObject({ engine: 'mysql', user: 'root', port: 3306 });
+    expect(draft?.database).toBeUndefined();
+  });
+
+  it('drafts a MariaDB container on the mysql engine, with a registry prefix and MARIADB names', () => {
+    const draft = draftForContainer(
+      container('docker.io/library/mariadb:11', [tcp(3306, 3306)]),
+      { MARIADB_USER: 'app', MARIADB_DATABASE: 'inv', MYSQL_USER: 'ignored' },
+    );
+    expect(draft).toMatchObject({ engine: 'mysql', user: 'app', database: 'inv' });
+    expect(draftForContainer(container('mariadb:11', [tcp(3306, 3306)]), {})).toMatchObject({ engine: 'mysql', user: 'root' });
+    expect(draftForContainer(container('mysql/mysql-server:8', [tcp(3306, 3306)]), {})).toBeNull();
   });
 
   it('prefers the published port that maps the engine default over an earlier one', () => {
@@ -142,9 +158,10 @@ describe('draftForListener', () => {
     expect(draftForListener(listener('SQLSERVR', 1433))).toMatchObject({ engine: 'sqlserver' });
   });
 
-  it('returns null for mysqld and mariadbd, which the core cannot open yet', () => {
-    expect(draftForListener(listener('mysqld.exe', 3306))).toBeNull();
-    expect(draftForListener(listener('mariadbd', 3307))).toBeNull();
+  it('drafts mysqld and mariadbd listeners on the mysql engine', () => {
+    expect(draftForListener(listener('mysqld.exe', 3306))).toMatchObject({ engine: 'mysql', port: 3306, auth: 'password' });
+    expect(draftForListener(listener('mariadbd', 3307))).toMatchObject({ engine: 'mysql', port: 3307 });
+    expect(draftForListener(listener('mysqld', 3306))?.user).toBeUndefined();
   });
 
   it('returns null for other programs', () => {

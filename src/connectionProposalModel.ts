@@ -1,6 +1,6 @@
 // The pure half of the page's handling of a proposed connection (`bb db add`, `bb db import`;
-// docs/design/proposals/database-pane.md, "Connection strings, later" and "Repo config
-// discovery, later"): turning the core's wire shape into the dialog's types and finding the saved
+// docs/design/database.md section 3.36, "Proposals", and section 4.33, "Proposed
+// connections"): turning the core's wire shape into the dialog's types and finding the saved
 // connection a proposal would update. No DOM, no Tauri.
 import { newConnectionId, parseConnections, samePath, defaultPort, type Connection } from './connectionsModel';
 import { platformOs, type Os } from './platform';

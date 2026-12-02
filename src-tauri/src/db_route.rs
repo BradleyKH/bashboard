@@ -165,7 +165,8 @@ fn build_add(mut req: AddRequest) -> Result<(Parsed, Option<Tag>, bool), String>
         None => None,
         Some("postgres") => Some(Engine::Postgres),
         Some("sqlserver") => Some(Engine::Sqlserver),
-        Some(_) => return Err("engine must be postgres or sqlserver".into()),
+        Some("mysql") => Some(Engine::Mysql),
+        Some(_) => return Err("engine must be postgres, sqlserver, or mysql".into()),
     };
     let tag = match req.tag.as_deref() {
         None => None,
@@ -397,6 +398,7 @@ fn query(app: &AppHandle, req: QueryRequest) -> (u16, Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::database::Auth;
     use std::sync::mpsc::Sender;
     use std::time::Duration;
 
@@ -520,6 +522,11 @@ mod tests {
             "connectionString": "Server=h;Database=d;User Id=u", "engine": "postgres",
         }));
         assert_eq!(parsed.record.engine, Engine::Postgres);
+        // MySQL's keywords are shared with both, so only the hint can name it.
+        let (parsed, ..) = built(json!({
+            "connectionString": "Server=h;Database=d;Uid=u", "engine": "mysql",
+        }));
+        assert_eq!(parsed.record.engine, Engine::Mysql);
     }
 
     #[test]
@@ -540,6 +547,14 @@ mod tests {
         }));
         assert_eq!(parsed.record.engine, Engine::Sqlserver);
         assert!(!parsed.engine_guessed && parsed.password.is_none());
+        // The record leaves port and user empty; the engine's connect applies 3306 and root.
+        let (parsed, ..) = built(json!({
+            "fields": { "host": "h", "database": "shop" }, "engine": "mysql",
+        }));
+        assert_eq!(parsed.record.engine, Engine::Mysql);
+        assert!(!parsed.engine_guessed);
+        assert_eq!(parsed.record.auth, Some(Auth::Password));
+        assert_eq!((parsed.record.port, parsed.record.user.as_deref()), (None, None));
         // A relative SQLite path is from the working directory.
         let (parsed, ..) = built(json!({ "fields": { "path": "data/app.db" } }));
         assert_eq!(parsed.record.engine, Engine::Sqlite);
@@ -579,8 +594,8 @@ mod tests {
                 "needs a host",
             ),
             (
-                json!({ "connectionString": cs, "engine": "mysql" }),
-                "engine must be",
+                json!({ "connectionString": cs, "engine": "oracle" }),
+                "engine must be postgres, sqlserver, or mysql",
             ),
             (
                 json!({ "connectionString": cs, "tag": "staging" }),

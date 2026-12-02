@@ -1,24 +1,23 @@
 // SQL dialects for the Database pane (docs/design/database.md section 4.33): identifier quoting
 // and the canned browse queries, a lexer that knows each engine's quoting, statement splitting
-// for run-at-cursor, and SQL Server `GO` batches. Pure, no DOM.
+// for run-at-cursor, SQL Server `GO` batches, and MySQL `DELIMITER` lines. Pure, no DOM.
 
 import type { Engine } from './connectionsModel';
 
-export type Dialect = 'sqlite' | 'postgres' | 'sqlserver';
+export type Dialect = 'sqlite' | 'postgres' | 'sqlserver' | 'mysql';
 
-/**
- * The dialect for a saved connection's engine. MySQL has no engine behind it yet; SQLite's
- * lexing (backtick identifiers, flat comments) is the closest, and quoting is not asked of it.
- */
+/** The dialect for a saved connection's engine. */
 export function dialectFor(engine: Engine): Dialect {
   if (engine === 'postgres') return 'postgres';
   if (engine === 'sqlserver') return 'sqlserver';
+  if (engine === 'mysql') return 'mysql';
   return 'sqlite';
 }
 
-/** `"x"` with quotes doubled, or `[x]` with `]` doubled for SQL Server. */
+/** `"x"` with quotes doubled, `[x]` with `]` doubled for SQL Server, or a backtick-quoted name with backticks doubled for MySQL. */
 export function quoteIdent(dialect: Dialect, name: string): string {
   if (dialect === 'sqlserver') return `[${name.replace(/]/g, ']]')}]`;
+  if (dialect === 'mysql') return `\`${name.replace(/`/g, '``')}\``;
   return `"${name.replace(/"/g, '""')}"`;
 }
 
@@ -46,7 +45,9 @@ export function countRowsSql(dialect: Dialect, schema: string | null, table: str
 
 // ---- Lexer ---------------------------------------------------------------------------------
 
-export type TokenKind = 'word' | 'string' | 'ident' | 'comment' | 'punct';
+// `directive` is a MySQL `DELIMITER x` line, which the client reads rather than the server: it
+// is not part of any statement.
+export type TokenKind = 'word' | 'string' | 'ident' | 'comment' | 'punct' | 'directive';
 
 export interface SqlToken {
   kind: TokenKind;
@@ -59,9 +60,24 @@ export interface SqlToken {
 const WORD_START = /[A-Za-z0-9_]/;
 const WORD_PART = /[A-Za-z0-9_$]/;
 const WHITESPACE = /\s/;
+// MySQL starts a `--` comment only when the dashes are followed by whitespace or a control
+// character (or end the text), so `1--1` is arithmetic.
+const MYSQL_DASH_COMMENT = /^--(?:[\s\u0000-\u001f]|$)/;
 // Sticky, so it only matches at the position asked for. A tag cannot start with a digit, which
 // keeps the `$1` parameter marker from opening a quote.
 const DOLLAR_QUOTE = /\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/y;
+
+// A MySQL `DELIMITER x` line, as the mysql client reads it: the word, then the new terminator.
+const DELIMITER_LINE = /^delimiter[ \t]+\S/i;
+
+function lineEnd(sql: string, from: number): number {
+  const end = sql.indexOf('\n', from);
+  return end < 0 ? sql.length : end;
+}
+
+function onlyBlankBefore(sql: string, at: number): boolean {
+  return /^[ \t]*$/.test(sql.slice(sql.lastIndexOf('\n', at - 1) + 1, at));
+}
 
 /** The index just past the quote that closes the one at `from`; a doubled quote is an escape. */
 function endOfQuoted(sql: string, from: number, quote: string, backslash: boolean): number {
@@ -88,19 +104,41 @@ function dollarQuoteAt(sql: string, i: number): number {
  * Splits `sql` into tokens, leaving whitespace out. What hides a `;` differs by engine: SQLite
  * has backtick and `[bracket]` identifiers and flat comments; Postgres has `$tag$` dollar quotes,
  * `E'..'` strings where a backslash escapes, and nested comments; SQL Server has `[bracket]`
- * identifiers (`]]` is a literal `]`) and nested comments. An unterminated string, quote, or
+ * identifiers (`]]` is a literal `]`) and nested comments; MySQL has `#` and `-- ` comments,
+ * unnested block comments, `'` and `"` strings where a backslash escapes, and backtick
+ * identifiers. A MySQL executable comment (`/*!` or `/*M!`, then an optional version) is
+ * code: only its opening and closing are comment tokens. An unterminated string, quote, or
  * comment runs to the end of the text.
  */
 export function scanSql(sql: string, dialect: Dialect): SqlToken[] {
   const out: SqlToken[] = [];
-  const nestedComments = dialect !== 'sqlite';
+  const mysql = dialect === 'mysql';
+  const nestedComments = dialect === 'postgres' || dialect === 'sqlserver';
+  let inExecComment = false;
   let i = 0;
   while (i < sql.length) {
     const ch = sql[i];
     const next = sql[i + 1];
     if (WHITESPACE.test(ch)) {
       i++;
-    } else if (ch === '-' && next === '-') {
+    } else if (inExecComment && ch === '*' && next === '/') {
+      out.push({ kind: 'comment', start: i, end: i + 2 });
+      inExecComment = false;
+      i += 2;
+    } else if (mysql && ch === '/' && next === '*' && (sql[i + 2] === '!' || sql.startsWith('M!', i + 2))) {
+      // `/*!` and MariaDB's `/*M!` run their contents; a version number after it is skipped. A
+      // version above the server's makes it a plain comment there, which is the safe side to miss.
+      let j = i + (sql[i + 2] === '!' ? 3 : 4);
+      while (j < sql.length && sql[j] >= '0' && sql[j] <= '9') j++;
+      out.push({ kind: 'comment', start: i, end: j });
+      inExecComment = true;
+      i = j;
+    } else if (mysql && (ch === '#' || (ch === '-' && MYSQL_DASH_COMMENT.test(sql.slice(i, i + 3))))) {
+      let end = sql.indexOf('\n', i);
+      if (end < 0) end = sql.length;
+      out.push({ kind: 'comment', start: i, end });
+      i = end;
+    } else if (ch === '-' && next === '-' && !mysql) {
       let end = sql.indexOf('\n', i);
       if (end < 0) end = sql.length;
       out.push({ kind: 'comment', start: i, end });
@@ -120,16 +158,18 @@ export function scanSql(sql: string, dialect: Dialect): SqlToken[] {
       const end = Math.min(j, sql.length);
       out.push({ kind: 'comment', start: i, end });
       i = end;
-    } else if (ch === "'") {
-      const end = endOfQuoted(sql, i, "'", false);
+    } else if (ch === "'" || (mysql && ch === '"')) {
+      // MySQL reads `"` as a string too (ANSI_QUOTES, which would make it an identifier, is not
+      // assumed), and a backslash escapes in both.
+      const end = endOfQuoted(sql, i, ch, mysql);
       out.push({ kind: 'string', start: i, end });
       i = end;
-    } else if (ch === '"' || (ch === '`' && dialect === 'sqlite')) {
+    } else if (ch === '"' || (ch === '`' && (dialect === 'sqlite' || mysql))) {
       const end = endOfQuoted(sql, i, ch, false);
       out.push({ kind: 'ident', start: i, end });
       i = end;
-    } else if (ch === '[' && dialect !== 'postgres') {
-      // A bracket is array syntax in Postgres, so only the other two quote with it.
+    } else if (ch === '[' && (dialect === 'sqlite' || dialect === 'sqlserver')) {
+      // A bracket is array syntax in Postgres and nothing in MySQL, so only these two quote with it.
       let j = i + 1;
       while (j < sql.length) {
         if (sql[j] === ']') {
@@ -150,6 +190,10 @@ export function scanSql(sql: string, dialect: Dialect): SqlToken[] {
       if (dialect === 'postgres' && j - i === 1 && (ch === 'e' || ch === 'E') && sql[j] === "'") {
         const end = endOfQuoted(sql, j, "'", true);
         out.push({ kind: 'string', start: i, end });
+        i = end;
+      } else if (mysql && DELIMITER_LINE.test(sql.slice(i, lineEnd(sql, i))) && onlyBlankBefore(sql, i)) {
+        const end = lineEnd(sql, i);
+        out.push({ kind: 'directive', start: i, end: i + sql.slice(i, end).trimEnd().length });
         i = end;
       } else {
         out.push({ kind: 'word', start: i, end: j, word: sql.slice(i, j).toUpperCase() });
@@ -189,6 +233,9 @@ function splitSegments(sql: string, dialect: Dialect): Segment[] {
   let words: string[] = [];
   let inTriggerBody = false;
   let caseDepth = 0;
+  // MySQL scripts change the terminator with `DELIMITER` so a routine body can hold `;`.
+  let terminator = ';';
+  let skipTo = 0;
 
   const close = (rawEnd: number) => {
     if (code.length > 0) {
@@ -206,23 +253,60 @@ function splitSegments(sql: string, dialect: Dialect): Segment[] {
     words[0] === 'CREATE' &&
     (words[1] === 'TRIGGER' || ((words[1] === 'TEMP' || words[1] === 'TEMPORARY') && words[2] === 'TRIGGER'));
 
-  for (const t of scanSql(sql, dialect)) {
-    if (t.kind === 'punct' && sql[t.start] === ';' && !inTriggerBody) {
-      close(t.end);
-      continue;
-    }
+  const record = (t: SqlToken) => {
     if (first < 0) first = t.start;
     last = t.end;
-    if (t.kind === 'comment') continue;
+    if (t.kind === 'comment') return;
     code.push(t);
-    if (t.kind !== 'word') continue;
+    if (t.kind !== 'word') return;
     if (words.length < 4) words.push(t.word as string);
-    if (dialect !== 'sqlite') continue;
+    if (dialect !== 'sqlite') return;
     if (t.word === 'BEGIN' && !inTriggerBody && isTrigger()) inTriggerBody = true;
     else if (inTriggerBody && t.word === 'CASE') caseDepth++;
     else if (inTriggerBody && t.word === 'END') {
       if (caseDepth > 0) caseDepth--;
       else inTriggerBody = false;
+    }
+  };
+
+  // Where a custom terminator begins in `t`, or -1. A word swallows the characters around it, so
+  // `end$$` is one word token and the terminator can sit anywhere inside it.
+  const customTerminatorAt = (t: SqlToken): number => {
+    if (t.kind === 'punct') return sql.startsWith(terminator, t.start) ? t.start : -1;
+    if (t.kind !== 'word') return -1;
+    const at = sql.indexOf(terminator, t.start);
+    return at >= 0 && at < t.end ? at : -1;
+  };
+
+  const tokens = scanSql(sql, dialect);
+  for (let n = 0; n < tokens.length; n++) {
+    const t = tokens[n];
+    if (t.start < skipTo) continue;
+    if (t.kind === 'directive') {
+      // The line is the client's, not a statement; one still open ends where it starts.
+      close(t.start);
+      terminator = /^delimiter[ \t]+(\S+)/i.exec(sql.slice(t.start, t.end))?.[1] ?? ';';
+      rawStart = t.end;
+      continue;
+    }
+    if (terminator === ';') {
+      if (t.kind === 'punct' && sql[t.start] === ';' && !inTriggerBody) close(t.end);
+      else record(t);
+      continue;
+    }
+    const at = customTerminatorAt(t);
+    if (at < 0) {
+      record(t);
+      continue;
+    }
+    // The part of a word before the terminator ends this statement; the part after starts the
+    // next, so it goes back through the loop as a word of its own.
+    if (at > t.start) record({ ...t, end: at, word: sql.slice(t.start, at).toUpperCase() });
+    skipTo = at + terminator.length;
+    close(skipTo);
+    if (skipTo < t.end) {
+      tokens[n] = { kind: 'word', start: skipTo, end: t.end, word: sql.slice(skipTo, t.end).toUpperCase() };
+      n--;
     }
   }
   close(sql.length);

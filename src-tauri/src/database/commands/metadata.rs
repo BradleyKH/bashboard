@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::super::{ConnectionRecord, SchemaNode, Session};
+use super::super::{ConnectionRecord, Engine, SchemaNode, Session};
 use super::auth::{self, OpenError};
 use super::state::DatabaseState;
 use crate::lock::LockExt;
@@ -110,7 +110,8 @@ impl DatabaseState {
         stored: impl FnOnce(&str) -> Option<String>,
         now: Instant,
     ) -> Result<Vec<SchemaNode>, String> {
-        let database = database.filter(|d| !d.trim().is_empty());
+        // MySQL's schema queries name the database in the path, so one session serves them all.
+        let database = database.filter(|d| !d.trim().is_empty() && record.engine != Engine::Mysql);
         let key: Key = (record.id.clone(), database.clone());
         if let Some(session) = self.metadata.take_current(&key, &record, now) {
             match session.schema(path) {

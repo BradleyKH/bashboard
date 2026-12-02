@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { Dialect } from './sqlDialect';
 import { classify, confirmationsFor, type ConfirmOptions } from './writeClassifier';
 
-const keywords = (sql: string, dialect: 'sqlite' | 'postgres' | 'sqlserver' = 'postgres') =>
+const keywords = (sql: string, dialect: Dialect = 'postgres') =>
   classify(sql, dialect).map((s) => s.keyword);
 
 const safe: ConfirmOptions = { prod: false, sqlServerReadOnly: false, confirmWrites: true };
@@ -218,5 +219,131 @@ describe('confirmationsFor', () => {
   it('returns the statement text so the dialog can name it', () => {
     const [c] = confirmationsFor('select 1; delete from t', 'postgres', safe);
     expect(c.statement.text).toBe('delete from t');
+  });
+});
+
+describe('MySQL', () => {
+  const my = (sql: string) => classify(sql, 'mysql');
+  const writes = (sql: string) => confirmationsFor(sql, 'mysql', prod).map((c) => c.statement.keyword);
+
+  it('counts each write keyword', () => {
+    const cases = [
+      'INSERT INTO t VALUES (1)',
+      'REPLACE INTO t VALUES (1)',
+      'UPDATE t SET a = 1',
+      'DELETE FROM t',
+      "LOAD DATA INFILE 'f' INTO TABLE t",
+      'CREATE TABLE t (a int)',
+      'ALTER TABLE t ADD b int',
+      'DROP TABLE t',
+      'TRUNCATE t',
+      'RENAME TABLE a TO b',
+      "GRANT SELECT ON *.* TO 'u'",
+      "REVOKE SELECT ON *.* FROM 'u'",
+      'CALL p()',
+      'HANDLER t OPEN',
+      'DO SLEEP(1)',
+      'LOCK TABLES t WRITE',
+    ];
+    for (const sql of cases) expect(writes(sql), sql).toEqual([sql.split(' ')[0]]);
+  });
+
+  it('leaves reads and harmless session statements alone', () => {
+    const reads = [
+      'SELECT 1',
+      'SHOW TABLES',
+      'DESCRIBE t',
+      'EXPLAIN SELECT 1',
+      'USE shop',
+      'SET NAMES utf8mb4',
+      'SET @a = 1',
+      'SET SESSION sql_mode = ""',
+      'START TRANSACTION',
+      'START TRANSACTION READ ONLY',
+      'BEGIN',
+      'COMMIT',
+      'UNLOCK TABLES',
+    ];
+    for (const sql of reads) expect(writes(sql), sql).toEqual([]);
+  });
+
+  it('flags SELECT into a file or a variable, past parentheses', () => {
+    expect(writes("SELECT * FROM t INTO OUTFILE '/tmp/x'")).toEqual(['SELECT']);
+    expect(writes("SELECT 1 INTO DUMPFILE '/tmp/x'")).toEqual(['SELECT']);
+    expect(writes('SELECT 1 INTO @v')).toEqual(['SELECT']);
+    expect(writes("(SELECT 1) UNION (SELECT 2) INTO OUTFILE '/tmp/x'")).toEqual(['SELECT']);
+    expect(writes('SELECT a FROM (SELECT 1 AS a) x')).toEqual([]);
+  });
+
+  it('reads past a WITH clause to the write behind it', () => {
+    expect(my('WITH a AS (SELECT 1 AS id) DELETE FROM t WHERE id IN (SELECT id FROM a)')[0].keyword).toBe('DELETE');
+    expect(writes('WITH a AS (SELECT 1 AS id) UPDATE t SET b = 1')).toEqual(['UPDATE']);
+    expect(writes("WITH a AS (SELECT 1) SELECT * FROM a INTO OUTFILE '/tmp/x'")).toEqual(['SELECT']);
+    expect(writes('WITH a AS (SELECT 1) SELECT * FROM a')).toEqual([]);
+  });
+
+  it('is not fooled by a # comment, a backtick name, or a backslash-escaped quote', () => {
+    expect(writes('# drop table t\nselect 1')).toEqual([]);
+    expect(writes('select 1; # drop table t;\nselect 2')).toEqual([]);
+    expect(writes('select `drop;delete` from t')).toEqual([]);
+    expect(writes(String.raw`select 'it\'s; drop table t'`)).toEqual([]);
+    expect(writes("select 'a''; drop table t'")).toEqual([]);
+    expect(writes('select 1; -- drop table t\n; delete from t')).toEqual(['DELETE']);
+  });
+
+  it('sees a write inside an executable comment', () => {
+    expect(writes('/*!50000 DROP TABLE t */')).toEqual(['DROP']);
+    expect(writes('select 1; /*!40101 SET NAMES utf8 */; /*M!100100 DELETE FROM t */')).toEqual(['DELETE']);
+    expect(writes('/* DROP TABLE t */ select 1')).toEqual([]);
+  });
+
+  it('classifies the statements of a DELIMITER block', () => {
+    const sql =
+      'DELIMITER //\nCREATE PROCEDURE p()\nBEGIN\n  DELETE FROM t;\n  SELECT 1;\nEND//\nDELIMITER ;\nSELECT 2;';
+    expect(my(sql).map((s) => s.keyword)).toEqual(['CREATE', 'SELECT']);
+    expect(my(sql)[0].text.endsWith('END')).toBe(true);
+  });
+
+  it('flags the statements that could lift read-only', () => {
+    const lifts = [
+      'SET transaction_read_only = 0',
+      'SET tx_read_only = OFF',
+      'SET SESSION transaction_read_only = 0',
+      'SET GLOBAL transaction_read_only = 0',
+      'SET GLOBAL tx_read_only = 0',
+      'SET PERSIST transaction_read_only = 0',
+      'SET @@transaction_read_only = 0',
+      'SET @@session.tx_read_only = 0',
+      'SET @@GLOBAL.transaction_read_only = 0',
+      'SET @x = 1, @@session.tx_read_only = 0',
+      'SET TRANSACTION READ WRITE',
+      'SET SESSION TRANSACTION READ WRITE',
+      'SET GLOBAL TRANSACTION READ WRITE',
+      'SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE',
+      'SET SESSION TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+      'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE',
+      'SET GLOBAL TRANSACTION READ ONLY',
+      'START TRANSACTION READ WRITE',
+      'start transaction with consistent snapshot, read write',
+    ];
+    for (const sql of lifts) {
+      expect(my(sql)[0].liftsReadOnly, sql).toBe(true);
+      expect(writes(sql), sql).toEqual([sql.split(' ')[0].toUpperCase()]);
+    }
+  });
+
+  it('applies the confirmation reasons like any other engine', () => {
+    const sql = 'delete from t; drop table u; truncate v; load data infile "f" into table t';
+    const reasons = confirmationsFor(sql, 'mysql', safe).map((c) => [c.statement.keyword, c.reason]);
+    expect(reasons).toEqual([
+      ['DELETE', 'no-where'],
+      ['DROP', 'destructive'],
+      ['TRUNCATE', 'destructive'],
+    ]);
+  });
+
+  it('does not use the MySQL-only writes on other engines', () => {
+    expect(confirmationsFor('lock table t', 'postgres', prod)).toEqual([]);
+    expect(confirmationsFor('set tx_read_only = 0', 'postgres', prod)).toEqual([]);
   });
 });

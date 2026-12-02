@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::super::{sqlserver, Auth, ConnectionRecord, Credential, Engine, Secret};
+use super::super::{mysql, sqlserver, Auth, ConnectionRecord, Credential, Engine, Secret};
 
 /// The exact error of a connect that needs a password it does not have.
 pub const NEEDS_PASSWORD: &str = "bashboard:needs-password";
@@ -87,12 +87,14 @@ impl AuthSource {
 }
 
 /// Whether a connect error is the server rejecting the login, by the engine's code: Postgres
-/// ends its connect errors with the SQLSTATE in parentheses, SQL Server with its error number.
+/// ends its connect errors with the SQLSTATE in parentheses, SQL Server and MySQL with their error
+/// number.
 pub fn is_auth_failure(engine: Engine, error: &str) -> bool {
     match engine {
         Engine::Postgres => error.ends_with("(28P01)") || error.ends_with("(28000)"),
         Engine::Sqlserver => sqlserver::is_auth_failure(error),
-        Engine::Sqlite | Engine::Mysql => false,
+        Engine::Mysql => mysql::is_auth_failure(error),
+        Engine::Sqlite => false,
     }
 }
 

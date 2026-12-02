@@ -6,6 +6,7 @@ pub mod commands;
 pub mod conn_string;
 pub mod export;
 pub mod history;
+mod mysql;
 mod postgres;
 pub mod repo_scan;
 mod sqlite;
@@ -83,8 +84,8 @@ pub trait Session: Send + Sync {
     /// the run has no such result.
     fn result_snapshot(&self, result_index: usize) -> Option<ResultSnapshot>;
 
-    /// Moves the session to another database on the same server. Only SQL Server can (`USE`);
-    /// the others return an error and the commands reconnect instead.
+    /// Moves the session to another database on the same server. SQL Server and MySQL run `USE`;
+    /// PostgreSQL returns an error and the commands reconnect instead, and SQLite has none.
     fn switch_database(&self, name: &str) -> Result<(), String>;
 
     /// Closes the connection. Dropping the session does the same.
@@ -103,6 +104,6 @@ pub fn open_session(
         Engine::Sqlite => Ok(Box::new(sqlite::SqliteSession::open(connection)?)),
         Engine::Postgres => postgres::open(connection, credential, database),
         Engine::Sqlserver => sqlserver::open(connection, credential, database),
-        Engine::Mysql => Err("This database engine is not supported yet.".into()),
+        Engine::Mysql => mysql::open(connection, credential, database),
     }
 }

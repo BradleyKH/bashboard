@@ -3,6 +3,11 @@
 //! from src/sqlDialect.ts, so the page and the core count the same statements as writes. Like the
 //! page's, it is a seatbelt that reads each statement's first keyword, not a parser. Offsets here
 //! are bytes into the script, where the page's are UTF-16 code units.
+//!
+//! MySQL and MariaDB are lexed as the server does: `#` and `-- ` comments, backslash escapes in
+//! `'` and `"` strings, backtick names, `/*! ... */` executable comments read as code, and
+//! `DELIMITER` lines that change the terminator. `scan_sql` and `split_statements` hold all of
+//! that, so a later script splitter can use their spans as they are.
 
 use super::Engine;
 
@@ -11,13 +16,15 @@ enum Dialect {
     Sqlite,
     Postgres,
     Sqlserver,
+    Mysql,
 }
 
 fn dialect_for(engine: Engine) -> Dialect {
     match engine {
         Engine::Postgres => Dialect::Postgres,
         Engine::Sqlserver => Dialect::Sqlserver,
-        Engine::Sqlite | Engine::Mysql => Dialect::Sqlite,
+        Engine::Mysql => Dialect::Mysql,
+        Engine::Sqlite => Dialect::Sqlite,
     }
 }
 
@@ -34,6 +41,10 @@ pub struct ClassifiedStatement {
     pub has_where: bool,
     /// A `SELECT` with a top-level `INTO`, which creates a table.
     pub select_into: bool,
+    /// A MySQL statement that can lift the session's read-only mode: a `SET` of
+    /// `transaction_read_only` or `tx_read_only`, a `SET [scope] TRANSACTION`, or `START
+    /// TRANSACTION READ WRITE`. Counts as a write, like Postgres's `set_config` does for agents.
+    pub session_control: bool,
 }
 
 const WRITES: &[&str] = &[
@@ -41,19 +52,36 @@ const WRITES: &[&str] = &[
     "TRUNCATE", "RENAME", "COMMENT", "GRANT", "REVOKE", "DENY", "EXEC", "EXECUTE", "CALL", "DO",
     "COPY", "BULK", "VACUUM", "REINDEX", "CLUSTER", "REFRESH", "ATTACH", "DETACH",
 ];
+// MySQL's writes beyond that list.
+const MYSQL_WRITES: &[&str] = &["LOAD", "HANDLER", "LOCK"];
 const CTE_BODY: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "VALUES"];
 // The keywords that make a CTE body data-modifying (Postgres runs them even when the main
 // statement only selects from the result).
 const CTE_WRITES: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE"];
 
 /// Whether the statement writes, by the page's rule (`isWrite` in writeClassifier.ts).
-pub fn is_write(statement: &ClassifiedStatement) -> bool {
-    WRITES.contains(&statement.keyword.as_str()) || statement.select_into
+fn is_write(statement: &ClassifiedStatement, dialect: Dialect) -> bool {
+    let keyword = statement.keyword.as_str();
+    WRITES.contains(&keyword)
+        || statement.select_into
+        || statement.session_control
+        || (dialect == Dialect::Mysql && MYSQL_WRITES.contains(&keyword))
 }
 
 /// Whether any statement of the script writes.
 pub fn has_write(sql: &str, engine: Engine) -> bool {
-    classify(sql, engine).iter().any(is_write)
+    let dialect = dialect_for(engine);
+    classify(sql, engine).iter().any(|s| is_write(s, dialect))
+}
+
+/// The byte range of each MySQL statement of the script that holds code, for the engine to send:
+/// from the statement's first token (a leading comment counts) to the end of its last, so the
+/// terminator and `DELIMITER` lines are left out and a `/*! ... */` keeps its closing `*/`.
+pub(crate) fn mysql_statement_spans(sql: &str) -> Vec<(usize, usize)> {
+    split_statements(sql, Dialect::Mysql)
+        .into_iter()
+        .map(|span| (span.start, span.end))
+        .collect()
 }
 
 /// Each statement of the script with its first keyword and shape.
@@ -62,7 +90,14 @@ pub fn classify(sql: &str, engine: Engine) -> Vec<ClassifiedStatement> {
     let mut out = Vec::new();
     if dialect != Dialect::Sqlserver {
         for span in split_statements(sql, dialect) {
-            out.push(classify_span(sql, &span.tokens, span.start, span.end, 0));
+            out.push(classify_span(
+                sql,
+                &span.tokens,
+                span.start,
+                span.end,
+                0,
+                dialect,
+            ));
         }
         return out;
     }
@@ -70,7 +105,7 @@ pub fn classify(sql: &str, engine: Engine) -> Vec<ClassifiedStatement> {
         for span in split_statements(text, Dialect::Sqlserver) {
             for tokens in split_at_write_keywords(text, span.tokens) {
                 let (start, end) = (tokens[0].start, tokens[tokens.len() - 1].end);
-                out.push(classify_span(text, &tokens, start, end, offset));
+                out.push(classify_span(text, &tokens, start, end, offset, dialect));
             }
         }
     }
@@ -144,6 +179,7 @@ fn classify_span(
     start: usize,
     end: usize,
     offset: usize,
+    dialect: Dialect,
 ) -> ClassifiedStatement {
     let with_list = tokens.first().is_some_and(|t| t.is_word("WITH"));
     let at = if with_list {
@@ -163,6 +199,16 @@ fn classify_span(
             select_into = true;
         }
     }
+    let mysql = dialect == Dialect::Mysql;
+    // A file target writes at any depth, as in `(SELECT ... INTO OUTFILE 'f')`.
+    if mysql
+        && tokens
+            .windows(2)
+            .any(|w| w[0].is_word("INTO") && (w[1].is_word("OUTFILE") || w[1].is_word("DUMPFILE")))
+    {
+        select_into = true;
+    }
+    let session_control = mysql && is_session_control(sql, tokens, &keyword);
     let mut has_where = where_at(sql, tokens, at);
     if with_list && !WRITES.contains(&keyword.as_str()) && !select_into {
         // A read over a CTE that writes reports the CTE's write, preferring an unfiltered UPDATE
@@ -187,6 +233,42 @@ fn classify_span(
         start: start + offset,
         has_where,
         select_into,
+        session_control,
+    }
+}
+
+const SET_SCOPES: &[&str] = &["GLOBAL", "SESSION", "LOCAL", "PERSIST", "PERSIST_ONLY"];
+const READ_ONLY_VARS: &[&str] = &["TRANSACTION_READ_ONLY", "TX_READ_ONLY"];
+
+/// Whether a MySQL statement can switch off the read-only session mode set at connect. A `SET`
+/// naming either variable in any form (`@@session.tx_read_only`, a backticked name, one of
+/// several assignments) counts, and so does any `SET [scope] TRANSACTION`, which includes `READ
+/// WRITE` for the next or every transaction. Isolation-level changes are refused with them, since
+/// telling the two apart is not worth a mistake.
+fn is_session_control(sql: &str, tokens: &[Token], keyword: &str) -> bool {
+    let names_read_only = |t: &Token| {
+        let name = match t.kind {
+            Kind::Word => t.word.clone(),
+            Kind::Ident => sql[t.start..t.end].trim_matches('`').to_ascii_uppercase(),
+            _ => return false,
+        };
+        READ_ONLY_VARS.contains(&name.as_str())
+    };
+    match keyword {
+        "SET" => tokens.iter().enumerate().any(|(i, t)| {
+            names_read_only(t)
+                || (t.is_word("TRANSACTION")
+                    && i > 0
+                    && (tokens[i - 1].is_word("SET")
+                        || (tokens[i - 1].kind == Kind::Word
+                            && SET_SCOPES.contains(&tokens[i - 1].word.as_str()))
+                        || (tokens[i - 1].kind == Kind::Punct
+                            && sql.as_bytes()[tokens[i - 1].start] == b',')))
+        }),
+        "START" => tokens
+            .windows(2)
+            .any(|w| w[0].is_word("READ") && w[1].is_word("WRITE")),
+        _ => false,
     }
 }
 
@@ -255,6 +337,10 @@ enum Kind {
     Ident,
     Comment,
     Punct,
+    /// A MySQL statement terminator, whatever `DELIMITER` has set (`;` to begin with).
+    Delim,
+    /// A MySQL `DELIMITER` line, a client command rather than SQL.
+    Directive,
 }
 
 #[derive(Debug, Clone)]
@@ -335,10 +421,34 @@ fn dollar_quote_at(sql: &str, i: usize) -> Option<usize> {
     None
 }
 
+/// A `DELIMITER` line whose word spans `from..to`: where the line ends and the new terminator.
+/// The client takes the first word after the command and refuses one holding a backslash; it
+/// only reads the command at the start of a line.
+fn delimiter_line(sql: &str, from: usize, to: usize) -> Option<(usize, Vec<u8>)> {
+    if !sql[from..to].eq_ignore_ascii_case("delimiter") {
+        return None;
+    }
+    let line_start = sql[..from].rfind('\n').map_or(0, |p| p + 1);
+    if !sql[line_start..from].trim().is_empty() {
+        return None;
+    }
+    let line_end = sql[to..].find('\n').map_or(sql.len(), |p| to + p);
+    let rest = &sql[to..line_end];
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let arg = rest.split_whitespace().next()?;
+    (!arg.contains('\\')).then(|| (line_end, arg.as_bytes().to_vec()))
+}
+
 fn scan_sql(sql: &str, dialect: Dialect) -> Vec<Token> {
     let b = sql.as_bytes();
     let mut out = Vec::new();
-    let nested = dialect != Dialect::Sqlite;
+    let mysql = dialect == Dialect::Mysql;
+    let nested = !matches!(dialect, Dialect::Sqlite | Dialect::Mysql);
+    let mut delimiter: Vec<u8> = b";".to_vec();
+    // Inside a `/*! ... */` comment, whose text the server runs.
+    let mut executable = false;
     let mut i = 0;
     while i < b.len() {
         let ch = b[i];
@@ -346,10 +456,38 @@ fn scan_sql(sql: &str, dialect: Dialect) -> Vec<Token> {
         let c = sql[i..].chars().next().unwrap_or('\0');
         if c.is_whitespace() {
             i += c.len_utf8();
-        } else if ch == b'-' && next == Some(b'-') {
+        } else if mysql && executable && ch == b'*' && next == Some(b'/') {
+            executable = false;
+            out.push(Token::new(Kind::Comment, i, i + 2));
+            i += 2;
+        } else if mysql && b[i..].starts_with(&delimiter) {
+            // Checked before comments, as the mysql client does.
+            let end = i + delimiter.len();
+            out.push(Token::new(Kind::Delim, i, end));
+            i = end;
+        } else if (ch == b'-'
+            && next == Some(b'-')
+            && (!mysql
+                || b.get(i + 2)
+                    .is_none_or(|c| c.is_ascii_whitespace() || c.is_ascii_control())))
+            || (mysql && ch == b'#')
+        {
             let end = sql[i..].find('\n').map_or(b.len(), |p| i + p);
             out.push(Token::new(Kind::Comment, i, end));
             i = end;
+        } else if mysql
+            && ch == b'/'
+            && next == Some(b'*')
+            && (b.get(i + 2) == Some(&b'!') || b[i + 2..].starts_with(b"M!"))
+        {
+            // The marker and an optional version number are dropped; the rest is code.
+            let mut j = i + if b[i + 2] == b'!' { 3 } else { 4 };
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            executable = true;
+            out.push(Token::new(Kind::Comment, i, j));
+            i = j;
         } else if ch == b'/' && next == Some(b'*') {
             let mut depth = 1;
             let mut j = i + 2;
@@ -367,15 +505,18 @@ fn scan_sql(sql: &str, dialect: Dialect) -> Vec<Token> {
             let end = j.min(b.len());
             out.push(Token::new(Kind::Comment, i, end));
             i = end;
-        } else if ch == b'\'' {
-            let end = end_of_quoted(b, i, b'\'', false);
+        } else if ch == b'\'' || (mysql && ch == b'"') {
+            // MySQL strings take backslash escapes (unless NO_BACKSLASH_ESCAPES, which this
+            // seatbelt does not model), and `"` quotes a string rather than a name.
+            let end = end_of_quoted(b, i, ch, mysql);
             out.push(Token::new(Kind::Str, i, end));
             i = end;
-        } else if ch == b'"' || (ch == b'`' && dialect == Dialect::Sqlite) {
+        } else if ch == b'"' || (ch == b'`' && matches!(dialect, Dialect::Sqlite | Dialect::Mysql))
+        {
             let end = end_of_quoted(b, i, ch, false);
             out.push(Token::new(Kind::Ident, i, end));
             i = end;
-        } else if ch == b'[' && dialect != Dialect::Postgres {
+        } else if ch == b'[' && !matches!(dialect, Dialect::Postgres | Dialect::Mysql) {
             let mut j = i + 1;
             while j < b.len() {
                 if b[j] == b']' {
@@ -399,10 +540,16 @@ fn scan_sql(sql: &str, dialect: Dialect) -> Vec<Token> {
             i = end;
         } else if is_word_start(ch) {
             let mut j = i + 1;
-            while j < b.len() && is_word_part(b[j]) {
+            // A MySQL word ends where the delimiter starts, so `END$$` is `END` and a `$$`, not
+            // one word that swallows the terminator (`$` is a word character).
+            while j < b.len() && is_word_part(b[j]) && !(mysql && b[j..].starts_with(&delimiter)) {
                 j += 1;
             }
-            if dialect == Dialect::Postgres
+            if let Some((end, arg)) = mysql.then(|| delimiter_line(sql, i, j)).flatten() {
+                delimiter = arg;
+                out.push(Token::new(Kind::Directive, i, end));
+                i = end;
+            } else if dialect == Dialect::Postgres
                 && j - i == 1
                 && (ch == b'e' || ch == b'E')
                 && b.get(j) == Some(&b'\'')
@@ -467,8 +614,14 @@ fn split_statements(sql: &str, dialect: Dialect) -> Vec<Span> {
     let scanned = scan_sql(sql, dialect);
     let n = scanned.len();
     for (idx, t) in scanned.into_iter().enumerate() {
-        let is_semi = t.kind == Kind::Punct && sql.as_bytes()[t.start] == b';';
-        if !(is_semi && !in_trigger_body) {
+        // A MySQL script's terminators are `Delim` tokens, so a `;` inside a procedure body
+        // under another delimiter is ordinary text.
+        let is_semi = t.kind == Kind::Delim
+            || (t.kind == Kind::Punct
+                && dialect != Dialect::Mysql
+                && sql.as_bytes()[t.start] == b';');
+        let is_directive = t.kind == Kind::Directive;
+        if !is_directive && !(is_semi && !in_trigger_body) {
             if first.is_none() {
                 first = Some(t.start);
             }
@@ -495,7 +648,9 @@ fn split_statements(sql: &str, dialect: Dialect) -> Vec<Span> {
                 code.push(t);
             }
         }
-        if (is_semi && !in_trigger_body) || idx + 1 == n {
+        // A `DELIMITER` line ends any statement pending before it, so it cannot glue two scripts
+        // into one statement the classifier would read by its first keyword alone.
+        if is_directive || (is_semi && !in_trigger_body) || idx + 1 == n {
             if !code.is_empty() {
                 spans.push(Span {
                     start: first.unwrap_or(0),
@@ -808,7 +963,7 @@ mod tests {
                    call p(); copy t from stdin; select a into n from t";
         let writes: Vec<String> = classify(sql, Engine::Postgres)
             .into_iter()
-            .filter(is_write)
+            .filter(|s| is_write(s, Dialect::Postgres))
             .map(|s| s.keyword)
             .collect();
         assert_eq!(
@@ -841,5 +996,257 @@ mod tests {
         ));
         assert!(!has_write("", Engine::Postgres));
         assert!(!has_write("-- only a comment", Engine::Sqlserver));
+    }
+
+    fn my(sql: &str) -> Vec<String> {
+        keywords(sql, Engine::Mysql)
+    }
+
+    fn my_writes(sql: &str) -> bool {
+        has_write(sql, Engine::Mysql)
+    }
+
+    #[test]
+    fn mysql_reads_pass_and_each_write_keyword_is_caught() {
+        for read in [
+            "select 1",
+            "show tables; describe t; explain select 1; use db",
+            "with c as (select 1) select * from c",
+            "set @a = 1; set names utf8mb4; set autocommit = 1",
+            "set session sql_mode = ''; set @@session.time_zone = '+00:00'",
+            "start transaction read only; commit",
+            "select 'transaction_read_only'",
+            "select 1 as tx_read_only",
+        ] {
+            assert!(!my_writes(read), "{read}");
+        }
+        for write in [
+            "insert into t values (1)",
+            "replace into t values (1)",
+            "update t set a = 1",
+            "delete from t",
+            "load data infile 'f' into table t",
+            "create table t (a int)",
+            "alter table t add b int",
+            "drop table t",
+            "truncate t",
+            "rename table a to b",
+            "grant select on t to u",
+            "revoke select on t from u",
+            "call p()",
+            "handler t open",
+            "do sleep(1)",
+            "lock tables t write",
+            "execute s",
+        ] {
+            assert!(my_writes(write), "{write}");
+        }
+    }
+
+    #[test]
+    fn mysql_select_into_a_file_or_variable_is_a_write() {
+        assert!(my_writes("select * from t into outfile '/tmp/x'"));
+        assert!(my_writes("select a from t into dumpfile '/tmp/x'"));
+        assert!(my_writes("select a into @v from t"));
+        assert!(my_writes(
+            "with c as (select 1) select * from c into outfile 'f'"
+        ));
+        assert!(my_writes("(select 1 into outfile 'f')"));
+        assert!(!my_writes("select 'into outfile' as a, `into` from t"));
+        assert!(!my_writes("select (select 1) from t"));
+    }
+
+    #[test]
+    fn mysql_session_control_that_can_lift_read_only_is_flagged() {
+        for sql in [
+            "set session transaction_read_only = 0",
+            "SET SESSION TX_READ_ONLY=OFF",
+            "set @@session.transaction_read_only = 0",
+            "set @@tx_read_only = false",
+            "set @@global.tx_read_only = 0",
+            "set global transaction_read_only = 0",
+            "set persist transaction_read_only = 0",
+            "set transaction_read_only = 0",
+            "set `transaction_read_only` = 0",
+            "set @@session.`tx_read_only` = 0",
+            "set @a = 1, @@session.transaction_read_only = 0",
+            "set transaction read write",
+            "set session transaction read write",
+            "set session transaction read only",
+            "set global transaction read write",
+            "start transaction read write",
+            "START TRANSACTION READ WRITE, WITH CONSISTENT SNAPSHOT",
+            "select 1; set session transaction read write",
+            "/*!50000 set session transaction_read_only = 0 */",
+        ] {
+            let s = classify(sql, Engine::Mysql);
+            assert!(s.iter().any(|x| x.session_control), "{sql}");
+            assert!(my_writes(sql), "{sql}");
+        }
+        // Other dialects do not read these forms as writes.
+        assert!(!has_write(
+            "set transaction_read_only = 0",
+            Engine::Postgres
+        ));
+        assert!(!has_write(
+            "start transaction read write",
+            Engine::Sqlserver
+        ));
+    }
+
+    #[test]
+    fn mysql_hash_and_dash_comments_hide_text_to_the_end_of_the_line() {
+        assert!(!my_writes("# drop table t"));
+        assert!(!my_writes("select 1 # delete from t"));
+        assert!(!my_writes("-- drop table t\nselect 1"));
+        assert!(!my_writes("--\tdrop table t"));
+        assert_eq!(my("# drop table t\ndrop table t"), ["DROP"]);
+        assert_eq!(my("select 1 # x;\n; delete from t"), ["SELECT", "DELETE"]);
+        // `--` with no space after is two minus signs, so the rest is code.
+        assert_eq!(my("select 1--1; drop table t"), ["SELECT", "DROP"]);
+        assert_eq!(my("select 1 --drop table t"), ["SELECT"]);
+    }
+
+    #[test]
+    fn mysql_block_comments_do_not_nest_and_executable_ones_are_code() {
+        assert!(!my_writes("/* drop table t */ select 1"));
+        assert!(!my_writes("/*+ index(t i) */ select 1"));
+        // Not nested: the first `*/` ends it, so what follows is code.
+        assert_eq!(
+            my("select 1 /* a /* b */ ; drop table t */"),
+            ["SELECT", "DROP"]
+        );
+        assert_eq!(my("/*!50000 drop table t */"), ["DROP"]);
+        assert_eq!(my("/*! drop table t */"), ["DROP"]);
+        assert_eq!(my("/*M!100100 drop table t */"), ["DROP"]);
+        assert_eq!(
+            my("select 1 /*!50000 ; drop table t */"),
+            ["SELECT", "DROP"]
+        );
+        assert!(!my_writes("select /*!40101 1 */, '/*!drop*/'"));
+    }
+
+    #[test]
+    fn mysql_strings_take_backslash_escapes_and_doubled_quotes() {
+        assert_eq!(
+            my(r"select 'it\'s; drop table t'; select 2"),
+            ["SELECT", "SELECT"]
+        );
+        assert_eq!(
+            my("select 'it''s; drop table t'; select 2"),
+            ["SELECT", "SELECT"]
+        );
+        assert_eq!(
+            my(r#"select "a\"b; drop table t"; select 2"#),
+            ["SELECT", "SELECT"]
+        );
+        assert_eq!(
+            my(r#"select "a""b; drop table t"; select 2"#),
+            ["SELECT", "SELECT"]
+        );
+        assert_eq!(my(r"select '\\'; drop table t"), ["SELECT", "DROP"]);
+        assert_eq!(my("select 'a' 'b'; delete from t"), ["SELECT", "DELETE"]);
+        // A double-quoted run is a string, so its text is not a name or a keyword.
+        assert!(!my_writes(r#"select "delete from t""#));
+    }
+
+    #[test]
+    fn mysql_backtick_names_hold_semicolons_and_doubled_backticks() {
+        assert_eq!(
+            my("select * from `a;b`; delete from t"),
+            ["SELECT", "DELETE"]
+        );
+        assert_eq!(
+            my("select * from `a``;drop table t`; select 2"),
+            ["SELECT", "SELECT"]
+        );
+        assert_eq!(my("select `drop`, `delete` from t"), ["SELECT"]);
+        assert_eq!(my("select 1 as `it's`; drop table t"), ["SELECT", "DROP"]);
+        // Brackets are not a quote in MySQL.
+        assert_eq!(my("select a[1]; drop table t"), ["SELECT", "DROP"]);
+    }
+
+    #[test]
+    fn mysql_delimiter_lines_change_the_terminator() {
+        let sql = "select 1;\nDELIMITER //\nCREATE PROCEDURE p()\nBEGIN\n  select 1;\n  delete from t;\nEND//\nDELIMITER ;\nselect 2;";
+        let s = classify(sql, Engine::Mysql);
+        assert_eq!(
+            s.iter().map(|x| x.keyword.as_str()).collect::<Vec<_>>(),
+            ["SELECT", "CREATE", "SELECT"]
+        );
+        assert_eq!(s[1].start, sql.find("CREATE").unwrap());
+        assert!(s[1].text.ends_with("END"));
+        assert!(my_writes(sql));
+        // Back to `;` after the block, and `;` inside the body did not split it.
+        assert_eq!(
+            my("delimiter $$\nselect 1; select 2$$\ndelimiter ;\ndrop table t;"),
+            ["SELECT", "DROP"]
+        );
+        assert_eq!(
+            my("DELIMITER ;;\nselect 1;; delete from t;;"),
+            ["SELECT", "DELETE"]
+        );
+        // The word has to start a line and be followed by an argument.
+        assert_eq!(
+            my("select 1 delimiter //\n; drop table t"),
+            ["SELECT", "DROP"]
+        );
+        assert_eq!(my("delimiters x; drop table t"), ["DELIMITERS", "DROP"]);
+        assert_eq!(my("delimiter\n; drop table t"), ["DELIMITER", "DROP"]);
+        // A delimiter does not apply inside a string or comment.
+        assert_eq!(
+            my("delimiter //\nselect '//' // delete from t//"),
+            ["SELECT", "DELETE"]
+        );
+        assert_eq!(
+            my("delimiter //\nselect 1 /* // */ // drop table t//"),
+            ["SELECT", "DROP"]
+        );
+        // A pending statement ends at a `DELIMITER` line.
+        assert_eq!(
+            my("select 1\ndelimiter //\ndrop table t//"),
+            ["SELECT", "DROP"]
+        );
+        // A backslash cannot be in a delimiter, as in the client, so the line stays SQL.
+        assert_eq!(
+            my("delimiter \\\\\nselect 1; drop table t"),
+            ["DELIMITER", "DROP"]
+        );
+    }
+
+    #[test]
+    fn mysql_delimiter_ends_a_word_it_touches() {
+        let sql = "delimiter $$\nCREATE PROCEDURE p() BEGIN select 1; END$$\ndelimiter ;\nselect 2$$ 3;";
+        let spans = mysql_statement_spans(sql);
+        let texts: Vec<&str> = spans.iter().map(|&(s, e)| &sql[s..e]).collect();
+        assert_eq!(texts[0], "CREATE PROCEDURE p() BEGIN select 1; END");
+        assert_eq!(texts[1], "select 2$$ 3");
+    }
+
+    #[test]
+    fn mysql_reads_a_write_behind_a_with_clause() {
+        assert_eq!(
+            my("with c as (select 1) delete from t where a in (select * from c)"),
+            ["DELETE"]
+        );
+        assert_eq!(
+            my("with recursive r(n) as (select 1 union all select n + 1 from r where n < 3) update t join r on t.a = r.n set t.b = 1"),
+            ["UPDATE"]
+        );
+        assert!(my_writes(
+            "with c as (select 1) insert into t select * from c"
+        ));
+        assert!(!my_writes("with c as (select 'delete') select * from c"));
+    }
+
+    #[test]
+    fn mysql_keeps_offsets_and_where() {
+        let sql = "select 'é' # é\n; delete from t where a = 1; delete from u";
+        let s = classify(sql, Engine::Mysql);
+        assert_eq!(s[1].start, sql.find("delete from t").unwrap());
+        assert_eq!(
+            s.iter().map(|x| x.has_where).collect::<Vec<_>>(),
+            [false, true, false]
+        );
     }
 }

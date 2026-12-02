@@ -236,6 +236,45 @@ describe('refOf and insertText', () => {
   });
 });
 
+describe('MySQL tree paths', () => {
+  const shop = node(['shop'], 'database');
+  const t = node(['shop', 'Tables', 'order`s'], 'table');
+  const fn = node(['shop', 'Functions', 'total'], 'function');
+  const proc = node(['shop', 'Procedures', 'p'], 'procedure');
+  const col = node(['shop', 'Tables', 'order`s', 'id'], 'column');
+
+  it('takes the database as the qualifier', () => {
+    expect(refOf(t, 'mysql')).toEqual({ schema: 'shop', name: 'order`s' });
+    expect(refOf(fn, 'mysql')).toEqual({ schema: 'shop', name: 'total' });
+    expect(refOf(shop, 'mysql')).toBeNull();
+    expect(refOf(node(['Tables', 't'], 'table'), 'mysql')).toEqual({ schema: null, name: 't' });
+  });
+
+  it('inserts a backtick-quoted, database-qualified name', () => {
+    expect(insertText(t, 'mysql')).toBe('`shop`.`order``s`');
+    expect(insertText(proc, 'mysql')).toBe('`shop`.`p`');
+    expect(insertText(col, 'mysql')).toBe('`id`');
+    expect(insertText(node(['shop', 'Tables'], 'folder'), 'mysql')).toBeNull();
+  });
+
+  it('reads the database from the first segment', () => {
+    expect(databaseOf(t, 'mysql')).toBe('shop');
+    expect(databaseOf(shop, 'mysql')).toBe('shop');
+    expect(databaseOf(col, 'mysql')).toBe('shop');
+  });
+
+  it('completes the active database by bare name and others by database.table', () => {
+    const other = node(['crm', 'Tables', 'leads'], 'table');
+    const s = stateOf({
+      [pathKey(['shop', 'Tables'])]: [t],
+      [pathKey(['crm', 'Tables'])]: [other],
+      [pathKey(t.path)]: [col],
+    });
+    expect(loadedTables(s, 'mysql', 'shop')).toEqual({ 'order`s': ['id'] });
+    expect(loadedTables(s, 'mysql', null)).toEqual({ 'shop.order`s': ['id'], 'crm.leads': [] });
+  });
+});
+
 describe('databaseOf', () => {
   it('is the root segment on the server engines and null for SQLite', () => {
     expect(databaseOf(orders, 'postgres')).toBe('app');

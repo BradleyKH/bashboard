@@ -293,9 +293,9 @@ impl DatabaseState {
         }
     }
 
-    /// Moves a pane to another database on the same server. SQL Server runs `USE` on the
-    /// session, so its temp tables and settings stay, and reconnects only when that session is
-    /// gone; Postgres cannot switch a session, so it reconnects with the database as the override.
+    /// Moves a pane to another database on the same server. SQL Server and MySQL run `USE` on the
+    /// session, so its temp tables and settings stay, and reconnect only when that session cannot
+    /// run it; Postgres cannot switch a session, so it reconnects with the database as the override.
     pub fn use_database(&self, pane_id: &str, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
@@ -313,7 +313,7 @@ impl DatabaseState {
                 }
                 self.reopen(pane_id, Some(name.to_string())).map(|_| ())
             }
-            Engine::Sqlserver => match session.switch_database(name) {
+            Engine::Sqlserver | Engine::Mysql => match session.switch_database(name) {
                 Ok(()) => {
                     if let Some(pane) = self.inner.lock_or_recover().panes.get_mut(pane_id) {
                         pane.database = Some(name.to_string());
@@ -328,7 +328,7 @@ impl DatabaseState {
                 }
                 Err(error) => Err(error),
             },
-            Engine::Sqlite | Engine::Mysql => session.switch_database(name),
+            Engine::Sqlite => session.switch_database(name),
         }
     }
 

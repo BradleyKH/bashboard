@@ -56,11 +56,11 @@ export function databaseChoices(names: readonly string[], current: string | null
 
 /**
  * How picking another database takes effect: a Postgres connection serves one database, so the
- * pane reconnects; SQL Server runs `USE` on the open session; SQLite has nothing to pick.
+ * pane reconnects; SQL Server and MySQL run `USE` on the open session; SQLite has nothing to pick.
  */
 export function databaseSwitch(engine: Engine): 'reconnect' | 'use' | null {
   if (engine === 'postgres') return 'reconnect';
-  if (engine === 'sqlserver') return 'use';
+  if (engine === 'sqlserver' || engine === 'mysql') return 'use';
   return null;
 }
 

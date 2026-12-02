@@ -222,6 +222,10 @@ describe('authOptions', () => {
     expect(authOptions('postgres', 'windows')).not.toContain('integrated');
   });
 
+  it('offers MySQL a password, a token command, or no credential', () => {
+    expect(authOptions('mysql', 'windows')).toEqual(['password', 'tokenCommand', 'none']);
+  });
+
   it('gives SQLite no login', () => {
     expect(authOptions('sqlite', 'windows')).toEqual(['none']);
   });
@@ -299,6 +303,17 @@ describe('validateConnection', () => {
     const ss = { ...newServerConnection('sqlserver'), name: 's', host: 'db', auth: 'integrated' as const };
     expect(validateConnection(ss, 'linux').auth).toBeDefined();
     expect(validateConnection(pg({ auth: 'integrated' }), 'windows').auth).toBeDefined();
+  });
+
+  it('accepts MySQL password, token command, and none, and refuses Windows authentication', () => {
+    const my = (over: Partial<Connection> = {}): Connection =>
+      ({ ...newServerConnection('mysql'), name: 'my', host: 'db', user: 'root', ...over });
+    expect(my().port).toBe(3306);
+    expect(validateConnection(my(), 'windows')).toEqual({});
+    expect(validateConnection(my({ auth: 'none' }), 'windows')).toEqual({});
+    expect(validateConnection(my({ auth: 'tokenCommand', tokenCommand: ['aws'] }), 'windows')).toEqual({});
+    expect(validateConnection(my({ auth: 'tokenCommand', tokenCommand: ['aws'], user: '' }), 'windows').user).toBeDefined();
+    expect(validateConnection(my({ auth: 'integrated' }), 'windows').auth).toBeDefined();
   });
 
   it('requires a command, with a program first, for token auth', () => {

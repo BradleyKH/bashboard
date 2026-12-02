@@ -1,4 +1,4 @@
-//! `bb db query` on the core's side (docs/design/proposals/database-pane.md "Agent access"): one
+//! `bb db query` on the core's side (docs/design/database.md section 3.36, "Agent queries"): one
 //! script on a connection the user marked `agentAccess`, on a session of its own that is opened
 //! read-only and closed at the end. It goes through `DatabaseState`'s connect, run, and export,
 //! so credential resolution, error scrubbing, and the query timeout are the pane's own. The agent
@@ -25,6 +25,13 @@ use crate::settings::SettingsState;
 /// starts in (`SET default_transaction_read_only = off`, `BEGIN READ WRITE`) or end it.
 const PG_SESSION_KEYWORDS: &[&str] = &[
     "SET", "RESET", "BEGIN", "START", "COMMIT", "ROLLBACK", "END", "DO", "CALL",
+];
+
+/// The MySQL counterpart: `SET SESSION TRANSACTION READ WRITE` and `START TRANSACTION READ WRITE`
+/// lift the session's read-only mode, the rest end its transaction or run text the classifier
+/// cannot read (`PREPARE`, `EXECUTE`, `CALL`).
+const MYSQL_SESSION_KEYWORDS: &[&str] = &[
+    "SET", "START", "BEGIN", "COMMIT", "ROLLBACK", "CALL", "PREPARE", "EXECUTE",
 ];
 
 static NEXT_PANE: AtomicU64 = AtomicU64::new(1);
@@ -104,21 +111,26 @@ pub(super) fn find_connection(
 }
 
 /// Why a script may not run for an agent before any connection is made, if it may not. Only
-/// SQLite's read-only open is enforced by the engine; a Postgres script can switch its session's
-/// read-only default off, and SQL Server has no read-only mode at all, so both rely on the
-/// classifier.
+/// SQLite's read-only open is enforced by the engine; a Postgres or MySQL script can switch its
+/// session's read-only mode off, and SQL Server has no read-only mode at all, so all three rely
+/// on the classifier.
 pub(super) fn refusal(sql: &str, engine: Engine) -> Option<String> {
-    if !matches!(engine, Engine::Postgres | Engine::Sqlserver) {
+    if engine == Engine::Sqlite {
         return None;
     }
     if classify::has_write(sql, engine) {
         return Some("Agents can only read: this script has a statement that writes.".into());
     }
-    if engine == Engine::Postgres {
+    let session_keywords = match engine {
+        Engine::Postgres => PG_SESSION_KEYWORDS,
+        Engine::Mysql => MYSQL_SESSION_KEYWORDS,
+        _ => &[],
+    };
+    if !session_keywords.is_empty() {
         let statements = classify::classify(sql, engine);
         if let Some(s) = statements
             .iter()
-            .find(|s| PG_SESSION_KEYWORDS.contains(&s.keyword.as_str()))
+            .find(|s| session_keywords.contains(&s.keyword.as_str()))
         {
             return Some(format!(
                 "Agents can only read: {} statements are not allowed, since they can change the \
@@ -126,6 +138,8 @@ pub(super) fn refusal(sql: &str, engine: Engine) -> Option<String> {
                 s.keyword
             ));
         }
+    }
+    if engine == Engine::Postgres {
         let lower = sql.to_ascii_lowercase();
         if lower.contains("set_config") {
             return Some(
@@ -270,4 +284,70 @@ fn run_and_format(
         truncated,
         failed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mysql_refusal(sql: &str) -> Option<String> {
+        refusal(sql, Engine::Mysql)
+    }
+
+    #[test]
+    fn mysql_reads_are_allowed() {
+        for sql in [
+            "SELECT 1",
+            "select * from shop.orders where id = 3; SHOW TABLES",
+            "WITH t AS (SELECT 1) SELECT * FROM t",
+            "EXPLAIN SELECT 1",
+        ] {
+            assert_eq!(mysql_refusal(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_writes_are_refused() {
+        for sql in [
+            "INSERT INTO t VALUES (1)",
+            "SELECT 1; DELETE FROM t",
+            // A version comment executes its body on MySQL.
+            "/*!50000 DROP TABLE t */",
+        ] {
+            let reason = mysql_refusal(sql).unwrap_or_default();
+            assert!(
+                reason.contains("has a statement that writes"),
+                "{sql}: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_session_and_transaction_statements_are_refused() {
+        for (sql, keyword) in [
+            ("SET SESSION TRANSACTION READ WRITE", "SET"),
+            ("SELECT 1; SET SESSION transaction_read_only = 0", "SET"),
+            ("START TRANSACTION READ WRITE", "START"),
+            ("begin", "BEGIN"),
+            ("COMMIT", "COMMIT"),
+            ("ROLLBACK", "ROLLBACK"),
+            ("CALL purge_orders()", "CALL"),
+            ("PREPARE s FROM 'DELETE FROM t'", "PREPARE"),
+            ("EXECUTE s", "EXECUTE"),
+        ] {
+            let reason = mysql_refusal(sql).unwrap_or_default();
+            assert!(
+                reason.contains("Agents can only read")
+                    && (reason.contains(keyword) || reason.contains("writes")),
+                "{sql}: {reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_keywords_do_not_leak_to_other_engines() {
+        // `SET` is a Postgres session keyword too, but SQL Server and SQLite have no such list.
+        assert!(refusal("SET NOCOUNT ON", Engine::Sqlserver).is_none());
+        assert!(refusal("PREPARE x", Engine::Sqlite).is_none());
+    }
 }

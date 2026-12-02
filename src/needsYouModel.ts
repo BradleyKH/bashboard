@@ -254,6 +254,13 @@ export function stableKey(item: NeedsItem): string {
   return `${groupOf(item)}${FIELD}${hideKey(item)}`;
 }
 
+/**
+ * What makes a row new for its arrival glow: the stable key, plus a terminal's status, so a
+ * terminal that goes from waiting to finished arrives again.
+ */
+export const arrivalKey = (item: NeedsItem): string =>
+  item.kind === 'terminal' ? stableKey(item) + FIELD + item.status : stableKey(item);
+
 /** Non-terminal items now Blocked or Broken whose stable key was not among `prevKeys`. */
 export function enteredUrgent(prevKeys: ReadonlySet<string>, next: readonly NeedsItem[]): NeedsItem[] {
   return next.filter((item) => item.kind !== 'terminal' && groupOf(item) <= 1 && !prevKeys.has(stableKey(item)));

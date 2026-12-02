@@ -6,6 +6,7 @@ import {
   qualifiedName,
   quoteIdent,
   selectTopSql,
+  splitStatements,
   statementAt,
 } from './sqlDialect';
 
@@ -14,17 +15,20 @@ describe('quoting and browse queries', () => {
     expect(dialectFor('sqlite')).toBe('sqlite');
     expect(dialectFor('postgres')).toBe('postgres');
     expect(dialectFor('sqlserver')).toBe('sqlserver');
+    expect(dialectFor('mysql')).toBe('mysql');
   });
 
   it('doubles the closing quote character', () => {
     expect(quoteIdent('postgres', 'a"b')).toBe('"a""b"');
     expect(quoteIdent('sqlite', 'x')).toBe('"x"');
     expect(quoteIdent('sqlserver', 'a]b')).toBe('[a]]b]');
+    expect(quoteIdent('mysql', 'a`b')).toBe('`a``b`');
   });
 
   it('qualifies a path', () => {
     expect(qualifiedName('postgres', ['public', 'orders'])).toBe('"public"."orders"');
     expect(qualifiedName('sqlserver', ['dbo', 'orders'])).toBe('[dbo].[orders]');
+    expect(qualifiedName('mysql', ['shop', 'orders'])).toBe('`shop`.`orders`');
   });
 
   it('builds the top-rows and count queries', () => {
@@ -33,6 +37,8 @@ describe('quoting and browse queries', () => {
     expect(selectTopSql('sqlite', null, 't', 50)).toBe('SELECT * FROM "t" LIMIT 50');
     expect(countRowsSql('sqlserver', 'dbo', 't')).toBe('SELECT COUNT_BIG(*) FROM [dbo].[t]');
     expect(countRowsSql('postgres', 's', 't')).toBe('SELECT COUNT(*) FROM "s"."t"');
+    expect(selectTopSql('mysql', 'shop', 'orders', 1000)).toBe('SELECT * FROM `shop`.`orders` LIMIT 1000');
+    expect(countRowsSql('mysql', 'shop', 'orders')).toBe('SELECT COUNT(*) FROM `shop`.`orders`');
   });
 });
 
@@ -139,6 +145,99 @@ describe('statementAt (Postgres)', () => {
 
   it('treats a bracket as array syntax, not a quote', () => {
     expect(statementAt('select a[1]; select 2', 3, 'postgres')?.text).toBe('select a[1]');
+  });
+});
+
+describe('statementAt (MySQL)', () => {
+  const at = (sql: string, cursor = 3) => statementAt(sql, cursor, 'mysql')?.text;
+  const all = (sql: string) => splitStatements(sql, 'mysql').map((s) => sql.slice(s.start, s.end));
+
+  it('keeps a semicolon inside a backtick identifier, with doubled backticks as an escape', () => {
+    expect(at('select `a;b` from t; select 2')).toBe('select `a;b` from t');
+    expect(at('select `a``;b` from t; select 2')).toBe('select `a``;b` from t');
+  });
+
+  it('hides a statement behind a # comment', () => {
+    // The comment travels with the statement after it, which is all the server sees of it.
+    expect(all('select 1; # drop table t;\nselect 2')).toEqual(['select 1', '# drop table t;\nselect 2']);
+    expect(splitStatements('select 1; # drop table t;\nselect 2', 'mysql').map((s) => s.tokens.length)).toEqual([2, 2]);
+    expect(all('# drop table t\nselect 2')).toEqual(['# drop table t\nselect 2']);
+  });
+
+  it('reads -- as a comment only when whitespace follows', () => {
+    expect(splitStatements('select 1; -- drop table t;\nselect 2', 'mysql').map((s) => s.tokens.length)).toEqual([2, 2]);
+    expect(splitStatements('select 1;--\nselect 2', 'mysql').map((s) => s.tokens.length)).toEqual([2, 2]);
+    expect(all('select 1--1; select 2')).toEqual(['select 1--1', 'select 2']);
+    expect(splitStatements('select 5 --', 'mysql')[0].tokens.map((t) => t.kind)).toEqual(['word', 'word']);
+  });
+
+  it('lets a backslash escape a quote in both string kinds', () => {
+    expect(at(String.raw`select 'it\'s; ok'; select 2`)).toBe(String.raw`select 'it\'s; ok'`);
+    expect(at(String.raw`select "say \"hi;\""; select 2`)).toBe(String.raw`select "say \"hi;\""`);
+    expect(at(`select 'it''s; ok'; select 2`)).toBe(`select 'it''s; ok'`);
+  });
+
+  it('does not nest block comments', () => {
+    expect(all('select 1 /* a /* b; */ c; */; select 2')).toEqual(['select 1 /* a /* b; */ c', '*/', 'select 2']);
+  });
+
+  it('reads the contents of an executable comment as code', () => {
+    const sql = 'select 1; /*!50000 drop table t */; select 2';
+    const spans = splitStatements(sql, 'mysql');
+    expect(spans.map((s) => s.tokens.map((t) => sql.slice(t.start, t.end)))).toEqual([
+      ['select', '1'],
+      ['drop', 'table', 't'],
+      ['select', '2'],
+    ]);
+    // A plain comment around the same text is not code.
+    expect(all('/* drop table t */ select 1')).toEqual(['/* drop table t */ select 1']);
+    expect(splitStatements('/* drop table t */', 'mysql')).toEqual([]);
+  });
+
+  it('reads a MariaDB /*M! comment as code, and a quoted ; inside one as a string', () => {
+    const sql = "/*M!100100 select ';' */; select 2";
+    expect(splitStatements(sql, 'mysql').map((s) => s.tokens.length)).toEqual([2, 2]);
+  });
+
+  it('does not treat a bracket as a quote', () => {
+    expect(all('select a[1; select 2')).toEqual(['select a[1', 'select 2']);
+  });
+
+  it('follows DELIMITER lines, which are not statements', () => {
+    const sql = [
+      'select 1;',
+      'DELIMITER //',
+      'create procedure p()',
+      'begin',
+      '  select 2;',
+      '  select 3;',
+      'end//',
+      'delimiter ;',
+      'select 4;',
+    ].join('\n');
+    const proc = 'create procedure p()\nbegin\n  select 2;\n  select 3;\nend';
+    expect(all(sql)).toEqual(['select 1', proc, 'select 4']);
+    // The cursor lands on the whole procedure from inside its body.
+    expect(at(sql, sql.indexOf('select 3'))).toBe(proc);
+    expect(at(sql, sql.length)).toBe('select 4');
+  });
+
+  it('accepts a multi-character delimiter, any case, and CRLF lines', () => {
+    const sql = 'DeLiMiTeR $$\r\nselect 1; select 2$$\r\nDELIMITER ;\r\nselect 3;';
+    expect(all(sql)).toEqual(['select 1; select 2', 'select 3']);
+    // A word glued to the terminator splits around it.
+    expect(all('delimiter $$\nselect 1$$select 2$$')).toEqual(['select 1', 'select 2']);
+  });
+
+  it('ends a statement left open by a DELIMITER line, and needs the line to start with it', () => {
+    expect(all('select 1\ndelimiter //\nselect 2//')).toEqual(['select 1', 'select 2']);
+    expect(all('select delimiter //; select 2')).toEqual(['select delimiter //', 'select 2']);
+  });
+
+  it('keeps a delimiter inside a string or comment from ending a statement', () => {
+    expect(all("delimiter //\nselect '//', `a//b` /* // */ # //\n from t//")).toEqual([
+      "select '//', `a//b` /* // */ # //\n from t",
+    ]);
   });
 });
 

@@ -222,7 +222,7 @@ Settings tab's Text size, through the `--text-scale` property (`font.size` over 
   (3.28) only records an agent's usage report.
 - `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, never
   prompts for a password (it uses one the core already holds), and refuses a script that writes
-  before it connects. Only SQLite's read-only open is enforced by the engine; on PostgreSQL and
+  before it connects. Only SQLite's read-only open is enforced by the engine; on PostgreSQL, MySQL, and
   SQL Server the refusal is a seatbelt, so a login with only read rights is the real guarantee. A
   password in a connection string, a repo config file, or `bb db add`'s standard input stays in the
   core and never reaches the page, a log, an error, or `bb`'s output; see

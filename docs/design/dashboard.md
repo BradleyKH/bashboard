@@ -212,7 +212,7 @@ a git repo; "Explorer" is Open in the OS file manager.
 | Global pin | Type in terminal, Edit, Copy command, Remove pin |
 | Tab group header | Rename (an empty name follows the focused pane's title, as in the tab strip) |
 | Containers | Start when any container in the group is stopped, Stop when any runs, Open Containers |
-| Ports | Open localhost:&lt;port&gt; (or Open in Local Browser and Open in system browser where a Local Browser pane can open, 4.21), Open in Database (a listener whose program is `postgres` or `sqlservr`, which opens a Database pane, 4.33, with the connection dialog prefilled for that port), Go to pane (when a pane started it), Show in Ports, Copy URL, Copy command line, Copy folder, Copy PID, Stop &lt;program&gt;... |
+| Ports | Open localhost:&lt;port&gt; (or Open in Local Browser and Open in system browser where a Local Browser pane can open, 4.21), Open in Database (a listener whose program is `postgres`, `sqlservr`, `mysqld`, or `mariadbd`, which opens a Database pane, 4.33, with the connection dialog prefilled for that port), Go to pane (when a pane started it), Show in Ports, Copy URL, Copy command line, Copy folder, Copy PID, Stop &lt;program&gt;... |
 
 A pin whose path is missing is dimmed, and its menu disables everything but Remove pin. A Containers row that only reports an engine not running has no menu.
 Section headers, Wave, the footer, and the panel's background open the panel's own menu
@@ -553,7 +553,9 @@ pull request's last update; the sign-in and usage rows age from when the list fi
 of equal age keep the order they were fed in.
 
 **Row.** A row has a status icon, a subject, a muted phrase, and the age at the right ("now", "4m",
-"3h", "2d"; empty when the time is unknown). The icon is the waiting, failure, or success icon for a
+"3h", "2d"; empty when the time is unknown). A `waiting` terminal's row breathes the same accent
+tint as its pane card (4.6), in step with it; every other row glows once in that tint (1.6 s) when it
+first appears, or when a terminal's row changes status, and not under reduced motion. The icon is the waiting, failure, or success icon for a
 terminal; for a Ship row it is a failure icon, the success icon for an approval, or the neutral icon
 for a review request; a usage row draws a small ring meter filled to its percent, in the warning
 color under 100% and the error color at 100%. The subject is the pane's title for a terminal, `owner/name` for a Ship row,

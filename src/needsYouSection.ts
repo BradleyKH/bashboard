@@ -4,7 +4,8 @@ import './needsYouSection.css';
 import { attachContextMenu } from './contextMenu';
 import { item as menuItem } from './contextMenuModel';
 import { statusInfo } from './shipModel';
-import { ageOf, hideKey, phrase, statusIcon, subject, tooltip, visibleRows, type NeedsItem } from './needsYouModel';
+import { phaseWaitingPulse } from './waitingPulse';
+import { ageOf, arrivalKey, hideKey, phrase, statusIcon, subject, tooltip, visibleRows, type NeedsItem } from './needsYouModel';
 
 export interface NeedsYouSectionCallbacks {
   /** A row was clicked; the owner opens the thing it is about. */
@@ -16,6 +17,8 @@ export interface NeedsYouSectionCallbacks {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /** 2 * pi * r for the meter's r of 5.5 in a 14-unit box. */
 const RING_LENGTH = 34.56;
+/** Must match the `needs-arrive` animation's duration in needsYouSection.css. */
+const ARRIVE_MS = 1600;
 
 /** The dashboard's Needs you section: everything the user should act on, in order (docs/design/dashboard.md section 4.28). */
 export class NeedsYouSection {
@@ -26,6 +29,8 @@ export class NeedsYouSection {
   private expanded = false;
   private items: readonly NeedsItem[] = [];
   private now = Date.now();
+  /** When each row's arrival key was first rendered, so a rebuild mid-glow resumes it rather than cutting it off. */
+  private arrived = new Map<string, number>();
 
   constructor(private readonly callbacks: NeedsYouSectionCallbacks) {
     this.el = document.createElement('section');
@@ -53,6 +58,9 @@ export class NeedsYouSection {
       return;
     }
     const { shown, more, overflowing } = visibleRows(this.items, this.expanded);
+    // Dropping keys no longer listed lets a row that leaves and comes back glow again.
+    const live = new Set(this.items.map(arrivalKey));
+    for (const key of this.arrived.keys()) if (!live.has(key)) this.arrived.delete(key);
     const rows = shown.map((item) => this.itemRow(item));
     if (overflowing) rows.push(this.moreRow(this.expanded ? 'Show fewer' : `+ ${more} more`));
     this.list.replaceChildren(...rows);
@@ -88,6 +96,12 @@ export class NeedsYouSection {
     const el = document.createElement('div');
     el.className = 'favorite-row needs-row';
     el.title = tooltip(item);
+    if (item.kind === 'terminal' && item.status === 'waiting') {
+      el.classList.add('waiting');
+      phaseWaitingPulse(el);
+    } else {
+      this.glowOnArrival(el, arrivalKey(item));
+    }
 
     const subjectEl = document.createElement('span');
     subjectEl.className = 'needs-subject';
@@ -111,6 +125,17 @@ export class NeedsYouSection {
       target: el,
     }));
     return el;
+  }
+
+  /** Blocked rows breathe instead; every other row glows once when it first appears. */
+  private glowOnArrival(el: HTMLElement, key: string): void {
+    const now = Date.now();
+    const at = this.arrived.get(key) ?? now;
+    this.arrived.set(key, at);
+    const elapsed = now - at;
+    if (elapsed >= ARRIVE_MS) return;
+    el.classList.add('arrived');
+    el.style.setProperty('--arrive-phase', `-${elapsed}ms`);
   }
 
   private icon(item: NeedsItem): HTMLElement | SVGElement {

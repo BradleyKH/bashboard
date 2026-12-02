@@ -1,6 +1,6 @@
 import { autocompletion } from '@codemirror/autocomplete';
 import { history, historyKeymap, indentWithTab, standardKeymap } from '@codemirror/commands';
-import { MSSQL, PostgreSQL, type SQLDialect, sql, SQLite } from '@codemirror/lang-sql';
+import { MSSQL, MySQL, PostgreSQL, type SQLDialect, sql, SQLite } from '@codemirror/lang-sql';
 import { syntaxHighlighting } from '@codemirror/language';
 import { Annotation, Compartment, EditorState as CmState, type Extension, Prec, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap as cmKeymap, lineNumbers } from '@codemirror/view';
@@ -33,7 +33,12 @@ export interface QuerySchema {
   tables: Record<string, string[]>;
 }
 
-const CM_DIALECTS: Record<Dialect, SQLDialect> = { sqlite: SQLite, postgres: PostgreSQL, sqlserver: MSSQL };
+const CM_DIALECTS: Record<Dialect, SQLDialect> = {
+  sqlite: SQLite,
+  postgres: PostgreSQL,
+  sqlserver: MSSQL,
+  mysql: MySQL,
+};
 
 /** Marks a transaction the owner made through `setText`, which is not an edit to report. */
 const programmatic = Annotation.define<boolean>();

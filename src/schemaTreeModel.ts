@@ -4,8 +4,9 @@
 //
 // A node's `path` is not a SQL name. It starts with the database for the server engines and holds
 // a folder segment ("Tables", "Views", ...) before each object, so `[db, schema, 'Tables', t]`
-// for Postgres and SQL Server, and `['Tables', t]` or `[attached, 'Tables', t]` for SQLite. The
-// helpers here peel those off; nothing passes a `path` straight to `qualifiedName`.
+// for Postgres and SQL Server, `[db, 'Tables', t]` for MySQL (whose databases are its schemas),
+// and `['Tables', t]` or `[attached, 'Tables', t]` for SQLite. The helpers here peel those off;
+// nothing passes a `path` straight to `qualifiedName`.
 
 import type { SchemaKind, SchemaNode } from './databaseApi';
 import { qualifiedName, quoteIdent, type Dialect } from './sqlDialect';
@@ -169,7 +170,8 @@ export function isTableLike(kind: SchemaKind): boolean {
 export function refOf(node: SchemaNode, dialect: Dialect): NodeRef | null {
   if (!isNamedObject(node.kind) || node.path.length < 2) return null;
   const owner = node.path.slice(0, -2);
-  // The server engines put the database first, so [db, schema] leaves the schema last either way.
+  // The server engines put the database first, so [db, schema] leaves the schema last either way,
+  // and MySQL's [db] leaves the database, which is its schema.
   const last = owner.length > 0 ? owner[owner.length - 1] : null;
   const schema = dialect === 'sqlite' && last === 'main' ? null : last;
   return { schema, name: node.name };
@@ -189,8 +191,12 @@ export function insertText(node: SchemaNode, dialect: Dialect): string | null {
   return qualifiedName(dialect, ref.schema ? [ref.schema, ref.name] : [ref.name]);
 }
 
-/** The schema that needs no qualifier in a query, so its tables complete by bare name. */
-function defaultSchema(dialect: Dialect): string | null {
+/**
+ * The schema that needs no qualifier in a query, so its tables complete by bare name. MySQL's is
+ * the active database, which `USE` sets.
+ */
+function defaultSchema(dialect: Dialect, activeDatabase: string | null): string | null {
+  if (dialect === 'mysql') return activeDatabase;
   return dialect === 'postgres' ? 'public' : dialect === 'sqlserver' ? 'dbo' : null;
 }
 
@@ -207,7 +213,7 @@ export function loadedTables(
   activeDatabase: string | null,
 ): Record<string, string[]> {
   const tables: Record<string, string[]> = {};
-  const bare = defaultSchema(dialect);
+  const bare = defaultSchema(dialect, activeDatabase);
   for (const nodes of state.children.values()) {
     for (const node of nodes) {
       if (!isTableLike(node.kind)) continue;

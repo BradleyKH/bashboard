@@ -4,12 +4,17 @@ Section numbers are ids shared across `docs/design/`; [the index](README.md#inde
 
 The Database pane connects to a saved database and runs SQL from an editor into a results grid,
 with a schema tree beside the editor. It opens PostgreSQL (including Azure Database for PostgreSQL
-and Amazon RDS), SQL Server (local, Azure SQL, and RDS), and SQLite. A saved MySQL record is kept
-and editable, and a connect refuses it with "This database engine is not supported yet." The
-proposal for the whole feature, including what is still proposed (MySQL and MariaDB), is
-[proposals/database-pane.md](proposals/database-pane.md).
+and Amazon RDS), SQL Server (local, Azure SQL, and RDS), MySQL (5.7 and later, including RDS),
+MariaDB (10.5 and later), and SQLite.
 Connection strings, a repo's config files, and `bb db` bring connections and queries to the pane
 from outside it; each is a paragraph of 3.36 and a section of 4.33.
+
+**Scope.** The pane is a query scratchpad with a schema tree and a result grid, enough to check
+what an agent's migration did or what a failing test saw without leaving Bashboard. It does not
+edit cells in the grid, design tables, draw ER diagrams, administer users and roles, show query
+plans, back up or restore, or run schema migrations. Each of those is a product of its own, the
+agent beside the pane writes the SQL for most of them, and adding one takes a design of its own
+rather than an extension of this one.
 
 ## 3.36 Database (`src-tauri/src/database/`)
 
@@ -27,11 +32,17 @@ record: `db_connect` takes a connection id and the core reads the record from `c
 | PostgreSQL | `postgres.rs` and `postgres/` (`script`, `values`, `schema`), on `tokio-postgres` with TLS through `tokio-postgres-rustls` | A worker task and a connection-driver task on the app's async runtime |
 | SQL Server | `sqlserver.rs` and `sqlserver/` (`connect`, `batches`, `capture`, `values`, `schema`), on `tiberius` 0.12 (its own rustls on the `ring` provider; `winauth` on Windows) | A `db-sqlserver` thread running a current-thread runtime |
 | SQLite | `sqlite.rs`, on `rusqlite` with `bundled` | A `db-sqlite` thread fed by a command queue |
-| MySQL | none | |
+| MySQL and MariaDB | `mysql.rs` and `mysql/` (`connect`, `script`, `values`, `schema`), on `mysql_async` with TLS on rustls and the `ring` provider | A `db-mysql` thread running a current-thread runtime |
 
-The SQLite and SQL Server threads exist because a result that stopped at the row limit keeps its
+The SQLite, SQL Server, and MySQL threads exist because a result that stopped at the row limit keeps its
 cursor or stream open between commands, and that cursor borrows the connection. Every engine owns
 its connection behind a command queue, so `run` and `fetch_more` queue their work and return.
+
+Each engine uses its own driver crate rather than one cross-engine layer, because the pane needs
+dynamic column types, multiple result sets, server messages (`NOTICE`, `PRINT`, warnings), and
+cancel, which each driver exposes differently and no common layer exposes fully. The cost is
+installer size: four driver stacks and a bundled SQLite. If that grows to matter, the engines can
+become cargo features.
 
 **Records.** A `ConnectionRecord` has `id`, `name`, `engine` (`postgres`, `sqlserver`, `sqlite`,
 or `mysql`), `host`, `port`, `database`, `user`, `path` (SQLite's file), `auth` (`password`,
@@ -40,7 +51,8 @@ or `mysql`), `host`, `port`, `database`, `user`, `path` (SQLite's file), `auth` 
 `tag` (`none`, `dev`, `test`, or `prod`), and `color`. It holds no secret. A connect validates the record first: it needs an id and
 a name; a SQLite record needs a `path`; any other engine needs a `host`, `tokenCommand` needs a
 command, and `integrated` applies only to SQL Server. A missing `auth` means `password` for the
-server engines and none for SQLite, whatever else the record says.
+server engines and none for SQLite, whatever else the record says. MySQL and MariaDB share the
+`mysql` engine; `SessionInfo.serverVersion` tells them apart by the server's version string.
 
 **Sessions.** Each pane has at most one session in `DatabaseState`, so a transaction or temp table
 carries across the pane's runs. A session is behind the `Session` trait: `info`, `run`,
@@ -59,11 +71,13 @@ credential its auth mode resolved to and a database that overrides the record's.
   `bashboard:needs-password`.
 - `tokenCommand`: the command runs on every connect and reconnect, since its tokens expire (below).
   Its output is a `Credential::AccessToken` for SQL Server and a `Credential::Password` for
-  PostgreSQL.
+  PostgreSQL and MySQL. MySQL sends it with the cleartext plugin (`mysql_clear_password`), as
+  Amazon RDS IAM requires, so a token connect needs TLS and fails under `tls.mode` `disable`.
 - `integrated`: no credential; SQL Server on Windows signs in as the Windows account (SSPI).
-  Elsewhere the connect fails with "Windows authentication works only on Windows."
-- `none`: no credential. SQL Server refuses it ("SQL Server needs a login: use password, Windows,
-  or token command authentication.").
+  Elsewhere the connect fails with "Windows authentication works only on Windows." MySQL refuses
+  it ("Windows authentication works only with SQL Server.").
+- `none`: no credential, which PostgreSQL and MySQL allow. SQL Server refuses it ("SQL Server needs
+  a login: use password, Windows, or token command authentication.").
 
 A password lives in a `Secret`, wiped when dropped, and is removed from any error text a connect
 returns (each occurrence becomes `********`). It never goes back to the page, a log,
@@ -72,7 +86,8 @@ returns (each occurrence becomes `********`). It never goes back to the page, a 
 the next connect asks; the prefix applies to `password` auth only, and the page answers both
 password errors with a prompt (4.33). A rejected login is recognized by the engine's own code:
 PostgreSQL ends its connect errors with the SQLSTATE in parentheses (`(28P01)` or `(28000)` mean a
-refused login), and SQL Server ends them with "(error 18456)". A password typed on the Test button
+refused login), SQL Server ends them with "(error 18456)", and MySQL refuses a login with error
+1045 (`ER_ACCESS_DENIED_ERROR`). A password typed on the Test button
 of the connection dialog is remembered like one typed at the prompt.
 
 `db_set_password` stores a password (it refuses an empty one or one over the store's size limit),
@@ -94,7 +109,7 @@ from `connections.json`. The connection dialog offers presets (4.33):
 | --- | --- | --- |
 | Azure SQL (Microsoft Entra) | `az account get-access-token --resource https://database.windows.net/ --query accessToken -o tsv` | An access token (SQL Server) |
 | Azure Database for PostgreSQL (Microsoft Entra) | the same with `--resource https://ossrdbms-aad.database.windows.net` | The password |
-| Amazon RDS IAM (PostgreSQL) | `aws rds generate-db-auth-token --hostname <host> --port <port> --username <user> --region <region>` | The password |
+| Amazon RDS IAM (PostgreSQL or MySQL) | `aws rds generate-db-auth-token --hostname <host> --port <port> --username <user> --region <region>` | The password (on MySQL, through the cleartext plugin) |
 
 RDS for SQL Server has no IAM authentication; it uses a password or Active Directory.
 
@@ -102,16 +117,16 @@ RDS for SQL Server has no IAM authentication; it uses a password or Active Direc
 (`localhost`, `::1`, `[::1]`, or `127.*`, the rule `connectionsModel.ts` shares) prefers TLS and
 every other host verifies. `trustServerCertificate` turns any mode but `disable` into `require`.
 
-| Mode | PostgreSQL | SQL Server |
-| --- | --- | --- |
-| `disable` | No TLS | No TLS |
-| `prefer` | Encrypts without checking the certificate when the server offers TLS, else plain | Encrypts without checking the certificate; when that attempt fails before the server answers the login, tries again without TLS |
-| `require` | Encrypts without checking the certificate | The same |
-| `verify` | The platform verifier plus every certificate in the PEM file `caFile` names | The OS roots, or the one certificate `caFile` names (`.pem`, `.crt`, or `.der`; tiberius reads a single certificate) |
+| Mode | PostgreSQL | SQL Server | MySQL |
+| --- | --- | --- | --- |
+| `disable` | No TLS | No TLS | No TLS |
+| `prefer` | Encrypts without checking the certificate when the server offers TLS, else plain | Encrypts without checking the certificate; when that attempt fails before the server answers the login, tries again without TLS | Asks for TLS without checking the certificate, and reconnects plain when the server offers none (never for a token command, which needs TLS) |
+| `require` | Encrypts without checking the certificate | The same | The same |
+| `verify` | The platform verifier plus every certificate in the PEM file `caFile` names | The OS roots, or the one certificate `caFile` names (`.pem`, `.crt`, or `.der`; tiberius reads a single certificate) | The driver's bundled Mozilla roots, the OS certificate store (read with `rustls-native-certs`), and every certificate in the PEM file `caFile` names; the driver has no hook for the platform verifier |
 
 `require` and `prefer` still check the handshake signatures, so the session key belongs to whoever
 holds the certificate. A `caFile` that cannot be read, or holds no PEM certificate, fails a
-PostgreSQL `verify` connect with the path in the message. Amazon RDS needs `verify` with `caFile`
+PostgreSQL or MySQL `verify` connect with the path in the message. Amazon RDS needs `verify` with `caFile`
 pointing at Amazon's `global-bundle.pem`, since its CA is not in the OS store. A local SQL Server's
 self-signed certificate needs `trustServerCertificate`.
 
@@ -142,29 +157,51 @@ statement's row count becomes "N rows affected". tiberius 0.12 reports those, an
 and `USE` changes a script makes, only through `tracing`, so the session thread runs under a
 subscriber that keeps them (`capture.rs`).
 
+**MySQL.** The user defaults to `root` and there is no default database, so a record without one
+connects to none and a query names its tables with their database or runs `USE` first; the connect
+times out after 15 seconds and sends the program name `Bashboard` as a connection attribute
+(`program_name`). The engine splits the script itself, on semicolons outside quotes (`'`, `"`, with
+backslash escapes), backtick identifiers, and comments (`--` followed by a space, `#`, and block
+comments), and honors the mysql client's `DELIMITER` lines: a line `DELIMITER //` makes `//` end
+statements until the next `DELIMITER` line, so a procedure or trigger body holding `;` runs as one
+statement, and the `DELIMITER` lines are not sent. Each statement runs with the text protocol, which
+reads a result row by row, so the row limit stops reading partway. A statement with result columns
+is a result set; one without sends "N rows affected" from its OK packet, except that the trailing
+OK packet of a `CALL` that returned result sets (always "0 rows affected") is not reported. Once a
+statement has been read to its end, whenever the server reports warnings for it (a `SELECT`'s
+included), the engine runs `SHOW WARNINGS` and sends a `message` with one line per warning (level,
+code, and message). The driver cannot turn multi-statements off, so a boundary the splitter missed
+would run two statements as one; the session therefore sends exactly one split statement at a
+time. A result that stopped at the limit holds the connection's unread result open, so when it is
+not the script's last statement the engine reads it to its end, discarding the rows, before the
+next statement runs. `SessionInfo.database` follows the session: a `USE` in a script updates it,
+and each run that ends normally reads `SELECT DATABASE()` again.
+
 **Run events.** `db_run` streams these over a `Channel`, each a JSON object with a `type` field
 and camelCase keys:
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
-| `resultStart` | `resultIndex`, `columns` | A result set begins. Each column has `name`, `typeName` (the declared or engine type, empty for a SQLite expression), `nullable` (null when the engine does not say), and `json` (a declared SQLite `json` or `jsonb` column, or a PostgreSQL `json` or `jsonb` column) |
+| `resultStart` | `resultIndex`, `columns` | A result set begins. Each column has `name`, `typeName` (the declared or engine type, empty for a SQLite expression), `nullable` (null when the engine does not say), and `json` (a declared SQLite `json` or `jsonb` column, a PostgreSQL `json` or `jsonb` column, or a MySQL `JSON` column) |
 | `rows` | `resultIndex`, `rows` | Up to 200 rows, sent as they are read so the first rows show at once |
 | `resultEnd` | `resultIndex`, `rowCount`, `more` | The result stopped. `rowCount` counts every row read from it so far, across fetches; `more` is set only while its cursor stays open |
 | `message` | `text` | Rows affected ("3 rows affected"), notices and `PRINT` text, a timeout notice, the SQL Server cancel notice |
-| `error` | `message`, `code`, `offset` | The script stopped on an error. `code` is the engine's name for it (`SQLITE_CONSTRAINT`, a PostgreSQL SQLSTATE such as `23505`, a SQL Server error number); `offset` is null unless the error has a position |
+| `error` | `message`, `code`, `offset` | The script stopped on an error. `code` is the engine's name for it (`SQLITE_CONSTRAINT`, a PostgreSQL SQLSTATE such as `23505`, a SQL Server or MySQL error number); `offset` is null unless the error has a position |
 | `done` | `elapsedMs`, `inTransaction`, `cancelled` | The run or fetch ended; always last |
 
 `src/databaseModel.ts` mirrors them, so a field renamed in `types.rs` is a breaking change there.
 
-**Scripts.** A SQLite script is one string that the engine splits into statements; PostgreSQL and
-SQL Server split as above. A statement with result columns is a result set, numbered from 0 in
+**Scripts.** A SQLite script is one string that the engine splits into statements; PostgreSQL,
+SQL Server, and MySQL split as above. A statement with result columns is a result set, numbered from 0 in
 order across the whole script (across batches on SQL Server); one without runs and, when it changes
 rows, sends a "N rows affected" message. The script stops at its first error, which is streamed,
 and then `done` arrives.
 
 **The row limit is applied at fetch time.** The page passes `database.rowLimit` as `limit` with
 each run and fetch; the core reads that many rows from a result set and then one more to learn
-whether any remain, and never rewrites the SQL. When rows remain and the result is the script's
+whether any remain, and never rewrites the SQL, since adding `TOP` or `LIMIT` breaks on CTEs,
+multi-statement scripts, `ORDER BY` placement, and dialect differences, while stopping the read
+works the same on every engine. When rows remain and the result is the script's
 last statement (on SQL Server, the last result of the last batch round), its cursor stays open,
 `resultEnd` has `more: true`, and `db_fetch_more` reads up to `limit` further rows from it. Only the
 last statement's cursor can stay open, since the next statement would use the same connection while
@@ -195,21 +232,23 @@ rows, up to `database.maxRows` per result set (rows past it still stream), for t
 
 Each engine maps its own types onto those:
 
-| | PostgreSQL | SQL Server |
-| --- | --- | --- |
-| Booleans | `bool` | `bit` |
-| Past 2^53 or exact decimals | `int8`, `xid8`, `numeric`, and `money` as strings with every digit | `bigint` as a string; `decimal` and `numeric` as strings with every digit of their scale |
-| `money` | A string, full precision | `money` and `smallmoney` as a string with four places, but tiberius 0.12 decodes them as a double, so values past about 900 billion lose their last digits; cast to `decimal` in the query to keep them |
-| Dates and times | ISO 8601; `timestamptz` in UTC with a `Z` | ISO 8601; `datetimeoffset` as its own local time with the offset; `datetime` to milliseconds |
-| Identifiers | `uuid` lowercase | `uniqueidentifier` uppercase |
-| JSON | `json` and `jsonb` as text, the column marked `json` | no JSON type; text |
-| Binary | `bytea` as a cut binary | `binary` and `varbinary` as a cut binary |
-| Everything else | Arrays, ranges, composites, and enums as text; a type without a decoder shows as text when its bytes are text, else as `\x` hex | `xml` as text |
+| | PostgreSQL | SQL Server | MySQL |
+| --- | --- | --- | --- |
+| Booleans | `bool` | `bit` | No boolean type: `BOOL` and `TINYINT(1)` are numbers |
+| Past 2^53 or exact decimals | `int8`, `xid8`, `numeric`, and `money` as strings with every digit | `bigint` as a string; `decimal` and `numeric` as strings with every digit of their scale | `BIGINT` and `BIGINT UNSIGNED` past 2^53 as strings; `DECIMAL` as a string with every digit; `FLOAT` and `DOUBLE` as numbers |
+| `money` | A string, full precision | `money` and `smallmoney` as a string with four places, but tiberius 0.12 decodes them as a double, so values past about 900 billion lose their last digits; cast to `decimal` in the query to keep them | No money type |
+| Dates and times | ISO 8601; `timestamptz` in UTC with a `Z` | ISO 8601; `datetimeoffset` as its own local time with the offset; `datetime` to milliseconds | `DATE`, `DATETIME`, `TIMESTAMP`, and `TIME` in ISO 8601; a zero or partly zero date stays the server's text, `0000-00-00` for a `DATE` and `0000-00-00 00:00:00` for a `DATETIME` or `TIMESTAMP` |
+| Identifiers | `uuid` lowercase | `uniqueidentifier` uppercase | No identifier type; text |
+| JSON | `json` and `jsonb` as text, the column marked `json` | no JSON type; text | `JSON` as text, the column marked `json` |
+| Binary | `bytea` as a cut binary | `binary` and `varbinary` as a cut binary | `BINARY`, `VARBINARY`, `BLOB`, `BIT`, and spatial types as a cut binary, told from text by the column's binary character set (63), so `TEXT` is text |
+| Everything else | Arrays, ranges, composites, and enums as text; a type without a decoder shows as text when its bytes are text, else as `\x` hex | `xml` as text | `ENUM`, `SET`, and `YEAR` as text |
 
 **Read-only.** `readOnly` opens a SQLite file with `SQLITE_OPEN_READ_ONLY`, so the database
 refuses writes, and `SessionInfo.readOnlyEnforced` is true. PostgreSQL runs `SET
 default_transaction_read_only = on` at connect, which stops accidental writes but which a query can
-turn off, so `readOnlyEnforced` is false. SQL Server has no session read-only mode and enforces
+turn off, so `readOnlyEnforced` is false. MySQL runs `SET SESSION TRANSACTION READ ONLY` at
+connect, which a query can likewise turn off, so `readOnlyEnforced` is false there too. SQL Server
+has no session read-only mode and enforces
 nothing (`readOnlyEnforced` is false); there `readOnly` makes the page confirm every write (4.33).
 Otherwise a SQLite file opens read-write without `SQLITE_OPEN_CREATE`, so a mistyped path fails with
 "The database file ... does not exist" and creates no empty file.
@@ -219,8 +258,10 @@ indexing a JavaScript string and CodeMirror use. SQLite maps the byte offset it 
 statement that failed to prepare within the unprepared remainder of the script; an error while
 stepping a statement has none. PostgreSQL maps the server's 1-based character `position` within the
 failing statement to the script. SQL Server maps the server's line number within the batch to the
-start of that line in the whole script, and gives none for an error raised inside a procedure. An
-interrupt is not an error: the run ends with `done` and `cancelled: true`.
+start of that line in the whole script, and gives none for an error raised inside a procedure.
+MySQL reports a syntax error as "near '...' at line N", with N counted within the failing
+statement; the engine maps that line, and the quoted text's place on it when found, back into the
+script. An interrupt is not an error: the run ends with `done` and `cancelled: true`.
 
 **Cancel and timeout.** `db_cancel(runId)` calls the session's interrupter, which acts only while
 a run or fetch is in flight, so a late cancel never lands on the next run; an unknown run id does
@@ -231,6 +272,11 @@ nothing. The engines stop differently:
   the connection if the run has not stopped within 5 seconds, so a busy server or a proxy that
   drops cancels still frees the pane. The session reports itself dropped and the next run
   reconnects.
+- MySQL sends `KILL QUERY <connection id>` through a second connection made with the options the
+  session itself connected with (so the same TLS, including a plain fallback, and the same
+  credential). A 5-second timer starts together with the kill; if the run has not stopped by then,
+  the connection is closed, the session reports itself dropped, and the next run reconnects, as
+  PostgreSQL does.
 - SQL Server has no way to cancel, since tiberius 0.12 cannot send an attention packet and a
   stream dropped mid-result leaves the connection unusable. Cancel closes the connection (the
   server rolls back an open transaction), the session reports itself dropped, and the commands send
@@ -245,7 +291,8 @@ With `database.queryTimeoutSeconds` above 0, each run and fetch is watched by a 
 events share a lock, so the message always comes before `done`.
 
 **Transactions.** `done` and `SessionInfo` report whether a transaction is open: SQLite's
-autocommit flag, SQL Server's `@@TRANCOUNT` read after each run, and for PostgreSQL a probe that
+autocommit flag, SQL Server's `@@TRANCOUNT` read after each run, MySQL's
+`SERVER_STATUS_IN_TRANS` flag from the server status of the last packet, and for PostgreSQL a probe that
 compares `now()` with `statement_timestamp()`, which differ inside a transaction block (an aborted
 block counts). The `BEGIN` the engine adds around a PostgreSQL cursor does not count.
 
@@ -260,9 +307,11 @@ since the work is lost, and the run after it reconnects. If the reopen fails ("C
 **Switching database.** `db_use_database(paneId, name)` moves a pane to another database on the
 same server. PostgreSQL serves one database per connection, so it reconnects with the name as the
 override and drops the pane's runs; it refuses while a transaction is open ("Commit or roll back
-the open transaction before changing the database."). SQL Server runs `USE [name]` on the open
-session, so temp tables and settings stay, and reconnects into the database only when the session
-is gone and no transaction is open. SQLite has nothing to switch to.
+the open transaction before changing the database."). SQL Server runs `USE [name]` and MySQL
+``USE `name` `` on the open session, so temp tables and settings stay. When the `USE` fails and no
+transaction is open (the session is gone, as after a cancel), the pane reopens into the database
+instead, and a reopen that fails too reports the `USE` error; with a transaction open the `USE`
+error is returned as it is. SQLite has nothing to switch to.
 
 **Schema.** `db_schema(connectionId, database, path)` returns the children of one tree node, `[]`
 for the root. A `SchemaNode` has `name`, `kind` (`database`, `schema`, `folder`, `table`, `view`,
@@ -270,7 +319,8 @@ for the root. A `SchemaNode` has `name`, `kind` (`database`, `schema`, `folder`,
 node, which is what `db_schema` takes to list its children), `expandable`, `detail` (a column's type
 or an index's columns), `primaryKey`, and `nullable`. It runs on a metadata session, never the
 pane's, so a long query never blocks browsing: one per (connection id, database), shared by every
-pane on that connection, opened on demand with the same credential resolution as a connect (minus a
+pane on that connection (on MySQL, one per connection, since its paths name the database and the
+key leaves it out), opened on demand with the same credential resolution as a connect (minus a
 typed password, so a password connection needs one saved or typed earlier this run, and a token
 command runs again), closed after 5 idle minutes by a sweep, replaced once when a kept session fails,
 and dropped as soon as `connections://changed` alters or removes its record. Each engine reads
@@ -281,6 +331,7 @@ failing the tree:
 | --- | --- |
 | PostgreSQL (`pg_catalog`) | `[]` lists the databases that allow connections and are not templates; a database lists its schemas, hiding `pg_toast` and the temporary ones; a schema lists the folders Tables, Views, Materialized views, and Functions; a table expands to columns (type from `format_type`, nullability, primary key) and an Indexes folder. A session serves one database, so a path into another is refused and the commands open a metadata session per database |
 | SQL Server (`sys`) | `[]` lists the databases the login can access; a database lists schemas that hold objects; a schema lists Tables, Views, and Procedures; a table or view expands to columns (type with length or precision, nullability, primary key) and an Indexes folder. The session's own database is read without a database prefix, the only form Azure SQL Database accepts |
+| MySQL (`information_schema`) | Its databases are its schemas, so `[]` lists the databases, hiding `information_schema`, `performance_schema`, `mysql`, and `sys`; a database lists Tables, Views, Procedures, and Functions; a table expands to columns (`COLUMN_TYPE`, nullability, primary key) and an Indexes folder, where an index shows its columns in order, and a view expands to its columns only; procedures and functions are leaves. Every level filters `information_schema` by the database in its path, so the session's own database does not limit what it can read |
 | SQLite | `[]` lists the folders Tables, Views, and Indexes, then one `database` node per attached database holding the same folders; a table or view expands to columns (type, nullability, primary key); an index shows its columns as its detail |
 
 A path begins with the database for the server engines and holds a folder segment before each
@@ -329,7 +380,7 @@ at the end in every case, so the result reports no more rows afterward.
 
 **Connection strings.** `conn_string.rs` turns a string into a `ConnectionRecord` and an optional
 password, with no Tauri and no I/O, so a string from a config file, a teammate, or an agent maps to
-fields the same way every time. `parse(input, engine_hint)` reads three grammars:
+fields the same way every time. `parse(input, engine_hint)` reads four grammars:
 
 - SqlClient keyword strings (SQL Server): `Server`, `Data Source`, or `Address` (a `tcp:` prefix and
   a `,port` suffix are removed, and `host\instance` stays in the host), `Database` or `Initial
@@ -342,10 +393,13 @@ fields the same way every time. `parse(input, engine_hint)` reads three grammars
   `User Id`, `Password`, `SSL Mode` (`Disable`, `Allow`, and `None` give `disable`; `Prefer`;
   `Require`; `VerifyCA`, `VerifyFull`, and `VerifyIdentity` give `verify`), `Trust Server
   Certificate`, and `Root Certificate` (the CA file).
-- URLs: `postgres://` and `postgresql://` with user, password, host (a bracketed IPv6 address
-  works), port, database, and `sslmode`; the last `@` ends the user info, so a raw `@` in a
+- MySQL keyword strings: `Server`, `Host`, `Data Source`, or `Address`, `Port`, `Database` or
+  `Initial Catalog`, `User Id`, `UID`, `Username`, or `User`, `Password` or `PWD`, and `SslMode`
+  (the Npgsql modes plus `Disabled`, `Preferred`, and `Required`). Every one of these is also read
+  by another driver, so only an `engine_hint` of `mysql` reads a string as MySQL.
+- URLs: `postgres://`, `postgresql://`, and `mysql://` with user, password, host (a bracketed IPv6
+  address works), port, database, and `sslmode`; the last `@` ends the user info, so a raw `@` in a
   password still parses, and user, password, host, database, and query values are percent-decoded.
-  A `mysql://` URL parses to a MySQL record, which the pane keeps but cannot open.
 
 Keyword strings follow the ADO.NET rules: keywords without case or spaces, values trimmed, and a
 value quoted with `'` or `"` may hold `;`, with a doubled quote standing for one. Keywords only one
@@ -354,7 +408,7 @@ Npgsql; `Data Source`, `Address`, `Initial Catalog`, `UID`, `PWD`, `Integrated S
 `Trusted_Connection`, `Encrypt`, and `Authentication` for SqlClient). A string both could read
 (`Server=...;Database=...;User Id=...`) takes `engine_hint`, and the result is marked
 `engine_guessed`; with no hint it fails, saying to pass `--engine`, and a string that mixes the two
-drivers' keywords fails. Any other keyword or URL query parameter is skipped and listed in
+drivers' keywords fails. A MySQL hint settles any keyword string, marked `engine_guessed` as well. Any other keyword or URL query parameter is skipped and listed in
 `ignored` by name, never with its value, so a pooling or timeout setting does not fail the parse.
 The record gets a fresh version 4 UUID, the name of its database (else its host), `auth` `password`
 unless the string says otherwise, and a TLS mode from the string, else `prefer` for a loopback host
@@ -453,8 +507,9 @@ stopped at the limit with rows left, `failed` when the engine reported an error,
 into a nonzero exit.
 
 Only SQLite's read-only is enforced by the engine (the file opens with `SQLITE_OPEN_READ_ONLY`).
-PostgreSQL's `default_transaction_read_only` is a default a script can turn off, and SQL Server has
-no read-only mode, so for both engines the refusal is the guard:
+PostgreSQL's `default_transaction_read_only` and MySQL's `SET SESSION TRANSACTION READ ONLY` are
+settings a script can turn off, and SQL Server has no read-only mode, so for those engines the
+refusal is the guard:
 
 - `classify.rs`, a port of `writeClassifier.ts` and the splitting in `sqlDialect.ts` with offsets
   in bytes, counts the statements of the script as the page does (the write confirmations of
@@ -467,9 +522,14 @@ no read-only mode, so for both engines the refusal is the guard:
   `set_config`; and when it contains a Unicode-escaped name or string (`U&"..."` or `U&'...'`),
   which can spell `set_config` or any other name past the text match. PostgreSQL allows no space
   between `U&` and the quote, so the plain match finds every one.
+- A MySQL script is also refused when a statement's first keyword is `SET`, `START`, `BEGIN`,
+  `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, or `EXECUTE`, since `SET SESSION TRANSACTION READ WRITE`
+  and `START TRANSACTION READ WRITE` lift the session's read-only mode and the others end the
+  transaction or run code the classifier cannot read.
 
 The classifier is a seatbelt, not a parser: it misses a write hidden in a function call or in
-dynamic SQL, so a login with only read rights is the real guarantee on PostgreSQL and SQL Server.
+dynamic SQL, so a login with only read rights is the real guarantee on PostgreSQL, MySQL, and SQL
+Server.
 The connection dialog says so beside the agent access box (4.33).
 
 **Query history.** `history.rs` keeps what ran on each connection, so a query can be found and run
@@ -512,7 +572,7 @@ appear), and no answer carries a password.
 
 | `op` | Request | Answer |
 | --- | --- | --- |
-| `add` | `cwd`; exactly one of `connectionString` and `fields` (`host`, `port`, `database`, `user`, `path`); `password` only with `fields`; `engine` (`postgres` or `sqlserver`); `name`; `tag` (`dev`, `test`, `prod`); `savePassword`; `wait` | `{ saved: { id, name } }`, `{ cancelled: true }`, or with no `wait` `{ opened: true }` |
+| `add` | `cwd`; exactly one of `connectionString` and `fields` (`host`, `port`, `database`, `user`, `path`); `password` only with `fields`; `engine` (`postgres`, `sqlserver`, or `mysql`); `name`; `tag` (`dev`, `test`, `prod`); `savePassword`; `wait` | `{ saved: { id, name } }`, `{ cancelled: true }`, or with no `wait` `{ opened: true }` |
 | `import` | `cwd`; `path`; `list`; `wait` | with `list`, or when the scan finds nothing, `{ candidates: [{ name, engine, host?, database?, source, tag, passwordFound }] }`; else as `add` |
 | `list` | none | `{ connections: [{ id, name, engine, tag }] }`, those with `agentAccess` |
 | `query` | `connection`; `sql`; `format` (`json`, `csv`, `md`); `limit` | `{ output, truncated, failed }`; every runner error is a 400 |
@@ -539,7 +599,7 @@ container prefills; the commands in this section never read container state.
 
 | Command | Does |
 | --- | --- |
-| `db_connect(paneId, connectionId, password?, database?) -> SessionInfo` | Opens the pane's session. `database` overrides the record's. `SessionInfo` is `serverVersion` ("PostgreSQL" or "SQL Server" or "Azure SQL" or "SQLite" and the server's version), `database` (`main` for SQLite), `readOnlyEnforced`, `inTransaction`, and `databases` (whether the engine has a database list to pick from: PostgreSQL and SQL Server) |
+| `db_connect(paneId, connectionId, password?, database?) -> SessionInfo` | Opens the pane's session. `database` overrides the record's. `SessionInfo` is `serverVersion` ("PostgreSQL", "SQL Server", "Azure SQL", "MySQL", "MariaDB", or "SQLite" and the server's version), `database` (`main` for SQLite), `readOnlyEnforced`, `inTransaction`, and `databases` (whether the engine has a database list to pick from: PostgreSQL, SQL Server, and MySQL) |
 | `db_disconnect(paneId)` | Closes the pane's session and drops its runs |
 | `db_run(paneId, sql, limit, onEvent) -> runId` | Starts a run; its events arrive on the channel. `limit` is at least 1 |
 | `db_cancel(runId)` | Interrupts the run (per engine, above) |
@@ -588,7 +648,7 @@ of the focused pane (or beside the pane that offered Open in Database). Discover
 connection too (below).
 
 **Toolbar.** A button that shows or hides the schema tree, a connection picker, a database picker
-(PostgreSQL and SQL Server, while connected), **New**, **Import from repo**, **Edit**, **Connect** (**Disconnect** while
+(PostgreSQL, SQL Server, and MySQL, while connected), **New**, **Import from repo**, **Edit**, **Connect** (**Disconnect** while
 connected), **Run**, **Cancel**, **History** (disabled with no connection), an "In transaction" indicator while the session reports an open
 transaction, and a lock icon while the engine enforces read-only (SQLite only). The connection
 picker lists saved connections grouped under Production, Test, Development, and Other by tag, each
@@ -620,20 +680,19 @@ connect never opens it (see Persistence).
 **Connection dialog.** **New** and **Edit** open a popup (the hook dialog's frame). A new connection
 starts as SQLite. **New** leads with a **Connection string** field and a **Fill in** button (Enter
 in the field does the same): the string goes to `db_propose_string`, with the chosen engine as the
-hint when it is PostgreSQL and SQL Server otherwise, and the popup gives way to the proposal's own
+hint when it is PostgreSQL or MySQL and SQL Server otherwise, and the popup gives way to the proposal's own
 dialog (**Proposed connections**, below), so a password in the string is held by the core and never
 copied into the Password field. A string that does not parse leaves the popup open with the parser's
 message. The fields follow the engine:
 
-- **Engine:** PostgreSQL, SQL Server, or SQLite; MySQL is listed only for a record that already
-  has it, with a note that it can be edited and saved but not opened (its **Test** is disabled).
-  Switching engine fills the default port (5432, 1433) when the port is empty or still the old
-  engine's default.
+- **Engine:** PostgreSQL, SQL Server, "MySQL or MariaDB" (the `mysql` engine), or SQLite. Switching
+  engine fills the default port (5432, 1433, 3306) when the port is empty or still the old engine's
+  default.
 - **Name**, then for SQLite a **File** with **Browse** (`db_pick_file`; a picked file names an
   unnamed connection after itself); for the servers **Host** (SQL Server also accepts
   `host\instance`), **Port**, **Database**, and **User**.
 - **Sign in with:** Password; Windows authentication (SQL Server, on Windows only; it disables
-  User); Token command; None (PostgreSQL). A **Password** field with **Save password** appears for
+  User); Token command; None (PostgreSQL and MySQL). A **Password** field with **Save password** appears for
   Password, and its placeholder says whether a password is saved. A typed password is used by
   **Test** and, with Save password checked, stored on **Save**; unchecking Save password on a
   connection that had one deletes the stored password. A token command is an argument list, one
@@ -646,8 +705,8 @@ message. The fields follow the engine:
   file) shows only for Verify. **Trust server certificate** carries a warning that the connection is
   encrypted but anyone in between can pose as the server.
 - **Read only**, with a note per engine: SQLite opens the file without write access; PostgreSQL
-  sets `default_transaction_read_only`, which a query can turn off; SQL Server confirms every write
-  and suggests a login with only read rights.
+  sets `default_transaction_read_only` and MySQL `SET SESSION TRANSACTION READ ONLY`, which a
+  query can turn off; SQL Server confirms every write and suggests a login with only read rights.
 - **Allow agents to query (bb db query)**, off by default. Ticking it shows a warning: agents in any
   pane can then read this database through `bb db query`, and writes are blocked only where the
   engine enforces read only. It sets `agentAccess` (3.36).
@@ -691,7 +750,7 @@ its nullability in the tooltip, and an index shows its columns.
 - **Double-click or Enter** on a table, view, materialized view, function, procedure, or column
   inserts its quoted, qualified name at the editor's cursor and focuses the editor.
 - **A table or view's menu:** Select top 1000 (`SELECT TOP (1000) * FROM [s].[t]` on SQL Server,
-  `SELECT * FROM "s"."t" LIMIT 1000` elsewhere), Count rows (`COUNT_BIG(*)` on SQL Server), Copy
+  ``SELECT * FROM `db`.`t` LIMIT 1000`` on MySQL, `SELECT * FROM "s"."t" LIMIT 1000` elsewhere), Count rows (`COUNT_BIG(*)` on SQL Server), Copy
   name, Insert name at cursor, and Refresh. Select top and Count rows add the query to the editor
   (replacing a blank editor, otherwise after the text on a paragraph of its own, terminated with a
   `;`) and run it, through the write confirmation like any run; with a run in progress the query
@@ -702,20 +761,22 @@ its nullability in the tooltip, and an index shows its columns.
   button shows it over the editor; wider, the button hides and shows it, and the choice is saved.
 
 A tree path is not a SQL name (3.36), so the schema and table are what is left after dropping the
-database and the folder segment, and SQLite's `main` is the default schema (an attached database
+database and the folder segment; on MySQL, whose databases are its schemas, the database stands in
+as the schema, so a table inserts as `` `db`.`t` ``; and SQLite's `main` is the default schema (an attached database
 stands in as the schema). The last table Select top browsed names the `INSERT` export's target.
 
-**Database picker.** For PostgreSQL and SQL Server, a toolbar select lists the databases the tree's
+**Database picker.** For PostgreSQL, SQL Server, and MySQL, a toolbar select lists the databases the tree's
 root loaded (with the current one first when the login cannot list it) and picks the connected one.
 Choosing another reconnects a PostgreSQL pane with it as the override, and runs `USE` on a SQL
-Server pane; either reports "Switched to name." (or the error) in Messages and marks the new database
+Server or MySQL pane; either reports "Switched to name." (or the error) in Messages and marks the new database
 in the tree. The choice is saved with the pane and used on every connect; when a connect with a
 saved choice fails (the database was dropped), the pane forgets it and says the next connect uses
 the connection's own database. The picker is disabled while a run, fetch, or connect is going.
 
 **Editor.** A CodeMirror 6 editor with line numbers, undo and redo, and Tab indenting, in the
 terminal font and the code color scheme (4.22). Its dialect follows the connection's engine
-(`@codemirror/lang-sql`: PostgreSQL, MSSQL, or SQLite; keywords complete in upper case on SQL
+(`@codemirror/lang-sql`: PostgreSQL, MSSQL, MySQL, or SQLite; identifiers quote with backticks on
+MySQL; keywords complete in upper case on SQL
 Server), and a completion list pops up while typing with the keywords plus the tables and columns the schema tree has loaded
 for the connected database: a table in a schema other than `public` (PostgreSQL) or `dbo` (SQL
 Server) completes as `schema.table`, and a table's columns complete once it has been expanded. These keys
@@ -729,7 +790,9 @@ run in the editor and do nothing while a run is in flight:
 
 The **Run** button runs the whole editor. The statement at the cursor is found by splitting on `;`
 outside quotes, `"identifiers"`, and comments, with the dialect's own quoting: SQLite also hides a
-`;` in backticks, `[brackets]`, and a trigger body between `BEGIN` and `END`; PostgreSQL in `$tag$`
+`;` in backticks, `[brackets]`, and a trigger body between `BEGIN` and `END`; MySQL in
+backticks, with a backslash escaping in strings, `#` comments, and `DELIMITER` lines changing the
+terminator as the core does, so the cursor in a procedure body takes the whole body; PostgreSQL in `$tag$`
 dollar quotes and `E'...'` strings, where a backslash escapes, with nested block comments; SQL
 Server, where semicolons are optional, takes the `GO` batch around the cursor instead (a cursor on a
 `GO` line belongs to the batch above it, and a selection runs whole, split on `GO` by the core). A
@@ -865,15 +928,16 @@ confirming it, except a SQLite file, whose connection is just its path.
   Database**, which opens a pane beside the Files pane on the saved connection for that path, or on
   a new one named after the file. Dropping such a file on a Database pane (the path drag of 4.4)
   does the same in that pane; any other file gets a toast.
-- **Containers pane** (4.16): a container whose image is `postgres` or
-  `mcr.microsoft.com/mssql/server` (any tag or registry prefix) with a published TCP port offers
-  **Open in Database**. The port is the first one that maps the engine's default, else the first published
-  TCP port. The environment is read when the item is chosen, with `container_db_env` (3.10), for
-  the user (`POSTGRES_USER`, else `postgres`; `sa` for SQL Server) and `POSTGRES_DB`.
-- **Ports pane and dashboard Ports section** (4.19): a listener whose program is `postgres` or
-  `sqlservr` offers **Open in Database**, prefilled with the port and no user.
-
-MySQL and MariaDB containers and listeners offer nothing, since the core cannot open that engine.
+- **Containers pane** (4.16): a container whose image is `postgres`,
+  `mcr.microsoft.com/mssql/server`, `mysql`, or `mariadb` (any tag or registry prefix) with a
+  published TCP port offers **Open in Database**. The port is the first one that maps the engine's
+  default, else the first published TCP port. The environment is read when the item is chosen, with
+  `container_db_env` (3.10), for the user (`POSTGRES_USER`, else `postgres`; `sa` for SQL Server;
+  `MYSQL_USER` or `MARIADB_USER`, else `root`) and the database (`POSTGRES_DB`; `MYSQL_DATABASE` or
+  `MARIADB_DATABASE`).
+- **Ports pane and dashboard Ports section** (4.19): a listener whose program is `postgres`,
+  `sqlservr`, `mysqld`, or `mariadbd` offers **Open in Database**, prefilled with the port and no
+  user.
 
 A container or listener opens the connection dialog prefilled as a new connection (name from the
 container, or "program (port N)"; host `localhost`, TLS Prefer, password auth with Save password off,

@@ -38,7 +38,7 @@ const ENGINE_LABELS: Record<Engine, string> = {
   postgres: 'PostgreSQL',
   sqlserver: 'SQL Server',
   sqlite: 'SQLite',
-  mysql: 'MySQL (not supported yet)',
+  mysql: 'MySQL or MariaDB',
 };
 
 const AUTH_LABELS: Record<Auth, string> = {
@@ -60,7 +60,7 @@ const READ_ONLY_NOTES: Record<Engine, string> = {
   postgres: 'Sets default_transaction_read_only, which stops accidental writes but which a query can turn off.',
   sqlserver:
     'SQL Server has no read-only session, so this confirms every write instead. For a real guarantee, sign in with a login that has only read rights.',
-  mysql: '',
+  mysql: 'Runs SET SESSION TRANSACTION READ ONLY, which stops accidental writes but which a query can turn off.',
 };
 
 const FIELD_ORDER: readonly ConnectionField[] = ['name', 'path', 'host', 'port', 'user', 'auth', 'tokenCommand'];
@@ -101,7 +101,7 @@ export interface DraftOptions {
  */
 export type ConnectionStringHandler = (
   text: string,
-  engine: 'postgres' | 'sqlserver',
+  engine: 'postgres' | 'sqlserver' | 'mysql',
   handOff: () => void,
 ) => Promise<Connection | null>;
 
@@ -134,9 +134,8 @@ interface Field<C extends HTMLElement> {
 }
 
 /**
- * The connection popup (docs/design/database.md section 4.33): creates or edits one saved
- * connection of any engine (docs/design/proposals/database-pane.md, "Connections"). Resolves the
- * saved connection, or null on Escape, Cancel, or an outside click.
+ * The connection popup (docs/design/database.md section 4.33, "Connection dialog"): creates or
+ * edits one saved connection of any engine. Resolves the saved connection, or null on Escape, Cancel, or an outside click.
  *
  * Test needs the record in connections.json, since the core looks a connection up by id. So Test
  * saves the draft first, and Cancel puts the stored record back as it was (or removes it, for a
@@ -253,19 +252,16 @@ export class ConnectionDialog {
       // there like a `bb db add` one instead of being copied into this form's Password field.
       const connString = fromString ? this.field('Connection string', 'input') : null;
       if (connString) {
-        connString.control.placeholder = 'Server=...;Database=...  or  postgres://...';
+        connString.control.placeholder = 'Server=...;Database=...  or  postgres://...  or  mysql://...';
         connString.control.spellcheck = false;
         connString.control.autocomplete = 'off';
         connString.control.classList.add('command-pin-command');
-        connString.row.title = 'Paste a SQL Server or PostgreSQL connection string to fill in the fields';
+        connString.row.title = 'Paste a SQL Server, PostgreSQL, or MySQL connection string to fill in the fields';
       }
       const fillButton = connString ? this.overlayButton(connString.row, 'Fill in') : null;
 
-      // Engine. MySQL is listed only for a record that already has it, so opening one does not
-      // silently turn it into another engine.
       const engineField = this.field('Engine', 'select');
-      const engines: Engine[] = ['postgres', 'sqlserver', 'sqlite'];
-      if (base.engine === 'mysql') engines.push('mysql');
+      const engines: Engine[] = ['postgres', 'sqlserver', 'mysql', 'sqlite'];
       for (const e of engines) engineField.control.append(option(e, ENGINE_LABELS[e]));
       engineField.control.value = base.engine;
 
@@ -400,9 +396,6 @@ export class ConnectionDialog {
       colorControls.append(colorInput, colorClear);
       colorRow.append(colorText, colorControls);
       const tagColor = this.pair('', tag.row, colorRow);
-
-      const mysqlNote = note('connection-dialog-warning');
-      mysqlNote.textContent = 'MySQL is not supported yet: this connection can be edited and saved, but not opened.';
 
       const status = document.createElement('p');
       status.className = 'hook-dialog-line connection-dialog-status';
@@ -600,8 +593,6 @@ export class ConnectionDialog {
         readOnlyNote.textContent = READ_ONLY_NOTES[engine];
         readOnlyNote.hidden = readOnlyNote.textContent === '';
         agentWarning.hidden = !agentAccess.checked;
-        mysqlNote.hidden = engine !== 'mysql';
-        test.disabled = engine === 'mysql';
         syncPasswordHint();
         syncPlaceholders();
       };
@@ -735,9 +726,10 @@ export class ConnectionDialog {
         }
         fillButton.disabled = true;
         this.report(status, 'Reading the connection string...', false);
-        // The hint only settles a keyword string both drivers read; the proposal's dialog then
-        // says the engine was guessed. SQL Server is the likelier owner of such a string.
-        const hint = engine === 'postgres' ? 'postgres' : 'sqlserver';
+        // The hint settles a keyword string more than one driver reads; the proposal's dialog then
+        // says the engine was guessed. MySQL's keywords overlap both others, so only the chosen
+        // engine can name it; otherwise SQL Server is the likelier owner of such a string.
+        const hint = engine === 'postgres' || engine === 'mysql' ? engine : 'sqlserver';
         let handedOff = false;
         fromString(text, hint, () => {
           handedOff = true;
@@ -830,7 +822,6 @@ export class ConnectionDialog {
         agentRow,
         agentWarning,
         tagColor,
-        mysqlNote,
       );
       box.append(title, ...intro, fields, status, buttons);
       fillAuth(base.auth);

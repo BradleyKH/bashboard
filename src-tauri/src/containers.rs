@@ -843,7 +843,14 @@ fn action_engine(cli: &Path, ids: &[String], verb: &str) -> Result<(), String> {
 
 /// The only environment variables `container_db_env` reveals: enough to prefill a database
 /// connection, and never a password.
-const DB_ENV_KEYS: &[&str] = &["POSTGRES_USER", "POSTGRES_DB"];
+const DB_ENV_KEYS: &[&str] = &[
+    "POSTGRES_USER",
+    "POSTGRES_DB",
+    "MYSQL_USER",
+    "MYSQL_DATABASE",
+    "MARIADB_USER",
+    "MARIADB_DATABASE",
+];
 
 /// The allow-listed variables from `inspect` output (either engine: a JSON array whose first
 /// object holds `Config.Env` as `NAME=value` strings). Everything else, every password variable
@@ -1863,8 +1870,13 @@ mod tests {
         let env = db_env_from_inspect(all);
         let mut names: Vec<_> = env.keys().map(String::as_str).collect();
         names.sort_unstable();
-        assert_eq!(names, ["POSTGRES_DB", "POSTGRES_USER"]);
+        assert_eq!(
+            names,
+            ["MARIADB_DATABASE", "MARIADB_USER", "MYSQL_DATABASE", "MYSQL_USER", "POSTGRES_DB", "POSTGRES_USER"]
+        );
         assert_eq!(env["POSTGRES_USER"], "app");
+        assert_eq!(env["MYSQL_DATABASE"], "md");
+        assert_eq!(env["MARIADB_USER"], "a");
     }
 
     #[test]

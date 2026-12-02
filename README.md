@@ -34,8 +34,8 @@ AppImage), with macOS builds available for testing.
 - **Ports and Local Browser:** see and stop dev servers, preview `localhost` beside the
   terminal, and open local HTML files (such as a generated report) in the same pane.
 - **Containers:** start, stop, tail, and shell into Docker or Podman containers.
-- **Database:** run SQL against PostgreSQL, SQL Server (including Azure SQL and RDS), or a SQLite
-  file beside the terminal, with a schema tree, completion, a results grid, a JSON view, export,
+- **Database:** run SQL against PostgreSQL, SQL Server (including Azure SQL and RDS), MySQL, MariaDB, or a
+  SQLite file beside the terminal, with a schema tree, completion, a results grid, a JSON view, export,
   confirmation before risky writes, and a colored band on the title strip for the connection's
   environment. Files, Containers, and Ports offer to open a database they find.
 - **Tabs, layouts, and the command palette:** workspaces restore on relaunch, named layouts

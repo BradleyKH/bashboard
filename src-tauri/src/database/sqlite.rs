@@ -1411,13 +1411,4 @@ mod tests {
         session.fetch_more(0, 10, events_sink).unwrap();
         assert_eq!(errors(&collect(rx))[0].0, NOT_OPEN);
     }
-
-    #[test]
-    fn other_engines_are_not_supported_yet() {
-        let db = temp_db("engine", "");
-        let mut rec = record(&db, false);
-        rec.engine = Engine::Mysql;
-        rec.host = Some("localhost".into());
-        assert!(open_session(&rec, None, None).err().unwrap().contains("not supported yet"));
-    }
 }

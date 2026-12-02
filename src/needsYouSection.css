@@ -9,6 +9,8 @@
 }
 
 .favorite-row.needs-row {
+  position: relative;
+  isolation: isolate;
   padding-left: 8px;
   gap: 7px;
 }
@@ -36,6 +38,32 @@
   flex: 0 0 auto;
   color: #7f8c94;
   font-variant-numeric: tabular-nums;
+}
+
+/* Every row but a Blocked one glows once in the accent tint when it first appears. */
+.needs-row.arrived::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  animation: needs-arrive 1.6s ease-in-out both;
+  animation-delay: var(--arrive-phase, 0s);
+}
+
+@keyframes needs-arrive {
+  35% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .needs-row.arrived::before {
+    animation: none;
+  }
 }
 
 /* Lines up under the subject, past the icon. */

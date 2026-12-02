@@ -521,8 +521,8 @@ fn parse_keywords(input: &str, engine_hint: Option<Engine>) -> Result<Parsed, St
         (Some(hint), false, false) => (hint, true),
         (None, false, false) => {
             return Err(
-                "This connection string could be SQL Server or PostgreSQL; pass \
-                        --engine postgres or --engine sqlserver."
+                "This connection string could be SQL Server, PostgreSQL, or MySQL; pass \
+                        --engine postgres, --engine sqlserver, or --engine mysql."
                     .into(),
             );
         }

@@ -9,7 +9,7 @@ export interface PasswordPromptResult {
 }
 
 /**
- * The password asked for on connect (docs/design/proposals/database-pane.md, "Connections"): a
+ * The password asked for on connect (docs/design/database.md section 4.33, "Password prompt"): a
  * small modal naming the connection, with Save password and an optional error line for a password
  * the server refused. Resolves the typed password, or null on Escape, Cancel, or an outside
  * click. It keeps nothing: the field is emptied on every way out.

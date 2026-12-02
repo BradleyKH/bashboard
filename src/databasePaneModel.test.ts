@@ -47,9 +47,10 @@ describe('database picker', () => {
     expect(databaseChoices(['a'], null)).toEqual(['a']);
   });
 
-  it('reconnects Postgres, runs USE on SQL Server, and has nothing for SQLite', () => {
+  it('reconnects Postgres, runs USE on SQL Server and MySQL, and has nothing for SQLite', () => {
     expect(databaseSwitch('postgres')).toBe('reconnect');
     expect(databaseSwitch('sqlserver')).toBe('use');
+    expect(databaseSwitch('mysql')).toBe('use');
     expect(databaseSwitch('sqlite')).toBeNull();
   });
 });

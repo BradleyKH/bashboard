@@ -26,6 +26,11 @@ export interface ClassifiedStatement {
   hasWhere: boolean;
   /** A `SELECT` with a top-level `INTO`, which creates a table. */
   selectInto: boolean;
+  /**
+   * MySQL only: a `SET` or `START TRANSACTION` that could lift a read-only session or
+   * transaction, which MySQL's own read-only mode lets a query do.
+   */
+  liftsReadOnly: boolean;
 }
 
 export type ConfirmReason = 'no-where' | 'destructive' | 'write';
@@ -57,6 +62,8 @@ const WRITES = new Set([
   'EXEC', 'EXECUTE', 'CALL', 'DO', 'COPY', 'BULK',
   'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'ATTACH', 'DETACH',
 ]);
+// MySQL's writes beyond that list.
+const MYSQL_WRITES = new Set(['LOAD', 'HANDLER', 'LOCK']);
 const DESTRUCTIVE = new Set(['DROP', 'TRUNCATE', 'ALTER']);
 
 // The keywords that begin the main statement after a CTE list.
@@ -122,10 +129,36 @@ function cteWrites(sql: string, tokens: SqlToken[], end: number): { keyword: str
   return out;
 }
 
-function classifySpan(sql: string, span: StatementSpan, offset: number): ClassifiedStatement {
+const SET_SCOPES = new Set(['SESSION', 'GLOBAL', 'LOCAL', 'PERSIST', 'PERSIST_ONLY']);
+
+function hasReadWrite(words: string[]): boolean {
+  return words.some((w, i) => w === 'READ' && words[i + 1] === 'WRITE');
+}
+
+/**
+ * MySQL statements that could turn read-only off: any assignment of `transaction_read_only` or
+ * `tx_read_only` (`SET GLOBAL x`, `SET @@session.x`, and the like), any `SET [scope] TRANSACTION`,
+ * and `START TRANSACTION READ WRITE`. Isolation-level changes count with `READ WRITE`, as in
+ * classify.rs, since telling the two apart is not worth a mistake.
+ */
+function liftsReadOnly(tokens: SqlToken[], keyword: string): boolean {
+  const words = tokens.filter((t) => t.kind === 'word').map((t) => t.word as string);
+  if (keyword === 'START') return words[1] === 'TRANSACTION' && hasReadWrite(words);
+  if (keyword !== 'SET') return false;
+  if (words.some((w) => w === 'TRANSACTION_READ_ONLY' || w === 'TX_READ_ONLY')) return true;
+  const scoped = SET_SCOPES.has(words[1]);
+  return (scoped ? words[2] : words[1]) === 'TRANSACTION';
+}
+
+function classifySpan(sql: string, span: StatementSpan, offset: number, dialect: Dialect): ClassifiedStatement {
   const { tokens } = span;
   const withList = tokens[0]?.kind === 'word' && tokens[0].word === 'WITH';
-  const at = withList ? bodyIndex(sql, tokens) : 0;
+  let at = withList ? bodyIndex(sql, tokens) : 0;
+  // MySQL allows `(SELECT ...) UNION (SELECT ...) INTO OUTFILE ...`, so the keyword is read past
+  // any opening parentheses.
+  if (dialect === 'mysql') {
+    while (tokens[at]?.kind === 'punct' && sql[tokens[at].start] === '(') at++;
+  }
   const head = tokens[at];
   let keyword = head?.kind === 'word' ? (head.word as string) : '';
   let depth = 0;
@@ -158,6 +191,7 @@ function classifySpan(sql: string, span: StatementSpan, offset: number): Classif
     start: span.start + offset,
     hasWhere,
     selectInto,
+    liftsReadOnly: dialect === 'mysql' && liftsReadOnly(tokens, keyword),
   };
 }
 
@@ -232,11 +266,11 @@ function spansOf(sql: string, dialect: Dialect): { span: StatementSpan; offset: 
 
 /** Each statement of the script with its first keyword (after comments and a CTE list) and shape. */
 export function classify(sql: string, dialect: Dialect): ClassifiedStatement[] {
-  return spansOf(sql, dialect).map(({ span, offset, sql: text }) => classifySpan(text, span, offset));
+  return spansOf(sql, dialect).map(({ span, offset, sql: text }) => classifySpan(text, span, offset, dialect));
 }
 
-function isWrite(s: ClassifiedStatement): boolean {
-  return WRITES.has(s.keyword) || s.selectInto;
+function isWrite(s: ClassifiedStatement, dialect: Dialect): boolean {
+  return WRITES.has(s.keyword) || s.selectInto || s.liftsReadOnly || (dialect === 'mysql' && MYSQL_WRITES.has(s.keyword));
 }
 
 /** The statements to ask about before running the script, in order. */
@@ -248,7 +282,7 @@ export function confirmationsFor(
   const guarded = options.prod || (dialect === 'sqlserver' && options.sqlServerReadOnly);
   const out: Confirmation[] = [];
   for (const statement of classify(sql, dialect)) {
-    if (!isWrite(statement)) continue;
+    if (!isWrite(statement, dialect)) continue;
     let reason: ConfirmReason | null = null;
     if (options.confirmWrites) {
       if (DESTRUCTIVE.has(statement.keyword)) reason = 'destructive';

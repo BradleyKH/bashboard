@@ -1,4 +1,4 @@
-// Token command presets for the connection dialog (docs/design/proposals/database-pane.md,
+// Token command presets for the connection dialog (docs/design/database.md section 3.36,
 // "Token commands"). A preset fills the connection's argument list; the user can edit it after.
 import { defaultPort, type Connection, type Engine } from './connectionsModel';
 

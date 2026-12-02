@@ -856,8 +856,9 @@ body.dashboard-resizing {
   padding: 6px 8px;
 }
 
-/* A waiting terminal's whole card breathes a faint accent tint, under its content. */
-.terminal-card.waiting::before {
+/* A waiting terminal's whole card, and its Needs you row, breathe a faint accent tint under their content. */
+.terminal-card.waiting::before,
+.needs-row.waiting::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -877,7 +878,8 @@ body.dashboard-resizing {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .terminal-card.waiting::before {
+  .terminal-card.waiting::before,
+  .needs-row.waiting::before {
     animation: none;
     opacity: 0.7;
   }

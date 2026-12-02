@@ -43,6 +43,10 @@ fn mssql(auth: Auth) -> ConnectionRecord {
     record("c", Engine::Sqlserver, Some(auth))
 }
 
+fn mysql(auth: Auth) -> ConnectionRecord {
+    record("c", Engine::Mysql, Some(auth))
+}
+
 fn sqlite_file(path: &std::path::Path) -> ConnectionRecord {
     ConnectionRecord { path: Some(path.to_string_lossy().into_owned()), ..record("c", Engine::Sqlite, None) }
 }
@@ -293,6 +297,31 @@ fn a_rejected_password_is_reported_scrubbed_and_forgotten() {
 }
 
 #[test]
+fn a_mysql_access_denied_is_reported_scrubbed_and_forgotten() {
+    let f = fake_with(Config::default(), |secret| {
+        format!("Could not connect to db.example:3306: Access denied for user 'me'@'host' ({secret}) (error 1045)")
+    });
+    let rec = mysql(Auth::Password);
+    f.state.connect("m", rec.clone(), pw("good"), None, no_store).unwrap();
+    let error = f.state.connect("m", rec.clone(), pw("bad-secret"), None, no_store).err().unwrap();
+    assert!(error.starts_with(AUTH_FAILED_PREFIX), "{error}");
+    assert!(!error.contains("bad-secret"), "{error}");
+    assert_eq!(f.state.connect("m", rec, None, None, no_store).err().unwrap(), NEEDS_PASSWORD);
+
+    // A refused connection is not a rejected login.
+    let f = fake_with(Config::default(), |_| "Could not connect to db.example:3306: Connection refused".into());
+    let error = f.state.connect("m", mysql(Auth::Password), pw("bad"), None, no_store).err().unwrap();
+    assert!(!error.starts_with(AUTH_FAILED_PREFIX), "{error}");
+}
+
+#[test]
+fn a_mysql_token_command_goes_as_a_password() {
+    let f = fake(Config::default());
+    f.state.connect("m", mysql(Auth::TokenCommand), None, None, no_store).unwrap();
+    assert_eq!(f.credentials(), vec![some("pw:tok-1")]);
+}
+
+#[test]
 fn other_connect_failures_keep_the_password_and_have_no_prefix() {
     let f = fake_with(Config::default(), |secret| format!("timed out connecting with {secret}"));
     let rec = pg(Auth::Password);
@@ -444,6 +473,42 @@ fn sql_server_changes_database_with_use_and_reconnects_only_when_closed() {
     assert!(state.use_database("q", "other").is_err());
     state.disconnect("q");
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn mysql_changes_database_with_use_and_reconnects_only_when_closed() {
+    let f = fake(Config::default());
+    f.state.connect("m", mysql(Auth::None), None, None, no_store).unwrap();
+    f.state.use_database("m", " other ").unwrap();
+    assert_eq!(*f.switched.lock_or_recover(), vec!["other".to_string()]);
+    assert_eq!(f.state.history_target("m"), Some(("c".into(), some("other"))));
+    assert_eq!(f.opens().len(), 1);
+
+    // A session that cannot run `USE` is replaced by one opened in the database, which a later
+    // reopen keeps.
+    let f = fake(Config { switch_fails: true, ..Config::default() });
+    f.state.connect("m", mysql(Auth::None), None, None, no_store).unwrap();
+    f.state.use_database("m", "other").unwrap();
+    assert_eq!(f.opens(), vec![(None, None), (None, some("other"))]);
+    assert_eq!(f.state.history_target("m"), Some(("c".into(), some("other"))));
+
+    // An open transaction is never traded for a reconnect.
+    let f = fake(Config { switch_fails: true, in_transaction: true, ..Config::default() });
+    f.state.connect("m", mysql(Auth::None), None, None, no_store).unwrap();
+    assert!(f.state.use_database("m", "other").is_err());
+    assert_eq!(f.opens().len(), 1);
+}
+
+#[test]
+fn mysql_shares_one_metadata_session_across_databases() {
+    let f = fake(Config::default());
+    let now = Instant::now();
+    let rec = mysql(Auth::None);
+    f.state.connect("m", rec.clone(), None, None, no_store).unwrap();
+    assert_eq!(names(f.state.schema(rec.clone(), None, &[], no_store, now)), ["s2"]);
+    assert_eq!(names(f.state.schema(rec.clone(), some("shop"), &["shop".into()], no_store, now)), ["s2"]);
+    assert_eq!(names(f.state.schema(rec, some("blog"), &["blog".into()], no_store, now)), ["s2"]);
+    assert_eq!(f.opens()[1..], [(None, None)]);
 }
 
 fn names(nodes: Result<Vec<SchemaNode>, String>) -> Vec<String> {

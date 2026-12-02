@@ -95,7 +95,7 @@ export async function showProposal(p: NormalizedProposal): Promise<void> {
  */
 export async function openConnectionString(
   text: string,
-  engine: 'postgres' | 'sqlserver' | null,
+  engine: 'postgres' | 'sqlserver' | 'mysql' | null,
   handOff: () => void,
 ): Promise<Connection | null> {
   const wire = await dbProposeString(text, engine);
