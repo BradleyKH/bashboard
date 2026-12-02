@@ -447,7 +447,9 @@ of the old page.
 **Hung-page watchdog** (`src-tauri/src/page_watchdog.rs`). Every 5 seconds the core emits
 `watchdog://ping`, and the page answers with `page_pong` (`src/pageWatchdog.ts`, registered first
 thing at startup). Events run promptly in a hidden page, unlike its throttled timers, so the
-check holds while the window is covered; time spent minimized does not count. Until the first
+check holds while the window is covered; time spent minimized does not count, and neither does
+time the machine spent asleep: a watchdog tick arriving more than 20 seconds after the last one
+means nothing could run, so the count restarts from that tick. Until the first
 answer after a load, nothing is judged. After 30 seconds without an answer, a native dialog
 offers Reload or Wait. Wait allows another 30 seconds; Reload reloads the page, unless it has
 answered meanwhile, and a page still silent 30 seconds after that is rebuilt as for a dead

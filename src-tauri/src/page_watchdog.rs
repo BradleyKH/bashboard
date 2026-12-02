@@ -19,6 +19,9 @@ use crate::app_log::stamp;
 const PING_EVERY: Duration = Duration::from_secs(5);
 /// Long enough for a heavy restore or a big paste; a page this late is not coming back.
 const HUNG_AFTER: Duration = Duration::from_secs(30);
+/// A tick this much later than `PING_EVERY` means the whole machine or process was paused (the
+/// laptop slept), not the page: the wall clock ran on while nothing, the page included, could.
+const STALL_AFTER: Duration = Duration::from_secs(15);
 
 /// When the page last answered, in ms since the epoch. 0 means no page has answered since the
 /// last load began, so a page still starting up is never taken for a hung one.
@@ -57,14 +60,28 @@ pub fn start(app: &AppHandle) {
     let spawned = thread::Builder::new()
         .name("page-watchdog".into())
         .spawn(move || {
+            let mut last_tick = now_ms();
             loop {
                 thread::sleep(PING_EVERY);
+                let tick = now_ms();
+                let stalled = was_stalled(last_tick, tick);
+                last_tick = tick;
                 let Some(window) = app.get_webview_window("main") else {
                     continue;
                 };
                 let _ = window.emit("watchdog://ping", ());
                 let last = LAST_PONG.load(Ordering::SeqCst);
                 if last == 0 {
+                    continue;
+                }
+                // After a sleep, the page gets a full period from waking to answer, rather than
+                // being judged on a pong that went stale while it could not run.
+                if stalled {
+                    eprintln!(
+                        "{} watchdog: resumed after a pause; restarting the count",
+                        stamp()
+                    );
+                    LAST_PONG.store(tick, Ordering::SeqCst);
                     continue;
                 }
                 // Time spent minimized does not count against the page.
@@ -80,6 +97,11 @@ pub fn start(app: &AppHandle) {
     if let Err(e) = spawned {
         eprintln!("page watchdog: could not start: {e}");
     }
+}
+
+/// Whether the gap between two watchdog ticks, in ms since the epoch, shows a pause.
+fn was_stalled(prev_tick: u64, tick: u64) -> bool {
+    tick.saturating_sub(prev_tick) > (PING_EVERY + STALL_AFTER).as_millis() as u64
 }
 
 fn recover(app: &AppHandle, window: &tauri::WebviewWindow) {
@@ -133,5 +155,27 @@ fn recover(app: &AppHandle, window: &tauri::WebviewWindow) {
     app.state::<crate::browser::BrowserState>().reset();
     if let Err(e) = window.reload() {
         eprintln!("{} could not reload the page: {e}", stamp());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_on_time_tick_is_not_a_stall() {
+        assert!(!was_stalled(1_000, 1_000 + 5_000));
+        assert!(!was_stalled(1_000, 1_000 + 19_000));
+    }
+
+    #[test]
+    fn a_long_gap_is_a_stall() {
+        assert!(was_stalled(1_000, 1_000 + 21_000));
+        assert!(was_stalled(1_000, 1_000 + 3_600_000));
+    }
+
+    #[test]
+    fn a_clock_set_back_is_not_a_stall() {
+        assert!(!was_stalled(10_000, 1_000));
     }
 }
