@@ -1,0 +1,54 @@
+/* The hook install preview (docs/design/sessions.md section 3.3); the box is a .hook-dialog. */
+
+/* Scrolls on its own so a long preview keeps the buttons in view. */
+.hook-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.hook-dialog-keys {
+  margin: 0 0 4px;
+  color: #eef3f5;
+  font: 11px ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.hook-dialog-diff {
+  padding: 6px 0;
+  overflow-x: auto;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  font: 11px / 1.4 ui-monospace, Consolas, monospace;
+}
+
+.hook-dialog-diff > div {
+  min-width: max-content;
+  padding: 0 8px;
+  white-space: pre;
+}
+
+.hook-dialog-diff > .add {
+  background: rgba(60, 160, 80, 0.2);
+  color: #6fcf7f;
+}
+
+.hook-dialog-diff > .del {
+  background: rgba(200, 70, 70, 0.2);
+  color: #e8716f;
+}
+
+.hook-dialog-diff > .gap {
+  color: #8a959b;
+}
+
+.hook-dialog-file > summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.hook-dialog-file > .hook-dialog-diff {
+  margin-top: 6px;
+}

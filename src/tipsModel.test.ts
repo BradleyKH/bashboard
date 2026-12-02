@@ -18,9 +18,10 @@ describe('TIPS', () => {
   it('shows the tips whose keys macOS binds by default, without the Local Browser or Media', () => {
     const ids = availableTips(MAC_DEFAULT_KEYBINDINGS, 'macos').map((t) => t.id);
     expect(ids).not.toContain('localhost-links');
+    expect(ids).not.toContain('local-browser');
     expect(ids).not.toContain('media-menu');
     // splitAuto and the rest are bound on macOS too, so only the features drop tips.
-    expect(ids.length).toBe(TIPS.length - 2);
+    expect(ids.length).toBe(TIPS.length - 3);
   });
 });
 

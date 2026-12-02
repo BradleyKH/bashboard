@@ -198,9 +198,20 @@ exact transitions as they happen.
 
   The dashboard panel has an "Install Claude Code hooks" button, shown while Claude Code is
   detected (`~/.claude` exists, checked at startup) and the hooks are not fully installed. It shows the exact JSON it will merge and writes it only after
-  confirmation; it never edits `settings.json` silently. The preview lists the hooks it would
-  rewrite ("Updates these hooks in") and the hooks it would append ("Adds these hooks to")
-  separately, showing both blocks when both apply. When nothing would be added and either
+  confirmation; it never edits `settings.json` silently. The preview lists the entries it would
+  rewrite ("Changes these entries in") and the entries it would append ("Adds these entries to")
+  separately, showing both blocks when both apply. Each rewritten entry is a line diff of its
+  current value against its new one (for a hook event, only Bashboard's handlers, not the other
+  handlers in their group); each added entry shows as all added lines. Entries whose before and
+  after match are merged under one list of names, since an update usually rewrites every event
+  the same way. The hook program line names the installed and bundled versions when the
+  installed program carries one. A collapsed "Show every change to the file" section holds a
+  diff of the whole file, folded to three lines of context, so a change outside the listed
+  entries is visible too. Before overwriting an existing file, the install copies it to the same
+  name with `.bashboard-backup` appended, replacing an earlier copy; the preview names the copy
+  and so does the toast after the install. A merged file is written with the indentation of its
+  first indented line, its line endings, and its final newline or lack of one, so the whole-file
+  diff shows only what the install changed. When nothing would be added and either
   existing Bashboard handlers run an older command or the program is outdated, the button, the
   dialog title, and its confirm button say "Update" instead of "Install". When every handler is
   already current and only the program needs writing, the dialog says the hooks in settings are
@@ -253,8 +264,11 @@ exact transitions as they happen.
   | `SessionEnd` | Session unbound from its pane |
 
 - The install is per agent: `hooks_install_preview(agent)` returns the file it will change, the
-  JSON it will add, whether the hooks are already in, whether the agent is detected, and for
-  Codex the trust state; `hooks_install(agent)` writes it. An absent agent means Claude Code.
+  entries it will add, the entries it will rewrite with their current values, the installed and
+  bundled hook program versions, the file's text now and as it will be written, the backup path,
+  whether the hooks are already in, whether the agent is detected, and for Codex the trust state;
+  `hooks_install(agent)` writes it and returns the backup path. An absent agent means Claude
+  Code.
 - The receiver accepts `POST /hook`, `POST /cli` (3.13), `POST /ci` (3.23), `POST /size`
   (3.25), `POST /worktree` (3.27), and `POST /usage` (3.28). A `/ci`, `/size`, or `/worktree`
   request, which can wait seconds on a code host, a large diff, or a checkout, is

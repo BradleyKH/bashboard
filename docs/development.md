@@ -155,6 +155,25 @@ AppImage, and Arch package (from the `.rpm`, in an Arch container) and uploads t
 `bashboard-linux` artifact; [Testing a Linux
 build](linux-testing.md) lists what to check with them.
 
+**Choosing the version.** Bashboard is an app, not a library, and nearly every release adds
+features, so the minor number marks the releases a user has to notice, act on, or adjust to.
+Bump the minor number (and reset the patch to 0) when a release does any of these:
+
+- adds a new top-level capability worth announcing on its own, such as a new pane kind or a
+  new coding agent;
+- asks the user to do something after updating, such as reinstalling the agent hooks (a hook
+  protocol version bump), changing a `~/.bashrc` line from `docs/setup.md`, or signing in again;
+- renames, removes, or changes the meaning of a setting, a default keybinding, a `bb` command,
+  or a saved file format, even when the old form keeps working;
+- drops support for an OS, shell, or coding agent.
+
+Everything else is a patch: fixes, polish, smaller features that extend an existing pane, and
+new settings whose default keeps the current behavior. A quick test is whether the release notes
+need to tell users something they must know, beyond what is new; if so, it is a minor release.
+Version 1.0.0 marks the point where settings, saved workspace state, the `bb` CLI, and the hook
+protocol stop changing incompatibly without a migration; from then on, the major number takes
+over the "must act" cases above.
+
 To publish a release:
 
 1. Run `pnpm version:set <version>` (for example `0.2.0`). It sets the version in

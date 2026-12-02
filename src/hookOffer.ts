@@ -20,16 +20,16 @@ export class HookOffer {
   constructor(private readonly deps: HookOfferDeps) {
     this.dialog = new HookInstallDialog({
       onConfirm: async (agent) => {
-        await hookInstall(agent);
+        const { backupPath } = await hookInstall(agent);
         void this.refresh();
         const name = agentName(agent);
-        showToast(
+        const done =
           agent === 'codex'
             ? 'Codex hooks installed. Codex will ask you to trust them on its next start.'
             : agent === 'claude'
               ? `${name} hooks installed. ${name} sessions started from now on report waiting, and its status line reports usage limits.`
-              : `${name} hooks installed. ${name} sessions started from now on report waiting.`,
-        );
+              : `${name} hooks installed. ${name} sessions started from now on report waiting.`;
+        showToast(backupPath ? `${done} The file as it was is saved at ${backupPath}.` : done);
       },
       onClose: deps.focusTerminal,
     });

@@ -1,6 +1,8 @@
+import './hookInstallDialog.css';
 import { agentName, isPreviewAgent } from './agentNames';
 import type { HookAgentId, HookInstallPreview } from './hookInstall';
-import { hookAction, hookActionVerb, scriptLineLabel } from './hookInstallModel';
+import { type EntryChange, entryChanges, hookAction, hookActionVerb, scriptLineLabel } from './hookInstallModel';
+import { type DiffRow, diffLines, hunks } from './textDiffModel';
 
 export interface HookInstallDialogCallbacks {
   /** Performs the install; a rejection is shown in the dialog and leaves it open. */
@@ -57,15 +59,17 @@ export class HookInstallDialog {
     title.textContent = `${verb} ${name} hooks`;
 
     const details: HTMLElement[] = [];
-    const scriptLabel = scriptLineLabel(preview.scriptState);
+    const scriptLabel = scriptLineLabel(preview);
     if (scriptLabel) details.push(this.line(scriptLabel, preview.scriptPath));
     const updates = Object.keys(preview.updates).length > 0;
     const additions = Object.keys(preview.additions).length > 0;
     if (updates) {
-      details.push(this.line('Updates these hooks in', preview.settingsPath), this.json(preview.updates));
+      details.push(this.line('Changes these entries in', preview.settingsPath));
+      details.push(...entryChanges(preview.updates, preview.previous).map((c) => this.change(c)));
     }
     if (additions) {
-      details.push(this.line('Adds these hooks to', preview.settingsPath), this.json(preview.additions));
+      details.push(this.line('Adds these entries to', preview.settingsPath));
+      details.push(...entryChanges(preview.additions).map((c) => this.change(c)));
     }
     if (!updates && !additions) {
       const change = preview.scriptState === 'missing' ? 'written' : 'updated';
@@ -73,6 +77,12 @@ export class HookInstallDialog {
         this.line('The hooks in', preview.settingsPath, ` are already in place; only the hook program will be ${change}.`),
       );
     }
+    const whole = this.wholeFile(preview);
+    if (whole) details.push(whole);
+    if (preview.backupPath) details.push(this.line('First saves the file as it is now to', preview.backupPath));
+    const body = document.createElement('div');
+    body.className = 'hook-dialog-body';
+    body.append(...details);
 
     this.error = document.createElement('div');
     this.error.className = 'hook-dialog-error';
@@ -93,8 +103,7 @@ export class HookInstallDialog {
     buttons.className = 'hook-dialog-buttons';
     buttons.append(this.cancel, this.install);
 
-    box.append(title);
-    box.append(...details);
+    box.append(title, body);
     box.append(this.note("Only Bashboard's own hooks are added or changed; any other hooks you have are left as they are."));
     if (isPreviewAgent(this.agent)) {
       box.append(this.note(`${name} support is a preview.`));
@@ -125,11 +134,45 @@ export class HookInstallDialog {
     return p;
   }
 
-  private json(value: unknown): HTMLElement {
-    const pre = document.createElement('pre');
-    pre.className = 'hook-dialog-json';
-    pre.textContent = JSON.stringify(value, null, 2);
-    return pre;
+  /** One change under the names of the entries it applies to. */
+  private change(c: EntryChange): HTMLElement {
+    const wrap = document.createElement('div');
+    const keys = document.createElement('p');
+    keys.className = 'hook-dialog-keys';
+    keys.textContent = c.keys.join(', ');
+    wrap.append(keys, this.diff(c.lines));
+    return wrap;
+  }
+
+  /**
+   * The whole file as install rewrites it, folded to the changed lines, so a change outside
+   * Bashboard's entries (reformatting, say) cannot go unseen. Null when the file is left alone.
+   */
+  private wholeFile(preview: HookInstallPreview): HTMLElement | null {
+    if (preview.afterText == null) return null;
+    const details = document.createElement('details');
+    details.className = 'hook-dialog-file';
+    const summary = document.createElement('summary');
+    summary.textContent = preview.beforeText == null ? 'Show the new file' : 'Show every change to the file';
+    details.append(summary, this.diff(hunks(diffLines(preview.beforeText ?? '', preview.afterText))));
+    return details;
+  }
+
+  private diff(rows: DiffRow[]): HTMLElement {
+    const box = document.createElement('div');
+    box.className = 'hook-dialog-diff';
+    for (const r of rows) {
+      const row = document.createElement('div');
+      row.className = r.kind;
+      if (r.kind === 'gap') {
+        row.textContent = `... ${r.lines} unchanged line${r.lines === 1 ? '' : 's'}`;
+      } else {
+        const mark = r.kind === 'add' ? '+' : r.kind === 'del' ? '-' : ' ';
+        row.textContent = `${mark} ${r.text}`;
+      }
+      box.append(row);
+    }
+    return box;
   }
 
   private line(label: string, path: string, after = ''): HTMLElement {

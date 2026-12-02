@@ -51,6 +51,10 @@ export const TIPS: readonly Tip[] = [
     text: "A scratch pad ({newScratch}) is a place to draft a long prompt. Mod+Enter pastes it into the tab's last terminal without pressing Enter, so you can review it there.",
   },
   {
+    id: 'scratch-save',
+    text: "A scratch pad's Save as writes it to a file and turns the pad into a Files pane on that file, so a draft can become a real document.",
+  },
+  {
     id: 'multiline-prompt',
     text: 'Shift+Enter sends a newline without submitting, for multi-line prompts in Claude Code.',
   },
@@ -65,6 +69,10 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'dock-panes',
     text: "Drag a pane by its title strip onto another pane's edge to dock it there, or onto its center to swap the two.",
+  },
+  {
+    id: 'new-tab',
+    text: "Right-click a pane's title strip and choose Move to new tab, or drag the pane onto the tab strip past the last tab, to give it a tab of its own.",
   },
   {
     id: 'move-to-tab',
@@ -116,8 +124,20 @@ export const TIPS: readonly Tip[] = [
     text: '{focusDashboard} moves focus into the dashboard, where the arrow keys move between rows and Enter clicks one. {focusDashboard} or Escape goes back.',
   },
   {
+    id: 'agent-filter',
+    text: "The sparkle button on the dashboard's Panes header shows only the terminals running an agent. Each card's context bar turns amber at 80% full and red at 90%.",
+  },
+  {
     id: 'needs-you',
     text: "The dashboard's Needs you list gathers waiting terminals, failed builds, pull requests to review, and usage limits near their end. Click a row to go to it.",
+  },
+  {
+    id: 'usage-limits',
+    text: "Once an agent's 5-hour or weekly usage limit passes 80%, it joins Needs you. Right-click a usage or Ship row there and choose Hide until it changes to put it away.",
+  },
+  {
+    id: 'command-done',
+    text: 'A long shell command that finishes while you look elsewhere marks its terminal done, or failed when it exits nonzero. It needs the shell lines from the setup guide.',
   },
   {
     id: 'git-pane',
@@ -132,12 +152,24 @@ export const TIPS: readonly Tip[] = [
     text: 'In a Git pane, select the newest commit for Undo commit. Its changes are staged again and its message goes back into the commit box.',
   },
   {
+    id: 'push-up-to-here',
+    text: 'In a Git pane, right-click an older unpushed commit and choose Push up to here to push it and the ones before it, keeping newer commits local.',
+  },
+  {
+    id: 'clean-up-gone',
+    text: "Clean up N gone, in a Git pane's Branches tab, deletes every branch whose remote branch was deleted, usually after its pull request merged. A toast offers Restore.",
+  },
+  {
     id: 'branch-size',
     text: 'An amber line count beside a branch means it has grown past the size limit. Hover it to see what was counted and what was left out.',
   },
   {
     id: 'new-worktree',
     text: "New worktree... in the command palette creates a worktree for a task, runs the repo's setup script, and can start an agent there with a prompt.",
+  },
+  {
+    id: 'worktree-include',
+    text: 'List gitignored files such as .env or node_modules in a .worktreeinclude file at the repo root, and New worktree copies them in. BB_WORKTREE_INDEX in the setup script gives each worktree its own ports.',
   },
   {
     id: 'search-selection',
@@ -156,6 +188,10 @@ export const TIPS: readonly Tip[] = [
     text: 'In a Files pane, typing filters the list, F2 renames, and Mod+C and Mod+V copy files, even to and from your file manager.',
   },
   {
+    id: 'files-move',
+    text: 'Drag files onto a folder row in a Files pane to move them there, such as a finished plan into done/. The Tree button shows the folders as an expandable tree.',
+  },
+  {
     id: 'find',
     text: "{find} searches the focused terminal's scrollback. Enter and Shift+Enter step through the matches.",
   },
@@ -165,16 +201,41 @@ export const TIPS: readonly Tip[] = [
     feature: 'localBrowser',
   },
   {
+    id: 'local-browser',
+    text: "A Local Browser pane's address bar takes a bare port such as 5173, and its device menu shows the page at phone or tablet size. bb browse opens one, for a local .html file too.",
+    feature: 'localBrowser',
+  },
+  {
     id: 'ports',
     text: "The dashboard's Ports section lists the dev servers listening on your machine and the pane that started each. Right-click one to open it or stop it.",
+  },
+  {
+    id: 'containers',
+    text: "Right-click a project in the dashboard's Containers section to start or stop all of it. In the Containers pane, Shell opens a terminal inside a running container.",
   },
   {
     id: 'database',
     text: 'A Database pane runs SQL against PostgreSQL, SQL Server, or SQLite beside your terminals. Open one from Launch ({openLaunch}, then D).',
   },
   {
+    id: 'database-import',
+    text: 'In a Database pane, Import from repo finds the connection strings in appsettings.json, user secrets, and .env files. Tag a connection prod and its pane gets a red band.',
+  },
+  {
+    id: 'database-agents',
+    text: "A Database pane's Export copies rows as Markdown, ready for an agent's prompt. Tick Allow agents to query on a connection, and agents can read it with bb db query without seeing its password.",
+  },
+  {
     id: 'ship',
     text: "A Ship pane shows your repos' CI runs and pull requests. Pin repos to its Overview, and their failures and review requests join Needs you.",
+  },
+  {
+    id: 'fix-with-agent',
+    text: "Right-click a failed run in a Ship pane and choose Fix with agent: its failed jobs and log lines are typed into an agent terminal in the repo, without pressing Enter. A container's logs have the same button.",
+  },
+  {
+    id: 'ci-on-card',
+    text: "After a push, the branch's CI run shows as a chip on the terminal's dashboard card, and a failed run marks the terminal failed. It needs a code host account signed in.",
   },
   {
     id: 'sessions',
@@ -183,6 +244,10 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'resume',
     text: "On relaunch, Bashboard reopens your tabs and types each agent's resume command, so sessions pick up where they left off.",
+  },
+  {
+    id: 'local-models',
+    text: 'While Ollama runs, {openLaunch} lists entries such as Claude Code on a local model, which start the agent against one of your Ollama models.',
   },
   {
     id: 'background',
@@ -194,11 +259,19 @@ export const TIPS: readonly Tip[] = [
   },
   {
     id: 'text-size',
-    text: "{increaseFontSize} and {decreaseFontSize} change the text size of every terminal and pane; a pane's own − and + buttons adjust from there.",
+    text: "{increaseFontSize} and {decreaseFontSize} change the text size of every terminal and pane; a pane's own − and + buttons adjust from there; Interface size in Settings sizes the buttons, bars, and titles.",
   },
   {
     id: 'agent-glow',
-    text: 'Agent glow, under Appearance in Settings, makes a terminal glow softly while an agent works in it.',
+    text: "Agent glow, under Appearance in Settings, makes a terminal glow softly while an agent works in it, and Border lights send small lights around each pane's border.",
+  },
+  {
+    id: 'cloud-chip',
+    text: "Turn on Cloud context chips in Settings to show each terminal's AWS profile and region on its title strip, in red for a production profile.",
+  },
+  {
+    id: 'take-tour',
+    text: 'Take the tour, in the Help tab ({showHelp}), walks through the main keys one at a time.',
   },
   {
     id: 'rebind',
@@ -206,7 +279,7 @@ export const TIPS: readonly Tip[] = [
   },
   {
     id: 'bb-cli',
-    text: 'The bb command lets a shell, or an agent working in one, drive Bashboard: open panes beside it, show a local page, follow CI, and more. The CLI tab ({showHelp}, then CLI) lists every command with examples.',
+    text: "The bb command lets a shell, or an agent working in one, drive Bashboard: open panes beside it, show a local page, follow CI, and more. The CLI tab ({showHelp}, then CLI) lists every command with examples, and Help's Setup list installs a skill that teaches Claude Code to use bb.",
   },
 ];
 

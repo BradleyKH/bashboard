@@ -215,9 +215,16 @@ is installed. Claude sessions started after the install report `waiting`.
 The hook program carries a version. When the hooks are registered but the installed program is
 older than the app's (or has no version), or the registered entries run an older command, the
 button reads **Update Claude Code hooks** and the Setup list shows that the hooks are out of date.
-The confirmation lists the entries it rewrites apart from any it adds, and updating changes only
-what is out of date. A program from a newer Bashboard counts as installed and is never replaced
-by an older one. The same applies to the Codex and Copilot hooks below.
+The confirmation names the program's old and new versions, and shows each entry it rewrites as
+the lines it removes and adds, apart from any entries it adds. Entries that change the same way
+are shown once under all their event names. **Show every change to the file** expands a diff of
+the whole file as it will be written, so nothing changes out of sight; the rewrite keeps the
+file's own indentation and line endings. Updating changes only what is out of date. Before
+overwriting an existing file, the install saves it beside the original with `.bashboard-backup`
+appended (`~/.claude/settings.json.bashboard-backup`), replacing the copy from any earlier
+install, and the confirmation and the message after it name that copy. A program from a newer
+Bashboard counts as installed and is never replaced by an older one. The same applies to the
+Codex and Copilot hooks below.
 
 To add them by hand, copy `bb.exe` from the install folder to
 `~/.claude/hooks/bashboard-hook.exe` (on macOS and Linux, `bb` to `bashboard-hook`, and drop

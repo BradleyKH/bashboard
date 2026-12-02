@@ -50,6 +50,8 @@ const COPILOT_EVENTS: [&str; 6] = [
     "SessionEnd",
 ];
 const COPILOT_FILE: &str = "bashboard.json";
+/// Appended to a hook config file's name for the copy install keeps of it before overwriting.
+const BACKUP_SUFFIX: &str = ".bashboard-backup";
 
 /// Whether Codex will run the installed hooks, read from `config.toml`'s `[hooks.state]` table.
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -93,10 +95,24 @@ pub struct Preview {
     /// Events install would append a group to, each with the group it would register. For
     /// Claude, also `statusLine` when install writes it (see `claude_merged`).
     pub additions: Map<String, Value>,
-    /// Events whose existing Bashboard handlers install would rewrite, in the same shape.
+    /// Events whose existing Bashboard handlers install would rewrite, each with those handlers
+    /// as install leaves them (Copilot: the event's entries). For Claude, also `statusLine`.
     pub updates: Map<String, Value>,
+    /// For each key of `updates`, its value as the file has it now, so the dialog can show
+    /// before and after. A key missing here has no current value.
+    pub previous: Map<String, Value>,
     pub already_installed: bool,
     pub script_state: ScriptState,
+    /// The version marker in the installed hook program; None when it is missing or has none.
+    pub installed_version: Option<u32>,
+    /// The hook program version this app installs.
+    pub bundled_version: u32,
+    /// The hook config file's text now; None when the file does not exist.
+    pub before_text: Option<String>,
+    /// The text install writes to the file; None when install leaves the file alone.
+    pub after_text: Option<String>,
+    /// Where install copies the file before overwriting it; None when it overwrites nothing.
+    pub backup_path: Option<String>,
     /// Whether the agent's home folder exists, i.e. the agent has run on this machine.
     pub detected: bool,
     /// `detected` for Claude, false for other agents; kept for callers that predate `detected`.
@@ -161,15 +177,22 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The file's text, None when it does not exist.
+fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("could not read {}: {e}", path.display())),
+    }
+}
+
 /// A missing file reads as an empty object; anything that is not a strict JSON object (or whose
 /// `hooks` is not an object) is an error so we never rewrite a file we do not understand.
-fn read_settings(path: &Path) -> Result<Value, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
-        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+fn parse_settings(text: Option<&str>, path: &Path) -> Result<Value, String> {
+    let Some(text) = text else {
+        return Ok(json!({}));
     };
-    let value: Value = serde_json::from_str(&text).map_err(|e| {
+    let value: Value = serde_json::from_str(text).map_err(|e| {
         format!(
             "{} is not valid JSON ({e}); fix it and try again",
             path.display()
@@ -211,6 +234,19 @@ fn has_bashboard_hook(groups: &[Value]) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|hooks| hooks.iter().any(is_bashboard_handler))
     })
+}
+
+/// Bashboard's handlers under `event`, in file order.
+fn our_handlers(settings: &Value, event: &str) -> Vec<Value> {
+    settings["hooks"][event]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter(|h| is_bashboard_handler(h))
+        .cloned()
+        .collect()
 }
 
 fn agent_id(agent: AgentId) -> String {
@@ -321,12 +357,14 @@ fn claude_merged(settings: &Value) -> Result<Merged, String> {
         if let Some(root) = m.file.as_object_mut() {
             root.insert(STATUS_LINE.into(), line.clone());
         }
-        let list = if m.additions.is_empty() {
-            &mut m.updates
+        if m.additions.is_empty() {
+            if let Some(old) = settings.get(STATUS_LINE) {
+                m.previous.insert(STATUS_LINE.into(), old.clone());
+            }
+            m.updates.insert(STATUS_LINE.into(), line);
         } else {
-            &mut m.additions
-        };
-        list.insert(STATUS_LINE.into(), line);
+            m.additions.insert(STATUS_LINE.into(), line);
+        }
     }
     Ok(m)
 }
@@ -473,8 +511,10 @@ struct Merged {
     file: Value,
     /// Events gaining a group.
     additions: Map<String, Value>,
-    /// Events whose Bashboard handlers are rewritten.
+    /// Events whose Bashboard handlers are rewritten, with those handlers after install...
     updates: Map<String, Value>,
+    /// ...and before.
+    previous: Map<String, Value>,
 }
 
 impl Merged {
@@ -493,21 +533,116 @@ fn merged(
     let mut file = settings.clone();
     let rewritten = rewrite_ours(&mut file, &new_group["hooks"][0]);
     merge_into(&mut file, &additions, label)?;
+    let handlers = |v: &Value, event: &str| Value::Array(our_handlers(v, event));
+    let previous = rewritten
+        .iter()
+        .map(|event| (event.clone(), handlers(settings, event)))
+        .collect();
     let updates = rewritten
-        .into_iter()
-        .map(|event| (event, json!([new_group.clone()])))
+        .iter()
+        .map(|event| (event.clone(), handlers(&file, event)))
         .collect();
     Ok(Merged {
         file,
         additions,
         updates,
+        previous,
     })
 }
 
+/// A hook config file as it is and as install leaves it.
+struct FilePlan {
+    path: PathBuf,
+    before: Option<String>,
+    /// None when install leaves the file alone.
+    after: Option<String>,
+}
+
+impl FilePlan {
+    /// Reads `path` and merges it with `merge`; the file is rewritten only when that changes it.
+    fn merged(
+        path: PathBuf,
+        merge: impl FnOnce(&Value) -> Result<Merged, String>,
+    ) -> Result<(Merged, FilePlan), String> {
+        let before = read_text(&path)?;
+        let m = merge(&parse_settings(before.as_deref(), &path)?)?;
+        let after = if m.changes() {
+            Some(pretty_like(&m.file, before.as_deref())?)
+        } else {
+            None
+        };
+        Ok((m, FilePlan { path, before, after }))
+    }
+
+    fn writes(&self) -> bool {
+        self.after.is_some() && self.after != self.before
+    }
+
+    fn backup_path(&self) -> Option<PathBuf> {
+        (self.before.is_some() && self.writes()).then(|| {
+            self.path
+                .with_file_name(format!("{}{BACKUP_SUFFIX}", file_label(&self.path)))
+        })
+    }
+
+    fn backup_label(&self) -> Option<String> {
+        self.backup_path().map(|p| p.to_string_lossy().into_owned())
+    }
+
+    /// Copies the existing file aside, then writes the new text, returning the copy's path. The
+    /// copy holds the file as it was before this install, replacing any earlier copy.
+    fn apply(&self) -> Result<Option<PathBuf>, String> {
+        let Some(after) = self.after.as_ref().filter(|_| self.writes()) else {
+            return Ok(None);
+        };
+        let backup = self.backup_path();
+        if let (Some(b), Some(before)) = (&backup, &self.before) {
+            write_atomic(b, before).map_err(|e| {
+                format!("could not back up {} to {}: {e}", self.path.display(), b.display())
+            })?;
+        }
+        write_atomic(&self.path, after)?;
+        Ok(backup)
+    }
+}
+
 fn pretty(value: &Value) -> Result<String, String> {
-    let mut text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    text.push('\n');
+    pretty_like(value, None)
+}
+
+/// `value` printed the way `like` is (the first indented line's indent, CRLF or LF, a final
+/// newline or not), so rewriting a user's file changes only the entries install changes.
+/// Without `like`, two spaces, LF, and a final newline.
+fn pretty_like(value: &Value, like: Option<&str>) -> Result<String, String> {
+    use serde::Serialize as _;
+    let indent = like
+        .and_then(|text| {
+            text.lines().skip(1).find_map(|line| {
+                let rest = line.trim_start_matches([' ', '\t']);
+                let lead = &line[..line.len() - rest.len()];
+                (!lead.is_empty()).then_some(lead)
+            })
+        })
+        .unwrap_or("  ");
+    let mut out = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(
+        &mut out,
+        serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes()),
+    );
+    value.serialize(&mut ser).map_err(|e| e.to_string())?;
+    let mut text = String::from_utf8(out).map_err(|e| e.to_string())?;
+    if like.is_none_or(|t| t.ends_with('\n')) {
+        text.push('\n');
+    }
+    // JSON strings escape their newlines, so every raw one is a line break.
+    if like.is_some_and(|t| t.contains("\r\n")) {
+        text = text.replace('\n', "\r\n");
+    }
     Ok(text)
+}
+
+fn installed_version(path: &Path) -> Option<u32> {
+    std::fs::read(path).ok().and_then(|b| hook_client::version_in(&b))
 }
 
 fn hook_state(path: &Path) -> ScriptState {
@@ -578,39 +713,44 @@ fn remove_legacy_script(home: &Path) {
     let _ = std::fs::remove_file(legacy_script_path(home));
 }
 
+fn claude_plan(claude_dir: &Path) -> Result<(Merged, FilePlan), String> {
+    FilePlan::merged(settings_path(claude_dir), claude_merged)
+}
+
 fn preview_in(claude_dir: &Path) -> Result<Preview, String> {
-    let settings_path = settings_path(claude_dir);
     let hook_path = hook_path(claude_dir);
-    let m = claude_merged(&read_settings(&settings_path)?)?;
+    let (m, plan) = claude_plan(claude_dir)?;
     let script_state = hook_state(&hook_path);
     // Claude Code creates `~/.claude` on first run; without it there is nothing to hook.
     let detected = AgentId::Claude.agent().detected_at(Some(claude_dir));
     Ok(Preview {
         agent: AgentId::Claude,
-        settings_path: settings_path.to_string_lossy().into_owned(),
+        settings_path: plan.path.to_string_lossy().into_owned(),
         script_path: hook_path.to_string_lossy().into_owned(),
         already_installed: !m.changes() && script_state.installed(),
         script_state,
+        installed_version: installed_version(&hook_path),
+        bundled_version: HOOK_VERSION,
         detected,
         claude_detected: detected,
         additions: m.additions,
         updates: m.updates,
+        previous: m.previous,
+        backup_path: plan.backup_label(),
+        before_text: plan.before,
+        after_text: plan.after,
         trust: None,
     })
 }
 
-fn install_in(claude_dir: &Path, source: &Path) -> Result<(), String> {
-    let settings_path = settings_path(claude_dir);
+/// Returns where the previous `settings.json` was copied, when install overwrote one.
+fn install_in(claude_dir: &Path, source: &Path) -> Result<Option<PathBuf>, String> {
     // Validate before writing anything so a bad settings.json leaves the disk untouched.
-    let m = claude_merged(&read_settings(&settings_path)?)?;
-
+    let (_, plan) = claude_plan(claude_dir)?;
     write_hook(&hook_path(claude_dir), source)?;
-
-    if m.changes() {
-        write_atomic(&settings_path, pretty(&m.file)?)?;
-    }
+    let backup = plan.apply()?;
     remove_legacy_script(claude_dir);
-    Ok(())
+    Ok(backup)
 }
 
 fn codex_hooks_path(home: &Path) -> PathBuf {
@@ -743,11 +883,17 @@ fn codex_trust(hooks_path: &Path, hooks: &Value, config: Option<&str>) -> Option
     })
 }
 
+fn codex_plan(t: &Target) -> Result<(Merged, FilePlan), String> {
+    FilePlan::merged(codex_hooks_path(&t.home), |hooks| {
+        merged(hooks, &CODEX_EVENTS, &codex_group(t), "hooks.json")
+    })
+}
+
 fn codex_preview(t: &Target) -> Result<Preview, String> {
     let hooks_path = codex_hooks_path(&t.home);
     let hook_path = hook_path(&t.home);
-    let hooks = read_settings(&hooks_path)?;
-    let m = merged(&hooks, &CODEX_EVENTS, &codex_group(t), "hooks.json")?;
+    let (m, plan) = codex_plan(t)?;
+    let hooks = parse_settings(plan.before.as_deref(), &hooks_path)?;
     let config = std::fs::read_to_string(t.home.join("config.toml")).ok();
     let script_state = hook_state(&hook_path);
     Ok(Preview {
@@ -759,27 +905,23 @@ fn codex_preview(t: &Target) -> Result<Preview, String> {
         detected: t.agent.agent().detected_at(Some(&t.home)),
         claude_detected: false,
         trust: codex_trust(&hooks_path, &hooks, config.as_deref()),
+        installed_version: installed_version(&hook_path),
+        bundled_version: HOOK_VERSION,
         additions: m.additions,
         updates: m.updates,
+        previous: m.previous,
+        backup_path: plan.backup_label(),
+        before_text: plan.before,
+        after_text: plan.after,
     })
 }
 
-fn codex_install(t: &Target, source: &Path) -> Result<(), String> {
-    let hooks_path = codex_hooks_path(&t.home);
-    let m = merged(
-        &read_settings(&hooks_path)?,
-        &CODEX_EVENTS,
-        &codex_group(t),
-        "hooks.json",
-    )?;
-
+fn codex_install(t: &Target, source: &Path) -> Result<Option<PathBuf>, String> {
+    let (_, plan) = codex_plan(t)?;
     write_hook(&hook_path(&t.home), source)?;
-
-    if m.changes() {
-        write_atomic(&hooks_path, pretty(&m.file)?)?;
-    }
+    let backup = plan.apply()?;
     remove_legacy_script(&t.home);
-    Ok(())
+    Ok(backup)
 }
 
 fn copilot_file_path(home: &Path) -> PathBuf {
@@ -804,44 +946,72 @@ fn copilot_file(t: &Target) -> Value {
     json!({ "version": 1, "hooks": copilot_hooks(t) })
 }
 
-fn copilot_preview(t: &Target) -> Result<Preview, String> {
-    let file_path = copilot_file_path(&t.home);
-    let hook_path = hook_path(&t.home);
-    let expected = copilot_file(t);
-    let current = std::fs::read_to_string(&file_path)
+/// The file is written whole, and only when its JSON differs from what install would write.
+/// Text that is not UTF-8 is read lossily, since install overwrites it all the same.
+fn copilot_plan(t: &Target) -> Result<(Option<Value>, FilePlan), String> {
+    let path = copilot_file_path(&t.home);
+    let before = std::fs::read(&path)
         .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    let file_current = current.as_ref() == Some(&expected);
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    let current = before
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let expected = copilot_file(t);
+    let after = if current.as_ref() == Some(&expected) {
+        None
+    } else {
+        Some(pretty(&expected)?)
+    };
+    Ok((current, FilePlan { path, before, after }))
+}
+
+fn copilot_preview(t: &Target) -> Result<Preview, String> {
+    let hook_path = hook_path(&t.home);
+    let (current, plan) = copilot_plan(t)?;
+    let file_current = plan.after.is_none();
     let script_state = hook_state(&hook_path);
-    // The file is written whole, so a differing one is updated rather than added to. Unreadable
-    // JSON counts as present: install overwrites it all the same.
+    // A differing file is updated rather than added to. Unreadable JSON counts as present.
     let (additions, updates) = if file_current {
         (Map::new(), Map::new())
-    } else if file_path.exists() {
+    } else if plan.before.is_some() {
         (Map::new(), copilot_hooks(t))
     } else {
         (copilot_hooks(t), Map::new())
     };
+    let previous = updates
+        .keys()
+        .filter_map(|event| {
+            let old = current.as_ref()?.get("hooks")?.get(event)?;
+            Some((event.clone(), old.clone()))
+        })
+        .collect();
     Ok(Preview {
         agent: AgentId::Copilot,
-        settings_path: file_path.to_string_lossy().into_owned(),
+        settings_path: plan.path.to_string_lossy().into_owned(),
         script_path: hook_path.to_string_lossy().into_owned(),
         already_installed: file_current && script_state.installed(),
         script_state,
+        installed_version: installed_version(&hook_path),
+        bundled_version: HOOK_VERSION,
         detected: t.agent.agent().detected_at(Some(&t.home)),
         claude_detected: false,
         additions,
         updates,
+        previous,
+        backup_path: plan.backup_label(),
+        before_text: plan.before,
+        after_text: plan.after,
         trust: None,
     })
 }
 
 /// Bashboard owns `hooks/bashboard.json`, so it is written whole rather than merged.
-fn copilot_install(t: &Target, source: &Path) -> Result<(), String> {
+fn copilot_install(t: &Target, source: &Path) -> Result<Option<PathBuf>, String> {
+    let (_, plan) = copilot_plan(t)?;
     write_hook(&hook_path(&t.home), source)?;
-    write_atomic(&copilot_file_path(&t.home), pretty(&copilot_file(t))?)?;
+    let backup = plan.apply()?;
     remove_legacy_script(&t.home);
-    Ok(())
+    Ok(backup)
 }
 
 fn preview_for(t: &Target) -> Result<Preview, String> {
@@ -852,7 +1022,7 @@ fn preview_for(t: &Target) -> Result<Preview, String> {
     }
 }
 
-fn install_for(t: &Target, source: &Path) -> Result<(), String> {
+fn install_for(t: &Target, source: &Path) -> Result<Option<PathBuf>, String> {
     match t.agent {
         AgentId::Claude => install_in(&t.home, source),
         AgentId::Codex => codex_install(t, source),
@@ -873,9 +1043,19 @@ pub fn hooks_install_preview(agent: Option<String>) -> Result<Preview, String> {
     preview_for(&target(parse_agent(agent)?)?)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallOutcome {
+    /// Where the hook config file was copied before install overwrote it.
+    pub backup_path: Option<String>,
+}
+
 #[tauri::command]
-pub fn hooks_install(agent: Option<String>) -> Result<(), String> {
-    install_for(&target(parse_agent(agent)?)?, &bundled_hook()?)
+pub fn hooks_install(agent: Option<String>) -> Result<InstallOutcome, String> {
+    let backup = install_for(&target(parse_agent(agent)?)?, &bundled_hook()?)?;
+    Ok(InstallOutcome {
+        backup_path: backup.map(|p| p.to_string_lossy().into_owned()),
+    })
 }
 
 /// The Bashboard skill's state for the Help tab's Setup list (docs/design/app.md section 4.18).
@@ -1214,7 +1394,13 @@ mod tests {
         // The status line is new, but with every event present it is listed as an update.
         assert_eq!(p.updates.len(), EVENTS.len() + 1);
         assert!(p.updates.contains_key(STATUS_LINE));
-        assert_eq!(p.updates["Stop"], json!([group()]));
+        // Before and after hold only Bashboard's handler, not the foreign one in its group.
+        assert_eq!(
+            p.previous["Stop"],
+            json!([{ "type": "command", "command": old, "timeout": 5 }])
+        );
+        assert_eq!(p.updates["Stop"], group()["hooks"]);
+        assert!(!p.previous.contains_key(STATUS_LINE));
         assert!(!p.already_installed);
         install_in(&dir, src()).unwrap();
 
@@ -1836,6 +2022,121 @@ mod tests {
         assert_eq!(
             p.updates[STATUS_LINE]["command"],
             status_line_command(Some("my-line"))
+        );
+    }
+
+    fn backup_of(path: &Path) -> PathBuf {
+        path.with_file_name(format!("{}{BACKUP_SUFFIX}", file_label(path)))
+    }
+
+    #[test]
+    fn preview_carries_versions_and_the_file_before_and_after() {
+        let dir = temp_dir("preview-texts");
+        let p = preview_in(&dir).unwrap();
+        assert_eq!(p.installed_version, None);
+        assert_eq!(p.bundled_version, HOOK_VERSION);
+        assert_eq!(p.before_text, None);
+        assert_eq!(p.backup_path, None);
+        let after = p.after_text.clone().unwrap();
+        install_in(&dir, src()).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), after);
+
+        let p = preview_in(&dir).unwrap();
+        assert_eq!(p.installed_version, Some(HOOK_VERSION));
+        assert_eq!(p.before_text.as_deref(), Some(after.as_str()));
+        assert_eq!(p.after_text, None);
+        assert_eq!(p.backup_path, None);
+
+        std::fs::write(hook_path(&dir), binary(HOOK_VERSION - 1)).unwrap();
+        assert_eq!(preview_in(&dir).unwrap().installed_version, Some(HOOK_VERSION - 1));
+    }
+
+    #[test]
+    fn install_backs_up_the_file_it_overwrites() {
+        let dir = temp_dir("backup");
+        let settings_file = dir.join("settings.json");
+        let original = "{\n    \"model\": \"opus\"\n}\n";
+        std::fs::write(&settings_file, original).unwrap();
+        let p = preview_in(&dir).unwrap();
+        let backup = backup_of(&settings_file);
+        assert_eq!(p.backup_path.as_deref(), Some(backup.to_string_lossy().as_ref()));
+        assert_eq!(install_in(&dir, src()).unwrap(), Some(backup.clone()));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+
+        // Nothing to write: no backup, and the earlier one stays.
+        assert_eq!(install_in(&dir, src()).unwrap(), None);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn first_install_into_a_missing_file_makes_no_backup() {
+        let dir = temp_dir("backup-none");
+        assert_eq!(install_in(&dir, src()).unwrap(), None);
+        assert!(!backup_of(&dir.join("settings.json")).exists());
+    }
+
+    #[test]
+    fn status_line_update_reports_the_old_line() {
+        let dir = temp_dir("statusline-previous");
+        install_in(&dir, src()).unwrap();
+        let mut settings = read_json(&dir);
+        let old = json!({ "type": "command", "command": "my-line", "padding": 0 });
+        settings[STATUS_LINE] = old.clone();
+        std::fs::write(dir.join("settings.json"), pretty(&settings).unwrap()).unwrap();
+        let p = preview_in(&dir).unwrap();
+        assert_eq!(p.previous[STATUS_LINE], old);
+        assert_eq!(p.updates[STATUS_LINE]["padding"], 0);
+    }
+
+    #[test]
+    fn codex_and_copilot_updates_report_what_they_replace() {
+        let home = temp_dir("codex-previous").join(".codex");
+        let t = target_in(AgentId::Codex, &home);
+        let old = json!({ "type": "command", "command": "bash ~/.codex/hooks/bashboard-hook.sh codex", "timeout": 5 });
+        let hooks: Map<String, Value> = CODEX_EVENTS
+            .iter()
+            .map(|e| (e.to_string(), json!([{ "hooks": [old.clone()] }])))
+            .collect();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(codex_hooks_path(&home), pretty(&json!({ "hooks": hooks })).unwrap()).unwrap();
+        let p = preview_for(&t).unwrap();
+        assert_eq!(p.previous["Stop"], json!([old]));
+        assert_eq!(p.updates["Stop"][0]["command"], codex_group(&t)["hooks"][0]["command"]);
+        assert!(p.backup_path.is_some());
+
+        let home = temp_dir("copilot-previous").join(".copilot");
+        let t = target_in(AgentId::Copilot, &home);
+        std::fs::create_dir_all(home.join("hooks")).unwrap();
+        let old = json!({ "version": 1, "hooks": { "Stop": [{ "type": "command", "bash": "old" }] } });
+        std::fs::write(copilot_file_path(&home), pretty(&old).unwrap()).unwrap();
+        let p = preview_for(&t).unwrap();
+        assert_eq!(p.previous.keys().collect::<Vec<_>>(), ["Stop"]);
+        assert_eq!(p.previous["Stop"], old["hooks"]["Stop"]);
+        let backup = install_for(&t, src()).unwrap().unwrap();
+        assert_eq!(read_file(&backup), old);
+    }
+
+    #[test]
+    fn rewrite_keeps_the_files_indent_and_line_endings() {
+        let dir = temp_dir("keep-format");
+        let original = "{\r\n\t\"model\": \"opus\",\r\n\t\"env\": {\r\n\t\t\"A\": \"1\"\r\n\t}\r\n}";
+        std::fs::write(dir.join("settings.json"), original).unwrap();
+        install_in(&dir, src()).unwrap();
+        let after = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        let kept = "{\r\n\t\"model\": \"opus\",\r\n\t\"env\": {\r\n\t\t\"A\": \"1\"\r\n\t},\r\n\t\"hooks\"";
+        assert!(after.starts_with(kept), "{after}");
+        assert!(!after.contains("  ") && !after.ends_with('\n'));
+        assert_eq!(after.matches('\n').count(), after.matches("\r\n").count());
+    }
+
+    #[test]
+    fn pretty_like_defaults_to_two_spaces() {
+        let v = json!({ "a": 1 });
+        assert_eq!(pretty_like(&v, None).unwrap(), "{\n  \"a\": 1\n}\n");
+        assert_eq!(pretty_like(&v, Some("{}")).unwrap(), "{\n  \"a\": 1\n}");
+        assert_eq!(
+            pretty_like(&v, Some("{\n    \"b\": 2\n}\n")).unwrap(),
+            "{\n    \"a\": 1\n}\n"
         );
     }
 }
