@@ -324,7 +324,7 @@ choice holds while browsing the pane and is saved to `textWrap.filePreview` in w
 state a new Files pane starts in; other open panes keep their own. The Search preview (4.14) and
 the Git diff (4.13) have the same toggle under their own `textWrap` keys.
 
-**Expand.** The Expand preview button after the − and + buttons fills the pane with the
+**Expand.** The Expand preview button, first in the preview toolbar, fills the pane with the
 preview on every preview but the binary notice (markdown, CSV, images, plain text, and code);
 a binary or too-large file has no button. Its icon is a side panel with a left-pointing arrow, kept
 distinct from the title strip's zoom icon (4.2) since both show at once, and the two combine

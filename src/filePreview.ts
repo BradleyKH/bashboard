@@ -182,8 +182,7 @@ export class FilePreview {
           view.dispose();
           return;
         }
-        view.toolbar.prepend(this.fileName(path));
-        view.toolbar.append(...this.expandButton());
+        view.toolbar.prepend(...this.expandButton(), this.fileName(path));
         this.current = { kind, path, view };
         this.el.replaceChildren(view.el);
         this.opts.onShown?.(true);
@@ -308,8 +307,8 @@ export class FilePreview {
           this.opts.onOpenFile(target);
         },
       });
-      view.toolbar.prepend(this.fileName(path));
-      view.toolbar.append(this.zoom.el, ...modeEls, ...this.expandButton(), this.saveIndicator.el);
+      view.toolbar.prepend(...this.expandButton(), this.fileName(path));
+      view.toolbar.append(this.zoom.el, ...modeEls, this.saveIndicator.el);
       this.current = { kind, path, view };
       this.el.replaceChildren(view.el);
     } else if (kind === 'csv') {
@@ -325,8 +324,8 @@ export class FilePreview {
         saveStatus: this.saveIndicator,
         onUnsaved: (edited) => this.opts.onUnsavedEdits?.(path, edited),
       });
-      view.toolbar.prepend(this.fileName(path));
-      view.toolbar.append(this.zoom.el, ...this.expandButton(), this.saveIndicator.el);
+      view.toolbar.prepend(...this.expandButton(), this.fileName(path));
+      view.toolbar.append(this.zoom.el, this.saveIndicator.el);
       this.current = { kind, path, view };
       this.el.replaceChildren(view.el);
     } else {
@@ -359,7 +358,7 @@ export class FilePreview {
       const bars = goTo ? [find.bar, goTo.bar] : [find.bar];
       const wrapEls = lineNumbers ? [this.wrap.el] : [];
       this.el.replaceChildren(
-        framed(view.el, find, bars, [...wrapEls, this.zoom.el, ...modeEls, ...this.expandButton(), this.saveIndicator.el], this.fileName(path)),
+        framed(view.el, find, bars, [...wrapEls, this.zoom.el, ...modeEls, this.saveIndicator.el], [...this.expandButton(), this.fileName(path)]),
       );
     }
   }
@@ -433,13 +432,13 @@ export class FilePreview {
   }
 }
 
-/** A view under a toolbar holding the file name, its find button, its bars, then the wrap, zoom, and expand buttons and the save indicator. */
-function framed(view: HTMLElement, find: PreviewFind, bars: HTMLElement[], trailing: HTMLElement[], name: HTMLElement): HTMLElement {
+/** A view under a toolbar holding the expand button and file name, its find button, its bars, then the wrap and zoom buttons and the save indicator. */
+function framed(view: HTMLElement, find: PreviewFind, bars: HTMLElement[], trailing: HTMLElement[], leading: HTMLElement[]): HTMLElement {
   const frame = document.createElement('div');
   frame.className = 'preview-frame';
   const toolbar = document.createElement('div');
   toolbar.className = 'preview-toolbar';
-  toolbar.append(name, find.button, ...bars, ...trailing);
+  toolbar.append(...leading, find.button, ...bars, ...trailing);
   frame.append(toolbar, view);
   return frame;
 }

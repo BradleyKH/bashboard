@@ -290,8 +290,8 @@ number, or `line:column` as compilers print it, and the editor scrolls there as 
 marks the line. Enter or Esc puts you back in the editor with the caret on it. Anywhere else,
 including a terminal, Ctrl+G goes to the shell, so Claude Code's own Ctrl+G still works.
 
-The Expand preview button after the zoom buttons fills the pane with the preview and shows the
-file's name in the toolbar. The same button, or Esc (a second Esc when the find bar is open),
+The Expand preview button at the left end of the preview toolbar fills the pane with the
+preview and shows the file's name in the toolbar. The same button, or Esc (a second Esc when the find bar is open),
 brings the list back. The expanded state is kept on relaunch and in layouts.
 
 The text editor saves about a second after you stop typing, when it loses focus, and on Ctrl+S.
