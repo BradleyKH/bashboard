@@ -12,18 +12,19 @@ from outside it; each is a paragraph of 3.36 and a section of 4.33.
 **Scope.** The pane is a query scratchpad with a schema tree and a result grid, enough to check
 what an agent's migration did or what a failing test saw without leaving Bashboard. It does not
 edit cells in the grid, design tables, draw ER diagrams, administer users and roles, show query
-plans, back up or restore, or run schema migrations. Each of those is a product of its own, the
-agent beside the pane writes the SQL for most of them, and adding one takes a design of its own
-rather than an extension of this one.
+plans, back up or restore, or run schema migrations: each of those is a product of its own, and
+the agent beside the pane writes the SQL for most of them.
 
 ## 3.36 Database (`src-tauri/src/database/`)
 
 `mod.rs` holds the `Session` trait and `open_session`, `types.rs` the wire format, the connection
 record, `Secret`, and `Credential`, and one module per engine implements the trait. `tls.rs` and
-`token.rs` are shared by the server engines, `export.rs` formats results, and `commands/` holds the
-Tauri commands (`mod.rs`) and the state behind them (`state.rs` for panes and runs, `auth.rs` for
-credentials, `metadata.rs` for the schema tree's sessions), and `history.rs` keeps each
-connection's query history (below). The page never sends a connection
+`token.rs` are shared by the server engines, `export.rs` formats results, `history.rs` keeps each
+connection's query history, `conn_string.rs` and `repo_scan.rs` read connection strings, and
+`classify.rs` is the agent queries' write check (all below). `commands/` holds the Tauri commands
+(`mod.rs`) and the state behind them: `state.rs` for panes and runs, `auth.rs` for credentials,
+`metadata.rs` for the schema tree's sessions, `proposals.rs` for proposed connections, and
+`agent_query.rs` for `bb db query`. The page never sends a connection
 record: `db_connect` takes a connection id and the core reads the record from `connections.json`
 (3.7), so a pane can reach only what the user's own file names.
 
@@ -191,11 +192,9 @@ and camelCase keys:
 
 `src/databaseModel.ts` mirrors them, so a field renamed in `types.rs` is a breaking change there.
 
-**Scripts.** A SQLite script is one string that the engine splits into statements; PostgreSQL,
-SQL Server, and MySQL split as above. A statement with result columns is a result set, numbered from 0 in
-order across the whole script (across batches on SQL Server); one without runs and, when it changes
-rows, sends a "N rows affected" message. The script stops at its first error, which is streamed,
-and then `done` arrives.
+**Scripts.** SQLite splits a script into statements itself, and sends "N rows affected" for one
+that changes rows; the other engines split as above. Result sets are numbered from 0 in order across the whole script (across batches on SQL Server).
+The script stops at its first error, which is streamed, and then `done` arrives.
 
 **The row limit is applied at fetch time.** The page passes `database.rowLimit` as `limit` with
 each run and fetch; the core reads that many rows from a result set and then one more to learn
@@ -354,8 +353,8 @@ there, and returns its `path`, or `path: null` when the dialog was cancelled.
 - Markdown is a table with `|` escaped, line breaks as `<br>`, and NULL as `NULL`.
 - SQL `INSERT` is one `INSERT INTO t (columns) VALUES (...);` per row, identifiers quoted for the
   engine, strings with doubled quotes (SQL Server prefixes a non-ASCII string with `N`), booleans
-  as `TRUE` and `FALSE` on PostgreSQL and `1` and `0` on SQLite and SQL Server, binary as
-  `'\x..'::bytea`, `0x..`, or `X'..'`, and NULL. `table` names the target, split on `.` with each
+  as `TRUE` and `FALSE` on PostgreSQL and MySQL and `1` and `0` on SQLite and SQL Server, binary
+  as `'\x..'::bytea` (PostgreSQL), `0x..` (SQL Server), or `X'..'` (SQLite and MySQL), and NULL. `table` names the target, split on `.` with each
   part quoted; `result` when absent.
 
 `db_export_all(runId, resultIndex, format, table?, onProgress) -> { path, rows, cancelled }`
@@ -506,16 +505,15 @@ it. The row limit is `database.rowLimit`, which `--limit` can lower but not rais
 stopped at the limit with rows left, `failed` when the engine reported an error, which `bb` turns
 into a nonzero exit.
 
-Only SQLite's read-only is enforced by the engine (the file opens with `SQLITE_OPEN_READ_ONLY`).
-PostgreSQL's `default_transaction_read_only` and MySQL's `SET SESSION TRANSACTION READ ONLY` are
-settings a script can turn off, and SQL Server has no read-only mode, so for those engines the
-refusal is the guard:
+Only SQLite's read-only is enforced by the engine (**Read-only**, above), so on the other engines
+the refusal is the guard:
 
 - `classify.rs`, a port of `writeClassifier.ts` and the splitting in `sqlDialect.ts` with offsets
-  in bytes, counts the statements of the script as the page does (the write confirmations of
+  in bytes, classifies the statements of the script as the page does (the write confirmations of
   4.33). Any statement that writes refuses the script ("Agents can only read: this script has a
   statement that writes."). That includes a data-modifying CTE (`WITH x AS (DELETE ...) SELECT
-  ...`), whose body's keyword counts, and `SELECT ... INTO`.
+  ...`), whose body's keyword counts, `SELECT ... INTO`, and on MySQL a `SET` or `START` that can
+  lift read-only mode.
 - A PostgreSQL script is also refused when a statement's first keyword is `SET`, `RESET`, `BEGIN`,
   `START`, `COMMIT`, `ROLLBACK`, `END`, `DO`, or `CALL`, since those can leave the read-only
   transaction the session starts in or run code the classifier cannot read; when the text contains
@@ -527,10 +525,9 @@ refusal is the guard:
   and `START TRANSACTION READ WRITE` lift the session's read-only mode and the others end the
   transaction or run code the classifier cannot read.
 
-The classifier is a seatbelt, not a parser: it misses a write hidden in a function call or in
-dynamic SQL, so a login with only read rights is the real guarantee on PostgreSQL, MySQL, and SQL
-Server.
-The connection dialog says so beside the agent access box (4.33).
+The classifier misses a write hidden in a function call or in dynamic SQL (4.33), so a login with
+only read rights is the real guarantee on PostgreSQL, MySQL, and SQL Server; the connection dialog
+says so beside the agent access box.
 
 **Query history.** `history.rs` keeps what ran on each connection, so a query can be found and run
 again after the editor has moved on. It is stored as JSON Lines, oldest first, in
@@ -594,8 +591,8 @@ scan opens nothing and answers an empty `candidates` list, whatever `list` and `
 answers `cancelled` once every candidate is cancelled, as when the list closes or the idle sweep
 runs. Candidates not saved are settled as cancelled when the list closes.
 
-**Containers.** `container_db_env(id)` (3.10) supplies the user and database a discovered
-container prefills; the commands in this section never read container state.
+**Commands.** `container_db_env(id)` (3.10) supplies the user and database a discovered container
+prefills; the commands below never read container state.
 
 | Command | Does |
 | --- | --- |
@@ -636,7 +633,8 @@ parts in `schemaTreeModel.ts`) inside `databaseSidebar.ts`, the toolbar's databa
 validation in `connectionsModel.ts`), the core calls in `databaseApi.ts`, and the pure parts in
 `databaseModel.ts` (run state, result shaping), `databasePaneModel.ts`, `sqlDialect.ts`
 (quoting, statement and `GO` splitting), and `writeClassifier.ts`. Connecting with the prompt is
-`databasePaneConnect.ts`, the Export menu `databasePaneExport.ts`, and discovery's drafts
+`databasePaneConnect.ts`, the Export menu `databasePaneExport.ts`, the row filter box
+`databasePaneFilter.ts`, and discovery's drafts
 `databaseDiscovery.ts`. A connection proposed from outside the pane is handled by
 `connectionProposal.ts` (pure parts in `connectionProposalModel.ts`), and the repo candidate list
 is `repoImportDialog.ts` (pure parts in `repoImportModel.ts`). A Database pane has no folder.
@@ -647,7 +645,7 @@ results, so two connections sit side by side, and opening one always makes a new
 of the focused pane (or beside the pane that offered Open in Database). Discovery opens one on a
 connection too (below).
 
-**Toolbar.** A button that shows or hides the schema tree, a connection picker, a database picker
+**Toolbar.** **Tree**, which shows or hides the schema tree, a connection picker, a database picker
 (PostgreSQL, SQL Server, and MySQL, while connected), **New**, **Import from repo**, **Edit**, **Connect** (**Disconnect** while
 connected), **Run**, **Cancel**, **History** (disabled with no connection), an "In transaction" indicator while the session reports an open
 transaction, and a lock icon while the engine enforces read-only (SQLite only). The connection
@@ -704,9 +702,8 @@ message. The fields follow the engine:
   for a loopback host, Verify otherwise) until one is chosen. **CA file** (with **Browse**, any
   file) shows only for Verify. **Trust server certificate** carries a warning that the connection is
   encrypted but anyone in between can pose as the server.
-- **Read only**, with a note per engine: SQLite opens the file without write access; PostgreSQL
-  sets `default_transaction_read_only` and MySQL `SET SESSION TRANSACTION READ ONLY`, which a
-  query can turn off; SQL Server confirms every write and suggests a login with only read rights.
+- **Read only**, with a note per engine on what it enforces (3.36); the SQL Server note suggests a
+  login with only read rights.
 - **Allow agents to query (bb db query)**, off by default. Ticking it shows a warning: agents in any
   pane can then read this database through `bb db query`, and writes are blocked only where the
   engine enforces read only. It sets `agentAccess` (3.36).
@@ -829,8 +826,9 @@ body's own `WHERE`.
 - `UPDATE` or `DELETE` with no top-level `WHERE`, and `DROP`, `TRUNCATE`, and `ALTER`, on any
   connection, while `database.confirmWrites` is on;
 - every write (`INSERT`, `UPDATE`, `DELETE`, `MERGE`, `REPLACE`, DDL, `GRANT`, `REVOKE`, `EXEC`,
-  `CALL`, `COPY`, `SELECT ... INTO`, and the like) on a connection tagged `prod`, whatever
-  `confirmWrites` says, and on a SQL Server connection marked read only.
+  `CALL`, `COPY`, `SELECT ... INTO`, and the like; on MySQL also `LOAD`, `HANDLER`, `LOCK`, and a
+  `SET` or `START TRANSACTION` that can lift read-only mode) on a connection tagged `prod`,
+  whatever `confirmWrites` says, and on a SQL Server connection marked read only.
 
 On SQL Server, where semicolons are optional, a top-level write keyword outside strings, comments,
 and brackets also starts a statement. The classifier is a seatbelt, not a parser: it misses a write

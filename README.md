@@ -19,6 +19,8 @@ AppImage), with macOS builds available for testing.
 - **Never miss a prompt.** A session that needs permission or finishes its turn pulses its pane
   and tab, flashes the taskbar, and says why. Ctrl+Shift+N jumps to the next one, across tabs.
   Long shell commands get the same done and failed marks.
+- **Pick up where you left off.** Restored tabs resume their agent sessions, and the Sessions
+  dialog browses past Claude Code, Codex, and Copilot sessions to resume one in a pane.
 
 ## Also included
 
@@ -137,13 +139,13 @@ To build from source on any of them, see [Development](docs/development.md).
 ## Documentation
 
 - [User guide](docs/user-guide.md): tabs, panes, layouts, the dashboard, Files and the text
-  editor, pins, Git, code search, containers, ports, Local Browser, the Database pane, the Ship pane, local AI models, attention, and the
-  `bb` pane CLI.
+  editor, pins, Git, code search, containers, ports, Local Browser, the Database pane, the Ship
+  pane, local AI models, attention, past sessions, and the `bb` pane CLI.
 - [Shell and coding agent setup](docs/setup.md): the `~/.bashrc` lines that let new panes open
   in the current folder, the hooks for Claude Code, Codex, and Copilot, and signing
   in to GitHub, GitLab, Bitbucket, and Azure DevOps for the Ship pane.
 - [Settings](docs/settings.md): the settings file and what each setting does.
-- [Development](docs/development.md): building from source, releasing, and debugging input.
+- [Development](docs/development.md): building from source, releasing, logs, and debugging input.
 - [Testing a macOS preview build](docs/macos-testing.md): installing an early macOS build and
   what to check.
 - [Testing a Linux build](docs/linux-testing.md): installing a Linux package (from a release,

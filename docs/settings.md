@@ -509,9 +509,11 @@ Settings tab.
 `database.rowLimit` (default 1000, 1 to 100000) is the number of rows the Database pane reads from
 a result before stopping, and the number each **Fetch more** reads. `database.maxRows` (default
 100000, 1 to 1000000) is the most rows of a result the core keeps, so the cell viewer can show a
-full value and **Export** can write every kept row, and the most **Fetch all** reads; rows past it
-still show in the grid, but the viewer can then show only the kept part of a long text or binary
-value.
+full value and **Export** can write every kept row, and the most **Fetch all** reads. Rows that
+**Fetch more** reads past it still show in the grid, but the viewer can then show only the kept
+part of a long text or binary value. **Save all rows to file** is not capped by it: it streams the
+rest of the result straight to the file, while the result holds no more than this many rows (see
+[Results](user-guide.md#results)).
 `database.queryTimeoutSeconds` (default 0, whole seconds) cancels a query that runs longer than
 that; 0 never cancels one.
 `database.confirmWrites` (default `true`) makes the pane ask before it runs an `UPDATE` or
@@ -597,8 +599,9 @@ field in the Settings tab; edit the file.
 ```
 
 `linux.allowFileCredentials` (default `false`) lets Bashboard keep the Bitbucket and Azure DevOps
-tokens you save in a file only you can read when no system keyring is running. You rarely set it by
-hand: the first time a save finds no keyring, the Accounts tab asks, and **Allow** turns it on.
+tokens and Database connection passwords you save in a file only you can read when no system
+keyring is running. You rarely set it by hand: the first time a save finds no keyring, the Accounts
+tab or the Database connection dialog asks, and **Allow** turns it on.
 `bb auth` cannot read this setting; [Tokens on Linux](setup.md#tokens-on-linux) covers where tokens
 go and how `bb auth` decides. It has no field in the Settings tab, and other OSes ignore it.
 

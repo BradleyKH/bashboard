@@ -125,7 +125,7 @@ and again when the window closes. On launch:
   typed into it once its shell is ready (the first OSC 133 `A`, or the first output when the
   markers are absent), so the command shows in the terminal and in history like any other. The
   saved pane records the session's `agent`, and `resumeCommand` in `savedWorkspace.ts` builds
-  the command:
+  the command from that agent's `resume` entry in `src/agents.json` (3.24):
 
   | Agent | Command |
   | --- | --- |
@@ -199,9 +199,10 @@ terminals are refit, take WebGL contexts as the budget allows (4.4), and focus r
 tab's focused pane. The backdrop keeps running throughout; switching tabs does not touch it.
 With `tabTransition` on, the switch and New tab animate (4.30).
 
-**Closing a tab** (Ctrl+Shift+W, or its close button) kills all of its terminals. When any of
-them has a running command or a live Claude session, a confirm dialog lists them first and
-nothing changes if it is declined. Closing a tab activates its right neighbor, or its left one
+**Closing a tab** (Ctrl+Shift+W, or its close button) kills all of its terminals. When any pane
+would lose work (a terminal with a running command or a bound agent session, or a scratch pad or
+Database pane that is not empty), a confirm dialog lists them first and nothing changes if it is
+declined (`busyPanes`, `paneConfirm.ts`). Closing a tab activates its right neighbor, or its left one
 when it was last. Closing the last tab closes the window.
 
 **Names.** A new tab takes its name from its focused pane's title (the bound session's name or
@@ -300,7 +301,7 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
   and the title strips all show the same icon. Clicking it lists the kinds, Terminal first and the rest alphabetical by label, and choosing
   one replaces the pane in place: same spot in the tree, same folder. A pane with no folder passes on the Launch section's repo (4.6), except for
   Ship, which opens on the Overview (4.20) rather than on that repo. Replacing a
-  terminal with a running command or a live Claude session asks first, as closing it does, and
+  terminal with a running command or a bound agent session asks first, as closing it does, and
   so does replacing a scratch pad, or a Database pane, that is not empty (4.15, 4.33). A terminal chosen from the menu runs the
   default profile. The menu lists Containers only while a container engine is available (3.10),
   whatever `dashboard.sections.containers` says. It is drawn by the shared context menu module (4.4)
@@ -321,10 +322,11 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
   a Ship pane shows its repo's folder name ("Ship" on the Overview), and a Local Browser pane its
   page title, else the URL's host, else "Local Browser".
 - **Restore.** Each kind saves its state with the workspace (section 7): a Files pane's folder,
-  selected file, sort, and whether its preview is expanded (4.12), a Git pane's repo and tab, a Ship pane's repo and tab (or the Overview), a Search pane's
-  repo, query, and options (rerun on restore), a scratch pad's text, and a Database pane's connection,
-  query text, divider, chosen database, and whether its schema tree is hidden (a restored pane makes
-  one quiet connect when first shown, 4.33). A pane whose folder no
+  selected file, sort, view, open tree folders, and whether its preview is expanded (4.12), a Git
+  pane's repo and tab, a Ship pane's repo, tab, and filters (or the Overview), a Search pane's
+  repo, query, and options (rerun on restore), a scratch pad's text, a Database pane's connection,
+  query text, divider, chosen database, and schema tree state (a restored pane makes one quiet
+  connect when first shown, 4.33), and a Local Browser pane's page, DevTools drawer, and device size. A pane whose folder no
   longer exists opens on a notice naming the path, with the kind menu still available. A Files
   pane restored expanded over a file that is missing or cannot be previewed as text shows its list.
 - **Layouts** save every kind. Scratch pads and Database queries are saved empty, so a layout opens

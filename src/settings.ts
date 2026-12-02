@@ -127,7 +127,8 @@ export interface Settings {
   database: { rowLimit: number; maxRows: number; queryTimeoutSeconds: number; confirmWrites: boolean };
   /**
    * Linux only; other OSes ignore it (docs/settings.md). The core reads `disableDmabufRenderer` once
-   * at launch and `allowFileCredentials` on each token save; the Accounts tab sets the latter.
+   * at launch and `allowFileCredentials` on each token or Database password save; the Accounts tab
+   * and the Database connection dialog set the latter.
    */
   linux: { disableDmabufRenderer: 'auto' | 'on' | 'off'; allowFileCredentials: boolean };
   keybindings: KeybindingEntry[];

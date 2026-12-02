@@ -392,6 +392,15 @@ Each card shows:
   length from the Local AI models poll (3.19). Without a window the count stands alone rather than
   guess one. With a window, a 40 px bar after the text shows the share in use, in the System
   section's bands (warn from 80%, error from 90%), with the percentage in its tooltip.
+- Chips at the end of that line, which a card with any chip always has, even with no agent text:
+  the branch size chip, the cloud context chips (4.25), and a CI run bound to the pane (4.26).
+  The size chip is a warning chip reading the line count ("512 lines") while the worktree's
+  changes against its comparison ref exceed `git.branchSizeThreshold` (3.25; 0 turns it off),
+  with the added and removed lines, file count, comparison ref, and exclusions in its tooltip. It
+  is absent with no comparison ref and for a repo rooted at the home folder. Sizes come from the
+  store (`branchSizeStore.ts`) the Git pane's branch row (4.13) and the Branch section share: one
+  entry per worktree, refetched on `git://changed` for it and when a session in that folder
+  reports `Stop`, never on a timer, and paused while the window is hidden.
 - For a terminal, time since the last status change.
 - A profile badge when the terminal's shell is not `shell.defaultProfile`.
 - Whether it is expanded or collapsed. Clicking an expanded card switches to its tab if needed
@@ -496,7 +505,8 @@ with `OLLAMA_CONTEXT_LENGTH`. The section hides when no server answers. It polls
 `model_servers_poll` every 5 seconds only while it is enabled, expanded, and on screen with the
 window shown.
 
-**Launch menu.** For each detected agent (3.2) the Launch menu holds an "<agent name> on a local
+**Local models in the Launch menu.** For each detected agent (3.2) whose row sets `localModels`
+(3.24), the Launch menu holds an "<agent name> on a local
 model" entry while Ollama answers and `ollama` is on `PATH`. The entry is a submenu of the
 installed Ollama models (`model_servers_ollama_models`); picking one opens a new terminal at the
 launch root and types `ollama launch <agent> --model <model>` into it. The session that starts

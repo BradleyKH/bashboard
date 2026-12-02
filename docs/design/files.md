@@ -257,8 +257,9 @@ Switching to the Folder view shows the folder holding the cursor's row, keeping 
 previewed; switching to the tree keeps the folder shown as its top.
 
 **Title strip buttons.** After the folder's name, the title strip (4.4) carries the pin picker
-(Pins, below), Open in File Explorer, Search in this folder (described below), and Open terminal
-here, all for the current folder.
+(Pins, below), Open in the OS file manager (File Explorer, Finder, or File Manager;
+`openInFileManagerLabel` in `platform.ts`), Search in this folder (described below), and Open
+terminal here, all for the current folder.
 
 The preview depends on the file:
 
@@ -418,7 +419,7 @@ one), with Files to include set to the folder as an anchored glob (`/src/ui/**`,
 escaped and a comma standing in as `?`; `folderInclude`), or empty at the repo root, and focuses
 its query field. A right-click on the breadcrumb, or on the list outside any row (or the
 Menu key with no row selected), opens a menu for the current folder: Open terminal here, Open in
-File Explorer, Search in this folder, Paste (into the current folder), Copy path, Pin (Unpin while the folder is pinned, as the pin toggle), and Tree view, as on a row's right-click menu.
+the OS file manager, Search in this folder, Paste (into the current folder), Copy path, Pin (Unpin while the folder is pinned, as the pin toggle), and Tree view, as on a row's right-click menu.
 
 A right-click in the preview outside the text editor offers Copy (with text selected), Find
 (disabled when the preview has no find bar), Open in editor, and Copy path, for the previewed
@@ -581,6 +582,7 @@ CSP already allows.
 | Markdown Edit and CSV Edit (4.12) | Markdown; CSV stays plain |
 | Rendered markdown (4.12, 4.14) | Fenced blocks, by the fence's info string |
 | Git diff (4.13) | Each file's language |
+| Database query editor (4.33) | SQL in the connection's dialect; its own CodeMirror editor (`queryEditor.ts`) on the same roles and scheme |
 
 Plain text (`.txt`, no extension) opens in the same editor with lines wrapped and uncolored, as
 does a file whose language is not in the table. Scratch pads (4.15) keep their own textarea and

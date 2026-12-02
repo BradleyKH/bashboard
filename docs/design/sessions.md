@@ -196,11 +196,11 @@ exact transitions as they happen.
   other groups. A home other than the default is named by its full path. The install also
   deletes a leftover `hooks/bashboard-hook.sh` in that agent's home.
 
-  The dashboard panel has an "Install Claude Code hooks" button, shown while Claude Code is
-  detected (`~/.claude` exists, checked at startup) and the hooks are not fully installed. It shows the exact JSON it will merge and writes it only after
-  confirmation; it never edits `settings.json` silently. The preview lists the entries it would
-  rewrite ("Changes these entries in") and the entries it would append ("Adds these entries to")
-  separately, showing both blocks when both apply. Each rewritten entry is a line diff of its
+  The dashboard footer's install button (4.6), the Help tab, and the setup wizard open the same
+  install preview dialog (`HookOffer` in `src/hookOffer.ts`). It shows the exact change and
+  writes it only after confirmation; no agent's config is edited silently. The preview lists the
+  entries it would rewrite ("Changes these entries in") and the entries it would append ("Adds
+  these entries to") separately, showing both blocks when both apply. Each rewritten entry is a line diff of its
   current value against its new one (for a hook event, only Bashboard's handlers, not the other
   handlers in their group); each added entry shows as all added lines. Entries whose before and
   after match are merged under one list of names, since an update usually rewrites every event
@@ -218,8 +218,7 @@ exact transitions as they happen.
   already in place and only the hook program will be written or updated, with no JSON. Copilot's
   `hooks/bashboard.json` is written whole, so a file that exists but differs is listed as updated
   and a missing one as added. The install copies the program to
-  `~/.claude/hooks/bashboard-hook.exe` when it is missing or
-  outdated, then re-reads
+  `~/.claude/hooks/bashboard-hook.exe` when it is missing or outdated, then re-reads
   `settings.json` and merges the groups, through a temporary file and a rename. A missing
   `settings.json` is created. A `settings.json` that is not plain JSON (comments, trailing
   commas) is refused with an error naming the file, and nothing is written.
@@ -270,9 +269,9 @@ exact transitions as they happen.
   `hooks_install(agent)` writes it and returns the backup path. An absent agent means Claude
   Code.
 - The receiver accepts `POST /hook`, `POST /cli` (3.13), `POST /ci` (3.23), `POST /size`
-  (3.25), `POST /worktree` (3.27), and `POST /usage` (3.28). A `/ci`, `/size`, or `/worktree`
-  request, which can wait seconds on a code host, a large diff, or a checkout, is
-  handed to its own thread and answered from there, so the loop that carries hook events never
+  (3.25), `POST /worktree` (3.27), `POST /db` (3.36), and `POST /usage` (3.28). A `/ci`, `/size`,
+  `/worktree`, or `/db` request, which can wait seconds on a code host, a large diff, a checkout,
+  or a query, is handed to its own thread and answered from there, so the loop that carries hook events never
   waits on it. For `/hook` it answers with these
   codes, checked in this order:
   404 for any other path or method, 403 for a missing or wrong `X-Bashboard-Token`, 413 for a
@@ -316,18 +315,6 @@ Claude Code session's window comes from its status line input instead (3.28): ea
 post's `session_id` and `context_window.context_window_size` set the window on that session's
 reading, which wins over the transcript's. A post for a session the reader is not tracking is
 dropped, since the status line sends the window again on its next update.
-
-**Branch size badge.** A terminal card (4.6) whose folder is in a git repo shows a warning chip
-at the end of its agent line, reading the line count ("512 lines"), while the worktree's changes
-against its comparison ref exceed `git.branchSizeThreshold` (3.25; 0 turns it off). The tooltip
-spells out the added and removed lines, the file count, the comparison ref, and what the test,
-lockfile, and generated file exclusions left out. A card with the chip always has the agent line, even when the
-session has no model or tokens to show, and a card with no agent session shows the chip alone;
-the chip is absent at or under the threshold, with no comparison ref, and for a repo rooted at the
-home folder. Sizes come from the store the Git pane's branch row (4.13) and the dashboard's Branch
-section (4.6) share: one entry per worktree, refetched on `git://changed` for it and when a
-session running in that folder reports `Stop`, so the count catches up as a turn ends, never on a
-timer, and paused while the window is hidden.
 
 - **Claude Code.** The JSONL file Claude Code appends to under `~/.claude/projects/`: the hook
   overlay's `transcript_path` when there is one; for a session bound by ancestry, which sends no

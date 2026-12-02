@@ -23,7 +23,7 @@ Six app-owned files next to `settings.json`, each read and written whole through
 commands. Every write the core makes to these and to the scrollback and pad files below goes to
 a temp file, is flushed to disk, and is renamed into place, so neither a crash nor a power cut
 leaves half a file (`src-tauri/src/atomic_file.rs`). On Unix the config folder and its
-`scratch/`, `scrollback/`, and `queries/` subfolders are `0700`, and these files, their `.bak` copies, the
+`scratch/`, `scrollback/`, `queries/`, and `query-history/` subfolders are `0700`, and these files, their `.bak` copies, the
 pads, and the scrollback are written `0600`, since scrollback can hold printed secrets:
 
 | File | Commands | Contents |
@@ -57,7 +57,8 @@ and removed by `scratch_delete(id)`; `scratch_load(id)` reads one back on restor
 A Database pane's query pad (4.33) lives in `queries/<id>.sql`, written by `query_save(id, text)`,
 read back by `query_load(id)` (an empty string when the file is missing), and removed by
 `query_delete(id)`, which succeeds when the file is already gone. Ids use the scratch pads'
-alphabet, and the files are written `0600` like the pads.
+alphabet, and the files are written `0600` like the pads. Each connection's query history is
+`query-history/<connectionId>.jsonl`, owned by the database commands (3.36).
 
 Terminal scrollback (4.9) lives in `scrollback/<id>.txt`. `scrollback_save_all(entries)` writes
 each `{ id, text }` and deletes every other file in the folder, so it holds exactly the terminals
@@ -109,9 +110,10 @@ The TypeScript types are the shapes; this section holds the rules they do not sh
 - `Job`: `id`, `name`, `status`, `startedAt`, `finishedAt`, `webUrl`, and `steps`, each a `Step`
   with `number`, `name`, and `status`. A host with no per-command step list returns `steps` empty.
   `JobLog`: `text` and `truncated`, the text being the last 1 MiB when the log is longer.
-- `PullList`: `items` (the `PullRequest` rows, at most 50) and `total`, the host's count of open
-  pull requests, null when the host does not say.
-- `PullRequest`: `id`, `number`, `title`, `author`, `draft`, `sourceBranch`, `targetBranch`,
+- `PullList`: `items` (the `PullRequest` rows, at most 50) and `total`, the host's count of the
+  pull requests asked for (open ones, or every state), null when the host does not say.
+- `PullRequest`: `id`, `number`, `title`, `author`, `draft`, `state` (`open`, `merged`, or
+  `closed`), `sourceBranch`, `targetBranch`,
   `createdAt`, `updatedAt`, `webUrl`, `reviewDecision` (null when the host has no verdict yet),
   `reviewers` (each a `Reviewer` with `login` and `state`), `checks` (null when it has none),
   `checksPending` (checks not fetched yet; Bitbucket, GitLab, and Azure DevOps set it), `isMine`, and `reviewRequested` (the viewer is a requested reviewer who has not reviewed). Both
@@ -363,11 +365,12 @@ section keeps the file's shape with its defaults, and the rules a user does not 
   // Section 3.36 and 4.33. rowLimit (1 to 100000) is the rows read per result set or fetch,
   // maxRows (1 to 1000000) the rows a session keeps per result for the cell viewer and export,
   // queryTimeoutSeconds cancels a run after that long, 0 for never, and confirmWrites asks before
-  // an UPDATE or DELETE with no WHERE, DROP, TRUNCATE, or ALTER (a prod-tagged connection confirms
-  // every write regardless); an out-of-range or non-boolean value falls back to its default.
+  // an UPDATE or DELETE with no WHERE, DROP, TRUNCATE, or ALTER (a prod-tagged connection, and a
+  // read-only SQL Server one, confirms every write regardless); an out-of-range or non-boolean
+  // value falls back to its default.
   "database": { "rowLimit": 1000, "maxRows": 100000, "queryTimeoutSeconds": 0, "confirmWrites": true },
   // Linux only. disableDmabufRenderer is read once at launch (3.31); allowFileCredentials on
-  // each token save (3.35).
+  // each token or Database password save (3.35, 3.36).
   "linux": { "disableDmabufRenderer": "auto", "allowFileCredentials": false },
   // Section 3.12.
   "editor": { "preferred": "default", "command": "" },

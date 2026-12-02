@@ -113,9 +113,11 @@ For each check, report pass or fail, plus what you saw if it failed.
    package, or a path inside the AppImage's mount for the AppImage. In a terminal outside
    Bashboard, `command -v bb` does not find it (or finds a different program, such as Babashka).
 6. `claude` starts Claude Code in a pane, and the dashboard lists that session.
-7. Open the dashboard and choose **Install Claude Code hooks**. `~/.claude/settings.json` gains
-   Bashboard's hook entries beside any you had. Give Claude a prompt that needs a permission:
-   the pane's status turns to waiting while it asks, and back to done when it stops.
+7. Open the dashboard, choose **Install Claude Code hooks**, and choose **Install** in the
+   preview. `~/.claude/settings.json` gains Bashboard's hook entries beside any you had, and when
+   the file already existed, `~/.claude/settings.json.bashboard-backup` holds it as it was. Give
+   Claude a prompt that needs a permission: the pane's status turns to waiting while it asks,
+   and back to done when it stops.
 8. In a pane inside a git repo, Ctrl+Shift+G opens a Git pane that shows the repo's status. An
    error saying git was not found means the app didn't pick up your `PATH`.
 
@@ -294,6 +296,14 @@ the menu offer)
 45. On Arch, with an `.rpm` tool installed (`rpm-tools`), the update still goes through pacman,
     never `rpm`: after it, `pacman -Q bashboard` shows the new version and `rpm -qa` lists no
     bashboard.
+
+**Database**
+
+46. Make a SQLite file with the `sqlite3` tool (from the distro's `sqlite3` package):
+    `sqlite3 /tmp/bb.db 'create table t(x); insert into t values (1);'`. Open a Database pane
+    (Ctrl+Shift+L, then **d**), choose **New**, **Browse** to `/tmp/bb.db` in the file picker,
+    and **Save**. Once it connects, type `select * from t` and press Ctrl+Enter: the grid shows
+    one row.
 
 ## Measurements
 

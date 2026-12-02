@@ -90,9 +90,10 @@ because `bb` compiles it too.
   Credential Manager, asked with the organization as the credential's `path`, since it keeps one
   Azure DevOps credential per organization. A stored PAT (per organization; 3.35)
   that Azure DevOps refuses is reported as rejected and is not passed over for the Azure CLI, so a
-  stale PAT never hides behind another identity. `git credential fill` runs with `GCM_INTERACTIVE=never`
-  and `GIT_TERMINAL_PROMPT=0`, so it never opens a sign-in window, passes the account as the
-  `username` when one is chosen, and its reported expiry is honored. Bashboard never calls
+  stale PAT never hides behind another identity. `git credential fill` runs with `GCM_INTERACTIVE=never`,
+  `GIT_TERMINAL_PROMPT=0`, and no askpass program (an empty `core.askPass`, with `GIT_ASKPASS` and
+  `SSH_ASKPASS` removed, since Git Bash exports one), so it never opens a sign-in window or prompt;
+  it passes the account as the `username` when one is chosen, and its reported expiry is honored. Bashboard never calls
   `approve` or `reject`, since the credential belongs to the user's helper. Tokens are cached in
   memory by provider, host, and account (for Azure DevOps, the organization takes the account's
   place in the key). A call that answers 401 drops its cached token, resolves one fresh, and
@@ -191,10 +192,10 @@ because `bb` compiles it too.
   `gh` missing, the kind becomes `notInstalled`, `url` is cli.github.com, and `signIn` is the
   install command from `auth::install_argv`: `winget install --id GitHub.cli -e` on Windows,
   `brew install gh` elsewhere when Homebrew is found, else none, which leaves the page link alone.
-  The install button names its installer (Install with winget, Install with Homebrew). For GitLab the same split applies with `glab`: `signIn` is `glab
+  For GitLab the same split applies with `glab`: `signIn` is `glab
   auth login --hostname <host>`, or, with `glab` missing, the kind becomes `notInstalled`, `url` is
   GitLab CLI's page, and `signIn` is `winget install --id GLab.GLab -e` or `brew install glab` the
-  same way. For Bitbucket the message says whether no token is stored or the
+  same way (4.20's notice table has the buttons). For Bitbucket the message says whether no token is stored or the
   stored token was rejected (it may have expired or lack a scope), `url` is the Atlassian token
   page, and `signIn` is `bb auth bitbucket`, and the message names the Accounts tab first. For
   Azure DevOps, `signedOut` and `forbidden` both carry the organization's token page
@@ -211,7 +212,8 @@ because `bb` compiles it too.
   `HTTPS_PROXY`, and `HTTP_PROXY` that is set (honoring `NO_PROXY`), and the platform verifier,
   which trusts the OS trust store on each platform, so a corporate TLS inspection root is trusted. Redirects are
   followed by hand. A request follows one redirect to the same host with the same credentials
-  (GitHub answers a renamed repo's API URL with a 301); a job log's redirect, which leads to
+  (GitHub answers a renamed repo's API URL with a 301), never from https to http, which would send
+  the token in cleartext; any other redirect fails as a status error. A job log's redirect, which leads to
   another host's signed URL, is followed without the `Authorization` header or any header the
   caller set. GETs go through an ETag cache of 256 entries, least recently used out, keyed by
   method, URL, and a hash of the token, so a 304 reuses the cached body. A log is read to its end
@@ -452,6 +454,13 @@ else writes these credentials.
 
 ## 4.20 Ship pane
 
+The pane is `shipPane.ts`. The Overview is `shipOverview.ts` (rows in `shipOverviewRow.ts`, the
+Add repo box in `shipAddRepo.ts`, wording in the pure `shipOverviewText.ts`, ordering and polling
+rules in `shipOverviewModel.ts`); the drilled view's tabs are `shipTabStrip.ts`, its lists
+`shipRunList.ts` and `shipPullList.ts` (rows in `shipRunRow.ts` and `shipPullRow.ts`, jobs and logs
+in `shipJobsView.ts`), and its bar holds `shipAccountChip.ts` and `shipPinButton.ts`. Notices are
+`shipNotice.ts`, menus `shipMenus.ts`, and the pure rules `shipModel.ts`.
+
 A Ship pane has two views. The **Overview** is the default: one row per pinned repo, across GitHub,
 Bitbucket, GitLab, and Azure DevOps, showing its deploy branches' health and its open pull requests, ordered by what needs
 attention. A repo's own view, reached by drilling into a row, shows its CI runs and pull requests
@@ -526,9 +535,7 @@ and both at the left, then at the right edge the buttons **Pipelines**, **Pull r
 **Open**, **Terminal**, and **Copy link**, matching the menu's entries without Unpin. Open and Copy
 link are disabled until the repo resolves, and a pin without a `root` keeps an invisible Terminal
 in its place, so the buttons line up down the list. Below 560 px of pane width the buttons are
-hidden; the menu still holds every action. A drilled view with no clone has no
-checked-out branch, so its This branch checkbox is disabled, and its account chip is hidden, since
-the account is the host's default one.
+hidden; the menu still holds every action.
 
 **Add repo.** A box on the Overview, with a **Pin to Overview** button and Enter. With no repo
 pinned it shows under the empty note; with pins it is hidden behind an **Add** chip in the bar,
@@ -584,7 +591,8 @@ the panes on one repo: a pane that opens on a repo another pane already shows ta
 choices, and the first pane to open a repo applies its own saved ones. Open is shared the same
 way. This branch follows the repo's current local branch, resolved again on every run poll, so a
 checkout empties a scoped list and loads the new branch's; a detached HEAD has no branch and
-lists every branch. The chip reads
+lists every branch. A repo with no clone has no checked-out branch, so its This branch checkbox
+is disabled, and its account chip is hidden, since the account is the host's default one. The chip reads
 "as @name" and appears only when the host holds several accounts (`capabilities.accounts` and
 more than one in `accounts`). It is styled as a warning when the account came from
 `cliActive`, since the repo then follows whichever account `gh auth switch` last chose, and

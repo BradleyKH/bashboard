@@ -36,7 +36,7 @@ outside it.
 | `bb ports` | The Ports pane (4.19) |
 | `bb containers` | The Containers pane (4.16) |
 | `bb media <play-pause\|next\|previous>` | Sends the command to the app playing media (3.29); `prev`, `play`, and `pause` are accepted too |
-| `bb browse [<url>]` | A Local Browser pane (4.21) at a loopback address, or on its start page; a bare port, `:port`, `host:port/path`, and a path to an `.html` or `.htm` file (resolved against the shell's working folder) are accepted, and a non-loopback address is refused |
+| `bb browse [<url>]` | A Local Browser pane (4.21) at a loopback address, or on its start page; a bare port, `:port`, `host:port/path`, and a path to an `.html` or `.htm` file (resolved against the shell's working folder) are accepted, and a non-loopback address is refused. Without the Local Browser (macOS, Linux) a loopback address opens in the system browser, and no address or an `.html` file only shows a toast |
 | `bb term [<folder>] [-- <command>]` | A terminal of the default profile in the working directory or `<folder>`, typing the command after `--` as one line once its shell is ready |
 | `bb auth bitbucket [--clear]` | Stores a Bitbucket API token for the Ship pane (3.20), or removes it with `--clear` |
 | `bb auth azure-devops <org> [--clear]` | Stores an Azure DevOps personal access token for one organization, or removes it with `--clear` |
@@ -632,7 +632,8 @@ The Shortcuts tab's recorder sees keys first while it records (4.5).
 - **Shortcuts** is the shortcut guide and keybinding editor (4.5).
 - **CLI** (`cliTab.ts`) lists each `bb` command and option from `cli-commands.json` (3.13) with
   its usage, what it does, and examples, each with a Copy button. Commands sit in sections (Panes,
-  CI, Branches, Accounts, Other, from each command's `section` field), then Options, laid out like
+  CI, Branches, Database, Accounts, Other, from each command's `section` field and
+  `CLI_SECTIONS` in `cliReference.ts`), then Options, laid out like
   the Settings tab's: titles in a left column and a rule across the tab above each section.
 - **About** (`aboutTab.ts`) shows the version, Check for updates (3.16), and links to this
   version's release notes on GitHub, the documentation, and the source.

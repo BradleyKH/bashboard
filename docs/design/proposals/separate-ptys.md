@@ -11,7 +11,7 @@ last single point of failure: when its process ends for any reason other than a 
 Windows closes every pseudoconsole it holds and every shell, build, and agent session in them
 ends with it.
 
-Release builds unwind on panic, so an ordinary Rust panic now ends only one thread. What still
+Release builds unwind on panic, so an ordinary Rust panic ends only one thread. What still
 takes the whole process down:
 
 - a stack overflow, which aborts regardless of the panic strategy;
@@ -121,7 +121,8 @@ so a shell that outlived its core would carry a dead URL. Two options:
    meantime, and events during the gap are lost.
 
 Recommendation: option 1. It moves only the socket, not the hook logic; `hooks.rs` keeps
-parsing and applying events and receives them from the client instead of `tiny_http`.
+admitting, parsing, and applying requests and receives them from the client instead of its own
+loopback reader (`hooks/http.rs`).
 
 ### Recovery flow
 

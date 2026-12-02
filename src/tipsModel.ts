@@ -226,6 +226,10 @@ export const TIPS: readonly Tip[] = [
     text: "A Database pane's History button lists the queries run on its connection, yours and your agents' (marked agent), so you can find one and run it again.",
   },
   {
+    id: 'database-rows',
+    text: 'In a Database result, Filter rows narrows the fetched rows as you type, and Shift+Enter on a cell shows its whole row, one column per line.',
+  },
+  {
     id: 'database-agents',
     text: "A Database pane's Export copies rows as Markdown, ready for an agent's prompt. Tick Allow agents to query on a connection, and agents can read it with bb db query without seeing its password.",
   },
@@ -263,7 +267,7 @@ export const TIPS: readonly Tip[] = [
   },
   {
     id: 'text-size',
-    text: "{increaseFontSize} and {decreaseFontSize} change the text size of every terminal and pane; a pane's own − and + buttons adjust from there; Interface size in Settings sizes the buttons, bars, and titles.",
+    text: "{increaseFontSize} and {decreaseFontSize} change the text size of every terminal and pane, and a pane's own − and + buttons adjust from there. Interface size in Settings sizes the buttons, bars, and titles.",
   },
   {
     id: 'agent-glow',

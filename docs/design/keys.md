@@ -73,6 +73,13 @@ shows or hides the other tabs in the background (4.30, saved to `showBackgroundT
 `mediaPlayPause`, `mediaNext`, and `mediaPrevious` drive the app playing media (3.29; Windows
 and Linux), as the Media section's buttons do, and `showTip` shows the tip card (4.34).
 
+Every action is one row of `src/actionRegistry.ts`, in F1 guide order: its name, the argument a
+binding carries (none, a direction, a tab index, or input text), its label, its section, an
+optional note, and optionally the OS `feature` it needs, which leaves it out of the palette, the
+guide, and the Shortcuts tab where that feature is missing (the media actions on macOS). The
+keymap's name lists, the labels and notes in `helpModel.ts`, and the Shortcuts tab's rows derive
+from it, and tsc fails when it and the `Action` union in `keymap.ts` disagree.
+
 These are built-in defaults. Entries in the settings file (section 8) layer on top, as in
 Windows Terminal: an entry for a chord that has a default replaces it, a new chord adds a
 binding, and `"action": "unbound"` removes a default so the key reaches the shell.
@@ -143,6 +150,9 @@ settings write lock:
 | `unbind` | Removes the entries for the chord, then adds `"action": "unbound"` when the chord has a default |
 | `reset` | Removes the entries for the chord |
 | `resetAll` | Empties the array |
+| `replaceAll` | Writes the given entries as the array, rejected ones included (Undo) |
+
+Each edit returns the array as it was before the ops, which Undo sends back as `replaceAll`.
 
 Chords match through `normalize_chord`, aliases included, so `Shift+Ctrl+L` in the file is the
 entry for `ctrl+shift+l`. Entries the loader rejected and the order of the others are kept, so an
@@ -173,7 +183,8 @@ section does, a worktree opens a terminal there as a split, and an action runs a
 Ctrl+Enter opens a favorite or worktree collapsed. Pins whose path is missing are left out.
 
 Actions left out are `copy`, `paste`, `sendInput` (Claude Code's newline), `goToLine` (it needs
-a line number), `switchToTab` (tabs are items instead), and `openPalette` itself. Labels come from `helpModel.ts`, so the palette and the
+a line number), `switchToTab` (tabs are items instead), and `openPalette` itself
+(`EXCLUDED_ACTIONS` in `paletteModel.ts`). Labels come from the registry, so the palette and the
 Shortcuts tab agree, and each action's hint lists its chords from the live keymap, so overrides show.
 `moveFocus` and `resizePane` get one row per direction. Open the Containers tab (4.16), Open the
 Ports tab (4.19), Open the Ship tab (4.20), New worktree (4.27), and Check for updates (3.16) are

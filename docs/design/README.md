@@ -101,6 +101,10 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 10 Testing | [README.md](README.md) |
 | 11 Risks | [README.md](README.md) |
 
+Proposals not yet built, which carry no section numbers, sit in `proposals/`:
+[separate-ptys.md](proposals/separate-ptys.md) runs the ptys in a host process of their own, so
+shells outlive a crash of the core.
+
 ## 1. Goals
 
 - **A daily-driver terminal for Claude Code.** Every key Claude Code and bash rely on reaches
@@ -121,7 +125,8 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
   this app and elsewhere), their status, and which ones need attention. Claude Code is the tested path; Codex, Copilot, and the Local AI models section
   are a preview.
 - **Repo companions.** What usually stays open beside Claude Code (a folder of plans, a to-do
-  file, git status, a code search, a scratch pad, Docker and Podman containers) opens as panes next to the
+  file, git status, a code search, a scratch pad, Docker and Podman containers, a database query
+  pad) opens as panes next to the
   terminals, so a repo's working set lives in one tab and a saved layout reopens all of it.
 
 ### Non-goals
@@ -181,6 +186,7 @@ WebKitGTK, and `portable-pty` opens a Unix pty there instead of a ConPTY.
 | Code search | `ignore`, `grep-searcher`, and `grep-regex` (ripgrep's libraries) |
 | Git, containers | The `git`, `docker`, and `podman` command-line tools, run as child processes |
 | Code host APIs | `ureq` over `rustls` with the platform certificate verifier (3.20) |
+| Database drivers | `rusqlite` (bundled SQLite), `tokio-postgres`, `tiberius` (SQL Server), and `mysql_async` (MySQL and MariaDB) (3.36) |
 | Pane CLI | `bb` (`bb.exe` on Windows), a second binary in the Tauri crate, installed beside the app (3.13) |
 | Updates | `tauri-plugin-updater` against GitHub releases (3.16) |
 | Font list | DirectWrite through the `windows` crate on Windows, Core Text through `objc2-core-text` on macOS, `fc-list` on Linux (3.17) |
@@ -220,13 +226,10 @@ Settings tab's Text size, through the `--text-scale` property (`font.size` over 
   approves it, its `/db` path (3.36) only proposes connections (the user saves them in the
   connection dialog) and queries only connections the user marked for agents, and its `/usage` path
   (3.28) only records an agent's usage report.
-- `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, never
-  prompts for a password (it uses one the core already holds), and refuses a script that writes
-  before it connects. Only SQLite's read-only open is enforced by the engine; on PostgreSQL, MySQL, and
-  SQL Server the refusal is a seatbelt, so a login with only read rights is the real guarantee. A
-  password in a connection string, a repo config file, or `bb db add`'s standard input stays in the
-  core and never reaches the page, a log, an error, or `bb`'s output; see
-  [security.md](security.md) (9.2).
+- `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, and a
+  database password never leaves the core for the page, a log, an error, or `bb`'s output. Only
+  SQLite enforces read only in the engine; elsewhere the write refusal is a seatbelt and a
+  read-only login is the real guarantee ([security.md](security.md), 9.2).
 - Tauri capabilities stay minimal: the app's own commands plus `core:default`,
   `core:window:allow-destroy` (closing the window after the workspace is saved),
   `core:window:allow-request-user-attention` (the taskbar flash), `core:window:allow-set-focus`,
@@ -272,7 +275,7 @@ The Ship providers' tests, including the live `#[ignore]` checks run by hand, ar
 CI: a GitHub Actions workflow (`.github/workflows/ci.yml`) on `windows-latest` runs the type
 check, Vitest, `cargo test`, and `pnpm tauri build`, then uploads the NSIS installer as the
 `bashboard-installer` artifact. A second job on `macos-latest` runs the same checks and builds
-an ad-hoc signed universal `.app`, failing unless `bb` ships inside it for both architectures. A
+an ad-hoc signed Apple silicon `.app`, failing unless `bb` ships inside it. A
 third job on `ubuntu-22.04` runs the same checks, builds the `.deb`, `.rpm`, and AppImage,
 lays the packages out so `bb` stays off the system `PATH` (3.13), repackages the `.rpm` as an
 Arch package in an `archlinux:base-devel` container, and uploads them all as `bashboard-linux`.
@@ -286,7 +289,7 @@ Arch package in an `archlinux:base-devel` container, and uploads them all as `ba
   internal to each tool and can change. Every field is optional on parse, a payload the receiver
   cannot read changes nothing, and `BASHBOARD_HOOK_LOG` captures payloads for reports. Support
   for both is a preview.
-- **WebGL contexts.** Many panes plus the Swirling Lights backdrop approach Chromium's limit; the
+- **WebGL contexts.** Many panes plus a Three.js backdrop (Swirling Lights or Galaxy) approach Chromium's limit; the
   budget and DOM fallback in 4.4 cover it, at some cost in rendering speed for the extra panes.
   Disposing the backdrop releases its context at once (6.4), so switching styles does not leak one.
 - **GPU cost.** The Swirling Lights backdrop plus bloom behind several WebGL terminals is the

@@ -16,7 +16,7 @@ line with strings), so each engine has its own parser into the shared `Container
 
 | Command | Runs, on the container's engine |
 | --- | --- |
-| `containers_list() -> ContainersSnapshot` | `ps -a --format json` on every running engine: the engines with their running state, any start or stop in flight (`pending`), and whether each can be started and stopped (`canStart`, `canStop`), plus each container's engine, id, name, image, state, status text, published ports, and the Compose project and service labels. An engine whose `ps` fails is reported as not running |
+| `containers_list() -> ContainersSnapshot` | `ps -a --format json` on every running engine: the engines with their running state, any start or stop in flight (`pending`), and whether each can be started and stopped (`canStart`, `canStop`), plus each container's engine, id, name, image, state, status text, published ports, the Compose project and service labels, and the project's folder on the host (`workingDir`, from `com.docker.compose.project.working_dir`). An engine whose `ps` fails is reported as not running, and the list is read again 3 seconds later |
 | `containers_action(engine, ids, action)` | `start`, `stop`, or `restart`; ids follow `--` |
 | `containers_logs(engine, id, onData) -> streamId`, `containers_logs_stop(streamId)` | `logs -f --tail 500`, stdout and stderr streamed over a `Channel` as raw bytes |
 | `containers_stats(engine, ids) -> ContainerStats[]` | `stats --no-stream --format json`: CPU and memory |
@@ -139,12 +139,10 @@ container row has Logs and Shell, so its three buttons sit over its containers' 
   following; scrolling to the end resumes it. The panel's header has − and + zoom buttons before
   Close that, with Ctrl+wheel over the panel, work as the Files pane's do (4.12) and save to
   `textZoom.containerLogs`; a zoom keeps a following panel at the end. A **Fix with agent**
-  button between the end-follow button and the zoom buttons appears when the container has a
-  compose `com.docker.compose.project.working_dir` label (`Container.workingDir`, 3.10), the
-  project's folder on the host, when that folder exists here; a container with no project, a
-  project without the label, or one whose label names a path this machine lacks (an engine in
-  WSL or a Podman machine labels its own Linux path) has none, since the agent needs a folder
-  to work in. It hands the last 150 lines of the
+  button between the end-follow button and the zoom buttons appears when the container's
+  `workingDir` (3.10) names a folder that exists here; a container with no project, a project
+  without the label, or one whose label names a path this machine lacks (an engine in WSL or a
+  Podman machine labels its own Linux path) has none, since the agent needs a folder to work in. It hands the last 150 lines of the
   panel's cleaned text, with the container's name, image, engine, and compose service, to an
   agent in that folder, as the Ship pane's Fix with agent does (4.20, which describes the
   delivery).
@@ -154,10 +152,9 @@ container row has Logs and Shell, so its three buttons sit over its containers' 
 
 A right-click on a group heading offers Start, Stop, and Restart, enabled as the heading's
 buttons are. A right-click on a container row offers Start, Stop, Restart, Logs, and Shell
-(enabled only while running); then Open in Database for a container whose image is `postgres`,
-`mcr.microsoft.com/mssql/server`, `mysql`, or `mariadb` and that publishes a TCP port, which reads
-the container's environment (`container_db_env`) when chosen and opens a Database pane (4.33) beside
-this one with the connection dialog prefilled; then one Open `localhost:<port>` per distinct published TCP port (a pair, in Local Browser and in
+(enabled only while running); then Open in Database for a database server's container that
+publishes a TCP port, which opens a Database pane beside this one with the connection dialog
+prefilled (4.33, Discovery, has the images and what is read); then one Open `localhost:<port>` per distinct published TCP port (a pair, in Local Browser and in
 the system browser, where a Local Browser pane can open, 4.21);
 then Copy name. A dashboard Containers row has its own menu (4.6).
 

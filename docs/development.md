@@ -84,23 +84,23 @@ the settings file (see [Settings](settings.md#settings)).
 pnpm tauri dev      # run the app with hot reload
 pnpm tauri:debug    # the same, with WebView2's debugging port open (Windows only)
 pnpm test           # frontend unit tests (Vitest)
+pnpm exec tsc --noEmit  # type check
 pnpm tauri build    # release build and installer
 pnpm build:bb       # rebuild bb.exe after editing src-tauri/src/bin/bb.rs
 pnpm version:set 0.2.0  # set the app version everywhere (see Releasing)
 ```
 
-`pnpm tauri dev` builds `bb.exe` at startup, so the debug app finds it beside `bashboard.exe`.
+`pnpm tauri dev` builds `bb` at startup, so the debug app finds it beside its own binary. Rust
+tests run with `cargo test` from `src-tauri/`.
 
-Rust tests run with `cargo test` from `src-tauri/`.
-
-Debug builds keep their settings, workspace, favorites, and layouts in
-`%APPDATA%\dev.bashboard\dev`, so a `pnpm tauri dev` run never restores or overwrites the
-installed app's workspace. The first debug run copies the installed app's `settings.json` there.
-WebView2's own data (its cache and storage) is in `%LOCALAPPDATA%\dev.bashboard\dev\EBWebView`,
+Debug builds keep their settings, workspace, favorites, and layouts in a `dev` subfolder of the
+app's config folder (`%APPDATA%\dev.bashboard\dev` on Windows, `~/.config/dev.bashboard/dev` on
+Linux), so a `pnpm tauri dev` run never restores or overwrites the installed app's workspace.
+The first debug run copies the installed app's `settings.json` there. WebView2's own data (its cache and storage) is in `%LOCALAPPDATA%\dev.bashboard\dev\EBWebView`,
 apart from the installed app's, because WebView2 refuses to open one data folder from two
 processes with different browser arguments.
 
-`pnpm tauri:debug [port]` sets `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to
+`pnpm tauri:debug [port]` (port 9222 by default) sets `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to
 `--remote-debugging-port=<port>` for the run, so Chrome DevTools (`chrome://inspect`, configured
 for `localhost:<port>`) or Playwright's `chromium.connectOverCDP('http://127.0.0.1:<port>')` can
 attach to the window, read the console, and drive the real app with the real core behind it.
@@ -283,6 +283,10 @@ Run through this in a `pnpm tauri dev` session or the built app:
 - Ctrl+Shift+N jumps to the next waiting, done, or failed terminal
 - Ctrl+Shift+D toggles the dashboard, and Ctrl+Shift+A pauses or resumes the background
   animation; confirm WebView2 does not take Ctrl+Shift+A
+- Ctrl+Shift+B cycles the background brightness, Ctrl+Shift+M collapses the focused pane, and
+  Ctrl+Shift+O and Ctrl+Shift+R open a favorite folder and a saved layout; confirm WebView2 takes none of them, since
+  each is a browser chord
+- F11 toggles full screen
 - F1 and Ctrl+, open the app dialog on Help and Settings, Ctrl+Tab and Ctrl+PageDown move
   between its tabs, and F1 again closes it; confirm WebView2 does not take Ctrl+PageUp or
   Ctrl+PageDown

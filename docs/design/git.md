@@ -5,8 +5,10 @@ Section numbers are ids shared across `docs/design/`; [the index](README.md#inde
 ## 3.9 Git (`src-tauri/src/git.rs`, `src-tauri/src/git_fetch.rs`, `src-tauri/src/git_worktrees.rs`, `src-tauri/src/git_branches.rs`, `src-tauri/src/git_watch.rs`)
 
 Runs `git` (from `PATH`, else beside Git Bash's `bash.exe`) as `git -C <root> ...` with an
-argument list, never through a shell, and with paths after `--`. Reads set
-`GIT_OPTIONAL_LOCKS=0`, so a status refresh never takes the index lock while Claude runs its
+argument list, never through a shell, and with paths after `--`. Every run sets
+`GIT_LITERAL_PATHSPECS=1`, since paths from the pane are file names rather than pathspec
+patterns, and `GIT_TERMINAL_PROMPT=0`, so git never waits on a prompt it cannot show. Reads set
+`GIT_OPTIONAL_LOCKS=0`, so a status refresh never takes the index lock while an agent runs its
 own git commands.
 
 The app runs git unprompted in any repo a pane enters, including one extracted from an untrusted
@@ -59,9 +61,8 @@ stay staged.
 Push never forces: a rejected push returns git's message, and a force push after undoing a
 pushed commit is left to a terminal. A branch with no upstream is published to `origin`, or to
 the repo's only remote; with several remotes and none named `origin`, `git_push` refuses and
-says to publish from a terminal. Manual fetch, pull, and push run with `GIT_TERMINAL_PROMPT=0`,
-so git never waits on a prompt it cannot show, while Git Credential Manager can still open its
-own sign-in window.
+says to publish from a terminal. Manual fetch, pull, and push leave Git Credential Manager free
+to open its own sign-in window.
 
 Fetch records are kept per repo, keyed by common git dir, so Git panes on two worktrees of one
 repo share one record and one fetch. A fetch holds a per-repo lock, so a manual and a
@@ -109,7 +110,7 @@ worktree whose folder is missing, and the clean check does not apply; it errors 
 record. A failure from git itself returns git's output. A `branch -d` that fails after the
 worktree is removed does not fail the command: the result carries `branchError` and the branch
 stays. The check that no pane or external Claude session sits inside the folder is made by the
-front end before it asks (4.6).
+front end before it asks (4.13).
 
 A background scheduler fetches each repo that has an open Git pane (`git_fetch_roots`), once per
 common dir, every `git.autoFetchMinutes` (section 8; 0 turns it off). A pane opening on a repo
@@ -284,14 +285,9 @@ For one git repo. A head row spans the pane: the **Changes** and **Branches** ta
 then the **branch line**. The tab shows in workspace.json as the pane's `tab`, absent for Changes.
 
 The **branch line** shows the branch with its upstream and the ahead and behind counts, the last
-fetch label, and the Fetch, Pull, and Push buttons. While the worktree's changes against its
-comparison ref exceed `git.branchSizeThreshold` (3.25; 0 turns the badge off), a warning chip
-after the branch name reads the line count ("512 lines"); its tooltip gives the added and
-removed lines, the file count, the comparison ref, and what the exclusions left out. The chip is
-absent at or under the threshold and when there is no comparison ref. The size comes from a store
-shared with the session cards and the dashboard's Branch section (4.6), which refetches on the
-git watcher's `git://changed` (3.9) and when an agent working in that folder stops, never on a
-timer, and pauses while the window is hidden. It reads only while the pane is expanded. Clicking the branch name opens the
+fetch label, and the Fetch, Pull, and Push buttons. After the branch name sits the branch size
+chip that pane cards show (4.6), from the same store, while the worktree's changes exceed
+`git.branchSizeThreshold` (3.25); the pane reads it only while expanded. Clicking the branch name opens the
 **branch switcher**: a filter field over the local branches, then the remote ones, ending in a
 "Create branch <name>" row when the text is a valid name no local branch has. Up and Down move,
 Enter picks, Escape closes. It opens on the first branch that is not current. Picking a local
@@ -402,7 +398,8 @@ when detached, ahead and behind counts against the primary branch such as "3 ahe
 **Prunable** (folder missing), in that priority; the main worktree never shows Merged. Hover
 shows the Open menu (4.6) and Delete; a prunable row has no Open menu, the main worktree has no
 Delete, and a locked one's is disabled with the lock reason. A right-click offers the Open
-entries, Open in File Explorer, Copy path, and Delete.
+entries, Open in the OS file manager, Copy path, and Delete (`worktreeRowMenuItems` in
+`repoMenus.ts`); on a prunable row everything but Delete is disabled.
 
 Clicking a row, or Enter on it, expands it in place (again, or another row, collapses it) and
 loads `git_worktree_detail`:
@@ -469,4 +466,5 @@ With the created worktree, the flow:
    embedded quote closed, escaped, and reopened.
 
 `worktreeNewModel.ts` is pure and unit-tested: the quoting, the command line, and the plan line,
-which matches the one `bb` prints.
+which matches the one `bb` prints. `worktreeFlowModel.ts` holds the flow's other pure decisions
+(the dialog's status line, whether setup runs, and the pane's profile).

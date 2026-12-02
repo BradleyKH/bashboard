@@ -23,6 +23,7 @@
 - [Database pane](#database-pane)
   - [Connections](#connections)
   - [Schema tree and the editor](#schema-tree-and-the-editor)
+  - [History](#history)
   - [Results](#results)
   - [Connections from a repo and from agents](#connections-from-a-repo-and-from-agents)
   - [Opening a database from elsewhere](#opening-a-database-from-elsewhere)
@@ -95,8 +96,8 @@ the same folder, and Alt+Shift+D splits it along its longer side. A plain split 
 shell; Alt+Shift+T asks which shell to split with (see
 [PowerShell, Windows PowerShell, and Command Prompt](setup.md#powershell-windows-powershell-and-command-prompt)).
 A pane too small to split shows a toast instead. Alt+Arrow moves focus to the neighboring pane,
-Ctrl+Alt+Right and Ctrl+Alt+Left to the next and previous one in reading order, and
-Alt+Shift+Arrow moves the focused pane's border, and Ctrl+W closes it. Closing a tab's last pane
+and Ctrl+Alt+Right and Ctrl+Alt+Left to the next and previous one in reading order, wrapping.
+Alt+Shift+Arrow moves the focused pane's border, and Ctrl+W closes the pane. Closing a tab's last pane
 closes the tab, and closing the window's last pane closes the window. F11 toggles full screen.
 
 In a terminal, Ctrl+C copies the selection, and with nothing selected it goes to the shell as an
@@ -108,7 +109,7 @@ without submitting, for multi-line prompts in Claude Code.
 
 Each title strip starts with the kind menu, which turns the pane into another kind in place
 (asking first when a scratch pad or Database pane has text or a terminal is running a command
-or a coding agent session). Ctrl+Shift+K (Cmd+Shift+K on macOS) opens it on the focused pane, so
+or a coding agent session). Ctrl+Shift+K opens it on the focused pane, so
 you can change a pane's kind from the keyboard: type a kind's letter, the same one Launch shows,
 or use the arrow keys and Enter. The title strip ends with
 collapse, zoom, and close buttons, in that order. The close button closes the pane as Ctrl+W
@@ -124,8 +125,7 @@ appears when the tab has two or more expanded panes, and it pulses while a hidde
 zoomed tab needs attention. Hidden panes keep their state, and terminals release their WebGL
 contexts until the zoom ends. Zoom is per tab and is not saved. Splitting, closing, collapsing,
 docking, or expanding ends the zoom, and so does Alt+Arrow, which then moves focus as usual.
-Ctrl+Alt+Right and Ctrl+Alt+Left move focus to the next and previous pane in reading order,
-wrapping, and in a zoomed tab the zoom follows focus, so the tab stays zoomed on the new pane.
+Ctrl+Alt+Right and Ctrl+Alt+Left keep the zoom: it follows focus to the next or previous pane.
 The zoom button on a zoomed pane shows its place among the tab's panes, such as 2/4. Resizing
 does nothing while zoomed, and a tab with one pane cannot zoom.
 
@@ -876,7 +876,8 @@ action) opens the focused pane's repo in your editor directly, or its folder out
 **Needs you** sits just under Launch and holds everything you should act on, so you don't scan the
 other sections for it. It has no headings, but it keeps three groups in order, oldest first within
 each. First come terminals waiting for you, whose rows breathe in the accent color like their
-cards in Panes; any other row glows once when it first appears. Then what is broken: a terminal whose session failed, a
+cards in Panes; any other row glows once when it appears, and a terminal's row again when its
+status changes. Then what is broken: a terminal whose session failed, a
 health branch that failed, and your own pull request with changes requested or failing checks.
 Last come what is ready for you: a terminal that finished, your own pull request that is approved
 and ready to merge, pull requests awaiting your review, and a row asking you to sign in when a
@@ -1021,10 +1022,9 @@ and less often, down to every 5 minutes, while neither is. The section appears w
 an engine is found and `dashboard.sections.containers` is on (see [Settings](settings.md#settings)).
 
 Each row shows the project's name and how many of its containers run ("1 of 2"). A project with
-a single container shows a Start or Stop button on hover; for a project with more, click the row
-to open it in the Containers tab, where each container can be started or stopped.
-Right-click a row to start or stop a whole project. A project that exists on both engines is one row.
-Click a row to open the Containers tab with that project expanded. The Manage button (an arrow
+a single container shows a Start or Stop button on hover, and right-clicking a row starts or stops
+a whole project. A project that exists on both engines is one row. Click a row to open the
+Containers tab with that project expanded, where each container can be started or stopped. The Manage button (an arrow
 leaving a square) in the section's header switches to a Containers tab that is already open, or
 adds one. The eye button beside it hides projects with nothing running (a project with even one
 of its containers running stays), and shows them again; the choice is saved with the workspace.
@@ -1340,12 +1340,12 @@ kept, the Export menu also has **Save all rows to file**, in the same four forma
 fetched rows and then reads the rest of the result straight to the file, without the row cap and
 without running the query again, and long values are written whole. The footer counts the rows
 written ("Exporting 120,000 rows..."), the toolbar's **Cancel** or Esc in the editor stops it, and a
-cancelled or failed export leaves no file. Afterward the result has no more rows to fetch, and the
+canceled or failed export leaves no file. Afterward the result has no more rows to fetch, and the
 grid keeps only the rows it had fetched. If **Fetch more** has read past the most rows kept, run the
-query again to save all rows. On SQL Server, cancelling closes the connection, as cancelling a
+query again to save all rows. On SQL Server, canceling closes the connection, as canceling a
 query does. Set the page size, the most rows kept, and a query timeout in the Database
-section of Settings (`database.rowLimit`, `database.maxRows`, `database.queryTimeoutSeconds`, and
-`database.confirmWrites`).
+section of Settings (`database.rowLimit`, `database.maxRows`, and `database.queryTimeoutSeconds`;
+see [Settings](settings.md#database)).
 
 ### Connections from a repo and from agents
 
@@ -1360,7 +1360,7 @@ press **Save**. Bashboard reads the password itself and never shows it: **Test**
 **Save password** decides whether it goes to the OS credential store or is kept until you quit.
 Names come from the project and the setting (`Api Default`), and the environment in the file name
 sets the tag: `Development`, `Local`, and user secrets are dev; `Test`, `Staging`, and `QA` are
-test; `Production` is prod, which also starts the connection read only. Cancelling a connection
+test; `Production` is prod, which also starts the connection read only. Canceling a connection
 dialog leaves its row in the list, and closing the list forgets the passwords of whatever you did
 not save.
 
@@ -1411,7 +1411,7 @@ dots, waiting and done markers, pane borders, notifications, Panes cards, and re
 work the way they do for Claude Code once that agent's hooks are installed (see
 [Agent hooks](setup.md#agent-hooks)). A card leads its model line with the agent's name, for
 example "Codex · gpt-5.5 · 112k / 272k". Install each agent's hooks from the footer button
-in the dashboard ("Install Codex hooks", "Install Copilot hooks") or the setup wizard's Coding
+in the dashboard ("Install Codex hooks (preview)", "Install Copilot hooks (preview)") or the setup wizard's Coding
 agents step. Codex asks you to trust the hooks the next time it starts.
 
 Codex, Copilot, and Local AI models are a preview, built without a Codex or Copilot setup to test

@@ -6,14 +6,14 @@ A new pane opens in the focused pane's working directory.
 
 ### Git Bash on Windows
 
-Git Bash does not report its working directory by default, so when Git Bash is the default shell, the setup wizard offers to add these
-lines to `~/.bashrc`, in a block
-marked `# >>> bashboard shell integration >>>` and `# <<< bashboard shell integration <<<` at the
-end of the file, below any prompt framework's init line. It backs the file up to
+Git Bash does not report its working directory by default, so when Git Bash is the default shell,
+the setup wizard offers to add these lines to `~/.bashrc`, in a block marked
+`# >>> bashboard shell integration >>>` and `# <<< bashboard shell integration <<<` at the end of
+the file, below any prompt framework's init line. It backs the file up to
 `~/.bashrc.bashboard-backup` first, and creates `~/.bash_profile` when it is missing so login
 shells read `~/.bashrc`. The Setup list in the Help tab (F1) shows whether `~/.bashrc` has the
-current lines, with an Install or Update button that does the same. To add them yourself, put these lines at the end of `~/.bashrc` (below
-a line such as `eval "$(starship init bash)"`):
+current lines, with an Install or Update button that does the same. To add them yourself, put
+these lines at the end of `~/.bashrc` (below a line such as `eval "$(starship init bash)"`):
 
 ```sh
 PS0="${PS0-}"'\e]133;C\e\\'
@@ -202,7 +202,12 @@ no Git Bash: they run a small program, not a shell script.
 
 Open the dashboard and click **Install Claude Code hooks**, use the Coding agents step of the
 setup wizard, or click Install beside Claude Code hooks in the Setup list of the Help tab (F1). The
-install shows the JSON it will add and writes only after you confirm. It copies `bb.exe` from the
+install shows the entries it will add and writes only after you confirm; **Show every change to
+the file** expands a diff of the whole file as it will be written (**Show the new file** when there
+is none yet), so nothing changes out of sight. Before overwriting an existing file, it saves it
+beside the original with `.bashboard-backup` appended (`~/.claude/settings.json.bashboard-backup`),
+replacing the copy from any earlier install, and the confirmation and the message after it name
+that copy. The rewrite keeps the file's own indentation and line endings. It copies `bb.exe` from the
 install folder to `~/.claude/hooks/bashboard-hook.exe` (on macOS and Linux, `bb` to
 `~/.claude/hooks/bashboard-hook`) and appends one group per event to
 `~/.claude/settings.json`; your existing hooks are left untouched, and an event that already has
@@ -217,14 +222,9 @@ older than the app's (or has no version), or the registered entries run an older
 button reads **Update Claude Code hooks** and the Setup list shows that the hooks are out of date.
 The confirmation names the program's old and new versions, and shows each entry it rewrites as
 the lines it removes and adds, apart from any entries it adds. Entries that change the same way
-are shown once under all their event names. **Show every change to the file** expands a diff of
-the whole file as it will be written, so nothing changes out of sight; the rewrite keeps the
-file's own indentation and line endings. Updating changes only what is out of date. Before
-overwriting an existing file, the install saves it beside the original with `.bashboard-backup`
-appended (`~/.claude/settings.json.bashboard-backup`), replacing the copy from any earlier
-install, and the confirmation and the message after it name that copy. A program from a newer
-Bashboard counts as installed and is never replaced by an older one. The same applies to the
-Codex and Copilot hooks below.
+are shown once under all their event names. Updating changes only what is out of date. A program
+from a newer Bashboard counts as installed and is never replaced by an older one. The preview,
+backup, and versioning work the same way for the Codex and Copilot hooks below.
 
 To add them by hand, copy `bb.exe` from the install folder to
 `~/.claude/hooks/bashboard-hook.exe` (on macOS and Linux, `bb` to `bashboard-hook`, and drop
@@ -276,10 +276,10 @@ An agent running in a pane can use the [pane CLI](user-guide.md#pane-cli) as any
 it only reaches for `bb` when it knows the command exists. With an agent's Bashboard hooks
 installed (Claude Code, Codex, or Copilot), each session started in a pane learns it at session
 start: the `SessionStart` hook adds a short note to the agent's context naming `bb term`,
-`bb browse`, `bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`. The hook runs again when a
-session resumes, and for Claude Code and Codex when it clears or compacts, so the note outlasts a
-cleared or compacted context. Sessions outside a pane get nothing. Turn it off with `terminal.announceBb` in [Settings](settings.md#terminal), the "Tell
-agents about bb" toggle.
+`bb browse`, `bb edit`, `bb scratch`, `bb pr size`, `bb ci`, and `bb help`. The hook runs again
+when a session resumes, and for Claude Code and Codex when it clears or compacts, so the note
+outlasts a cleared or compacted context. Sessions outside a pane get nothing. Turn it off with
+`terminal.announceBb` in [Settings](settings.md#terminal), the "Tell agents about bb" toggle.
 
 For more than that note, or without hooks, add a few lines to your global `~/.claude/CLAUDE.md`
 (or the `AGENTS.md` another agent reads):
@@ -298,11 +298,13 @@ Claude Code can also learn `bb` from a skill, which loads when it is relevant in
 in every conversation. Click Install skill in the setup wizard's Coding agents step, click
 Install beside Claude Code skill in the Setup list of the Help tab (F1), or run
 `bb skill install` in any terminal, to write it to
-`~/.claude/skills/bashboard/SKILL.md`. It covers the pane commands, `bb pr size`, and `bb ci`: before
-committing, check the branch with `bb pr size` and propose a split when it is over the threshold;
-after a push, wait for CI with `bb ci wait`, and when it fails read `bb ci log` and fix the cause. Re-running
-or canceling a pipeline stays refused until you turn on `ship.cliWrites` in
-[Settings](settings.md#settings), and the skill tells the agent not to work around that. The Setup
+`~/.claude/skills/bashboard/SKILL.md`. It covers the pane commands, `bb pr size`, `bb ci`,
+`bb worktree new`, and `bb db`: before committing, check the branch with `bb pr size` and propose
+a split when it is over the threshold; after a push, wait for CI with `bb ci wait`, and when it
+fails read `bb ci log` and fix the cause; offer database credentials found in a repo to the
+Database pane with `bb db add` or `bb db import`, and query only connections you opened to agents.
+Re-running or canceling a pipeline stays refused until you turn on `ship.cliWrites` in
+[Settings](settings.md#ship), and the skill tells the agent not to work around that. The Setup
 row shows Update when a newer Bashboard brings a newer skill, and running the command again
 updates it too, or says it is already up to date. Either way only a file that carries the marker
 `bashboard-skill: true` is replaced; otherwise the row leaves it alone and the command stops
@@ -388,7 +390,7 @@ Bashboard reads GitHub through the GitHub CLI, then falls back to Git Credential
 
 A host you are signed in to with `gh` is recognized without any setting, and gets its own card in
 the Accounts tab. A GitHub Enterprise Server host that `gh` is not signed in to needs an entry in
-`ship.hosts` (see [Settings](settings.md#settings)); it then gets a card too.
+`ship.hosts` (see [Settings](settings.md#ship)); it then gets a card too.
 
 **Several accounts.** Choose **Sign in another account** on the card, or run `gh auth login` again
 for each account. **Make active** on an account's row does what `gh auth switch --hostname <host>
@@ -481,7 +483,7 @@ GitHub says "pull request".
 
 A self-managed host listed in `glab`'s config is recognized without any setting, and gets its own
 card. One that `glab` is not signed in to needs an entry in `ship.hosts` naming it `gitlab` (see
-[Settings](settings.md#settings)).
+[Settings](settings.md#ship)).
 
 **Signing out.** **Sign out** on the card (after a confirmation) runs `glab auth logout --hostname
 <host>`; it removes the sign-in for every app that uses the GitLab CLI.

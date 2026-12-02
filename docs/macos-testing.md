@@ -123,6 +123,13 @@ For each check, report pass or fail, plus what you saw if it failed.
     `com.apple.WebKit.WebContent` process under Bashboard, and Force Quit it. The window
     reloads, and every pane comes back with its shell still running.
 
+**Database**
+
+30. In Terminal, run `sqlite3 /tmp/bb.db 'create table t(x); insert into t values (1);'`. Open a
+    Database pane (Cmd+Shift+L, then **d**), choose **New**, **Browse** to `/tmp/bb.db` in the
+    file picker, and **Save**. Once it connects, type `select * from t` and press Cmd+Enter: the
+    grid shows one row.
+
 ## Measurements
 
 These need Safari's Web Inspector. In Safari, turn on Settings, Advanced, "Show features for

@@ -18,6 +18,9 @@ The other docs are user-facing, and a user-visible change updates the one that o
 `docs/development.md` (machine setup, releasing, and the pre-release keyboard checklist, which
 gains a line when a new chord could collide with WebView2 or xterm.js). The README is install
 instructions, a doc index, and a short feature summary above them.
+[`docs/discoveries.md`](docs/discoveries.md) logs what was found but not fixed, one line per
+finding with its evidence; fix a defect where it turns up when you can, and delete a line once
+its finding is resolved.
 
 The startup tips in `src/tipsModel.ts` restate user-guide behavior in a sentence or two, so a
 change to a feature a tip describes updates that tip in the same change, or removes it. Tests
@@ -70,7 +73,7 @@ notice. That is expected; it is still useful for checking layout, scrims, and th
 
 **Rust core (`src-tauri/src`)** owns everything that touches the OS, one module per concern
 (git, files, search, containers, system load, live transcripts in `transcript/`, past sessions
-in `history/`, and so on). The ones that shape the
+in `history/`, the Database pane's engines in `database/`, and so on). The ones that shape the
 rest: `pty.rs` runs one pty per pane via `portable-pty` (ConPTY on Windows) and streams output
 to the front end over a Tauri `Channel`, keeping a tail of each (`pty_tail.rs`) so a page that
 replaces a crashed or reloaded one reattaches to running shells (`crash_recovery.rs` rebuilds a
@@ -105,8 +108,8 @@ the backend events and to settings changes.
   (snapshot, restore, layouts), `paneFactory.ts` (pane construction), `paneRouting.ts` (where
   Files, Git, and the other panes open), `paneDrag.ts` and `pathDrop.ts` (drag and drop),
   `tabView.ts` (layout rendering and zoom), and `workspaceSessions.ts` (the session list, no DOM).
-- Pane kinds (`paneKinds.ts`) are terminal, scratch, files, git, ship, search, containers, ports,
-  and browser (Local Browser, Windows only; `platform.ts` hides features an OS lacks). Each
+- Pane kinds (`paneKinds.ts`) are terminal, scratch, files, git, ship, search, containers, database,
+  ports, and browser (Local Browser, Windows only; `platform.ts` hides features an OS lacks). Each
   implements `PaneView`; `pane.ts` is the terminal (one xterm.js instance bound to one pty) and
   the others are `<kind>Pane.ts` (`localBrowserPane.ts` for browser). `savedWorkspace.ts` is the
   shape of the restored workspace.
@@ -130,7 +133,7 @@ what sits behind them.
 
 **Backdrop (`src/backdrop`).** `backdropHost.ts` (`BackdropHost`) is the only entry point the
 rest of the app uses; it owns the canvas and mounts the `backdrop.style` chosen, each style
-returning a `BackdropHandle`. The Lights style is the colony: `backdrop.ts` (`mountBackdrop`),
+returning a `StyleBackdrop` (`backdropHandle.ts`). The Lights style is the colony: `backdrop.ts` (`mountBackdrop`),
 with `sim/` the simulation (must stay DOM-free) and `render/` the Three.js renderer. The other
 styles sit in `galaxy/`, `matrix/`, `wave/`, and `image/` (which also runs the slideshow), and a
 backdrop feature must work across all of them. The animated styles pause while the window is

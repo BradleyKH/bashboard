@@ -80,8 +80,16 @@ Behavior:
   dropped, so a waiter thread blocks on `child.wait()`, removes the pane (dropping the master),
   and sends the exit code on `onExit`.
 - **Environment.** Each shell gets `TERM=xterm-256color`, `COLORTERM=truecolor`,
-  `TERM_PROGRAM=bashboard`, `BASHBOARD_PANE_ID=<id>`, and the hook endpoint variables (3.3),
-  and `PATH` given to the shell starts with the folder holding `bb.exe` (3.13). The
+  `TERM_PROGRAM=bashboard`, `BASHBOARD_PANE_ID=<id>`, `CHERE_INVOKING=1` (so Git Bash's login
+  profile keeps the starting folder), and the hook endpoint variables (3.3):
+  `BASHBOARD_HOOK_URL`, `BASHBOARD_HOOK_TOKEN`, `BASHBOARD_HOOK_OWNER` (the app process's
+  `<pid>:<start>`, so a hook or `bb` stops posting once that process is gone), and
+  `BASHBOARD_AGENT_CONTEXT=0` when `terminal.announceBb` is off, read at spawn. `PATH` given to
+  the shell starts with the folder holding `bb.exe` (3.13). Inherited copies of the hook
+  variables are removed first, so a Bashboard launched from another one's pane never posts to
+  that one, and so are `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (`pnpm tauri:debug`'s DevTools
+  port, which a WebView2 app started from a pane would also open) and `ORIGINAL_PATH` (from which
+  Git Bash's login profile would rebuild `PATH` without the `bb` folder). The
   per-session markers a coding agent sets in its own environment are removed: Claude Code's
   (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_CODE_SESSION_ID`, and the rest of that
   list), Codex's (`CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`), and
@@ -141,7 +149,7 @@ Behavior:
 ## 3.17 Fonts (`src-tauri/src/fonts.rs`)
 
 `fonts() -> { family, monospace }[]` lists the installed font families for the Settings tab's
-Font family suggestions (4.6). It is an `async` command, so the enumeration runs off the main
+Font family suggestions (4.18). It is an `async` command, so the enumeration runs off the main
 thread. It reads DirectWrite's system font collection through the `windows` crate, which
 includes fonts installed for the current user only. A family's name is its `en-us` localized
 name, or its first name when it has no `en-us` one; a family whose name cannot be read is
@@ -161,8 +169,8 @@ is empty. On other platforms the list is always empty.
 
 ## 4.4 Terminal pane (`pane.ts`)
 
-One `TerminalPane` per terminal: an xterm `Terminal` with fit, WebGL, Unicode 11, and search
-addons, bound to one pty. Font defaults to the bundled `JetBrainsMono Nerd Font Mono` (3.16),
+One `TerminalPane` per terminal: an xterm `Terminal` with fit, WebGL, Unicode 11, search,
+serialize (the saved scrollback, 4.9), and web-links addons, bound to one pty. Font defaults to the bundled `JetBrainsMono Nerd Font Mono` (3.16),
 with `Cascadia Mono` as the fallback, 14 px.
 
 **Pastes.** Every paste into a terminal (the Paste key, the browser's own paste event, Insert path
@@ -253,8 +261,8 @@ disabled in a read-only or disabled field. Paste reads the clipboard through the
 Ctrl+V does. A field can add items after a separator; the scratch pad's are in 4.15. A text
 field menu opened by key sits at the field's bottom left.
 
-**Copy path** copies an absolute path with backslashes and no quotes, as File Explorer's Copy as
-path does. **Insert path** goes through `pathInsertText` (Dropping paths, below) with the pane's own
+**Copy path** copies an absolute path with no quotes, with backslashes on Windows as File
+Explorer's Copy as path does, and unchanged elsewhere (`displayPath.ts`). **Insert path** goes through `pathInsertText` (Dropping paths, below) with the pane's own
 root as the base, so the path is relative to the Files, Git, or Search pane it comes from, and
 quoted and slashed for the target terminal as a drop is.
 
@@ -309,7 +317,7 @@ Every terminal is `idle`, `working`, `waiting`, `done`, or `failed`, resolved in
    when the shell prompt returns.
 3. **Shell activity.** `working` while a foreground command runs, otherwise `idle`. OSC 133
    markers give exact transitions: `C` (command started) to `working`, `D` (command finished)
-   to `idle`. A shell without the `~/.bashrc` lines (4.2) falls back to the core's activity
+   to `idle`. A shell without the integration lines (3.14) falls back to the core's activity
    sweep (3.1), which reports `working` while the shell has a running job (background jobs
    included), up to 2 seconds late.
 
