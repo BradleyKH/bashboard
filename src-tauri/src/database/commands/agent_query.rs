@@ -14,6 +14,7 @@ use tauri::{AppHandle, Manager};
 
 use super::super::classify;
 use super::super::export::ExportFormat;
+use super::super::history::{self, Persist, Recorder, Source};
 use super::super::{ConnectionRecord, Engine, RunEvent, RunOptions};
 use super::auth::{AUTH_FAILED_PREFIX, NEEDS_PASSWORD};
 use super::state::{DatabaseState, Emit};
@@ -51,6 +52,7 @@ pub(crate) fn agent_query(
     let database = app.state::<SettingsState>().current().database;
     let timeout = (database.query_timeout_seconds > 0)
         .then(|| Duration::from_secs(database.query_timeout_seconds.into()));
+    let persist = crate::config_dir::config_dir(app).map(history::persist_to);
     run_agent_query(
         &app.state::<DatabaseState>(),
         record,
@@ -60,6 +62,7 @@ pub(crate) fn agent_query(
         database.row_limit as usize,
         timeout,
         super::stored_password,
+        persist,
     )
 }
 
@@ -147,7 +150,7 @@ pub(super) fn refusal(sql: &str, engine: Engine) -> Option<String> {
 }
 
 /// The body of `agent_query`, apart from the app: `row_limit` and `timeout` are the settings',
-/// and `stored` reads the credential store.
+/// `stored` reads the credential store, and `persist` records the run in the query history.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_agent_query(
     state: &DatabaseState,
@@ -158,6 +161,7 @@ pub(super) fn run_agent_query(
     row_limit: usize,
     timeout: Option<Duration>,
     stored: impl FnOnce(&str) -> Option<String>,
+    persist: Option<Persist>,
 ) -> Result<AgentOutput, String> {
     if !record.agent_access {
         return Err(format!(
@@ -166,8 +170,16 @@ pub(super) fn run_agent_query(
             record.name
         ));
     }
+    let recorder = persist
+        .and_then(|p| Recorder::new(p, &record.id, Source::Agent, sql, record.database.clone()));
+    let failed = |error: String| {
+        if let Some(recorder) = &recorder {
+            recorder.fail(&error);
+        }
+        error
+    };
     if let Some(reason) = refusal(sql, record.engine) {
-        return Err(reason);
+        return Err(failed(reason));
     }
     let row_limit = row_limit.max(1);
     let limit = limit.unwrap_or(row_limit).clamp(1, row_limit);
@@ -180,8 +192,9 @@ pub(super) fn run_agent_query(
 
     state
         .connect(&pane, record, None, None, stored)
-        .map_err(|e| connect_error(&name, e))?;
-    let result = run_and_format(state, &pane, sql, format, limit, timeout);
+        .map_err(|e| failed(connect_error(&name, e)))?;
+    let result = run_and_format(state, &pane, sql, format, limit, timeout, recorder.as_ref())
+        .map_err(failed);
     state.disconnect(&pane);
     result
 }
@@ -206,12 +219,16 @@ fn run_and_format(
     format: ExportFormat,
     limit: usize,
     timeout: Option<Duration>,
+    recorder: Option<&Recorder>,
 ) -> Result<AgentOutput, String> {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let emit: Emit = Arc::new(move |event| {
+    let mut emit: Emit = Arc::new(move |event| {
         let _ = tx.lock_or_recover().send(event);
     });
+    if let Some(recorder) = recorder {
+        emit = recorder.wrap(emit);
+    }
     let options = RunOptions {
         limit,
         max_rows: limit,

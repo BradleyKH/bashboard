@@ -1,0 +1,141 @@
+/* The Database pane's query history popover (docs/design/database.md section 4.33). */
+.qh-popover {
+  position: fixed;
+  /* Level with the context menu: above dialogs (1000), below toasts (10000). */
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 480px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(6, 12, 18, 0.96);
+  color: #d6dde2;
+  font: 12px system-ui, sans-serif;
+  outline: none;
+}
+
+.qh-filter {
+  flex: none;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+}
+
+.qh-filter:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.qh-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.qh-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.qh-row.highlight {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.qh-when {
+  flex: none;
+  width: 72px;
+  color: #7f8c94;
+  white-space: nowrap;
+}
+
+.qh-agent {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.qh-sql {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  font-family: ui-monospace, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qh-outcome {
+  flex: none;
+  color: #7f8c94;
+  white-space: nowrap;
+}
+
+.qh-outcome.error {
+  color: var(--system-error);
+}
+
+.qh-note {
+  padding: 8px 6px;
+  color: #7f8c94;
+}
+
+.qh-note.error {
+  color: var(--system-error);
+}
+
+.qh-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.qh-footer[hidden] {
+  display: none;
+}
+
+.qh-confirm {
+  flex: 1;
+  color: #d6dde2;
+}
+
+.qh-button {
+  padding: 3px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.qh-button:hover,
+.qh-button:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+}
+
+.qh-button.danger {
+  border-color: var(--system-error);
+  color: var(--system-error);
+}

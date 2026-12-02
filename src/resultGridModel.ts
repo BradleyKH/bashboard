@@ -125,6 +125,18 @@ export function sortOrder(rows: readonly Cell[][], col: number, direction: SortD
   return order;
 }
 
+/**
+ * Narrows a display order to the rows with a cell whose text contains `text`, ignoring case.
+ * `order` is the arrival indices in display order (the identity, or `sortOrder`'s), and the result
+ * keeps that order. NULL never matches, a cut value matches on its kept text, and blank text keeps
+ * every row.
+ */
+export function filterOrder(rows: readonly Cell[][], order: readonly number[], text: string): number[] {
+  if (text.trim() === '') return order.slice();
+  const needle = text.toLowerCase();
+  return order.filter((i) => rows[i].some((cell) => cell !== null && cellText(cell).toLowerCase().includes(needle)));
+}
+
 /** The next state of a header click: ascending, then descending, then arrival order. */
 export function nextSort(
   current: { col: number; direction: SortDirection } | null,

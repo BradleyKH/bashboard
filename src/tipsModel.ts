@@ -222,6 +222,10 @@ export const TIPS: readonly Tip[] = [
     text: 'In a Database pane, Import from repo finds the connection strings in appsettings.json, user secrets, and .env files. Tag a connection prod and its pane gets a red band.',
   },
   {
+    id: 'database-history',
+    text: "A Database pane's History button lists the queries run on its connection, yours and your agents' (marked agent), so you can find one and run it again.",
+  },
+  {
     id: 'database-agents',
     text: "A Database pane's Export copies rows as Markdown, ready for an agent's prompt. Tick Allow agents to query on a connection, and agents can read it with bb db query without seeing its password.",
   },

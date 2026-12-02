@@ -17,7 +17,8 @@ from outside it; each is a paragraph of 3.36 and a section of 4.33.
 record, `Secret`, and `Credential`, and one module per engine implements the trait. `tls.rs` and
 `token.rs` are shared by the server engines, `export.rs` formats results, and `commands/` holds the
 Tauri commands (`mod.rs`) and the state behind them (`state.rs` for panes and runs, `auth.rs` for
-credentials, `metadata.rs` for the schema tree's sessions). The page never sends a connection
+credentials, `metadata.rs` for the schema tree's sessions), and `history.rs` keeps each
+connection's query history (below). The page never sends a connection
 record: `db_connect` takes a connection id and the core reads the record from `connections.json`
 (3.7), so a pane can reach only what the user's own file names.
 
@@ -408,6 +409,11 @@ password, but no `db://proposal` event is emitted, since the caller asked and ha
 Without it nothing is held: each view has an empty `proposalId`, `passwordFound` still says whether
 the file held a password, and the password is wiped at once.
 
+`db_propose_string(input, engine) -> Proposal` parses a connection string typed into the
+connection dialog and holds it as a proposal with no source, with `engine` deciding a keyword
+string both drivers could read. It emits no event, and it rejects with the parser's message, which
+names keywords and never values.
+
 **Agent queries.** `bb db query` runs one script on a connection the user marked `agentAccess`
 (`commands/agent_query.rs`). `find_connection` takes the saved record whose id is the argument,
 else the one whose name is exactly it; several with one name fail listing their ids, and no error
@@ -445,6 +451,34 @@ no read-only mode, so for both engines the refusal is the guard:
 The classifier is a seatbelt, not a parser: it misses a write hidden in a function call or in
 dynamic SQL, so a login with only read rights is the real guarantee on PostgreSQL and SQL Server.
 The connection dialog says so beside the agent access box (4.33).
+
+**Query history.** `history.rs` keeps what ran on each connection, so a query can be found and run
+again after the editor has moved on. It is stored as JSON Lines, oldest first, in
+`query-history/<connectionId>.jsonl` in the config folder beside `queries/` (3.7; debug builds use
+the `dev` subfolder), created readable by the user only. The newest 500 entries are kept: a run
+appends one line, and once the file passes 600 lines it is rewritten to 500. An entry whose trimmed
+SQL equals the newest entry's replaces it, so running the same text again does not fill the list,
+and blank SQL is never recorded. An entry holds:
+
+| Field | Holds |
+| --- | --- |
+| `at` | The run's start, in epoch milliseconds |
+| `source` | `pane` or `agent` |
+| `sql` | The text that was run |
+| `database` | The database the session was on, when it had one |
+| `rows` | The rows of every result set, summed, with fetch-mores included; absent when the run returned no result set |
+| `error` | The first error, cut to 300 characters |
+| `elapsedMs` | The run's time |
+| `cancelled` | Whether the user cancelled it |
+
+A pane run and a `bb db query` run (source `agent`) each write one entry when they end, including
+a run the engine failed, a run the write classifier or the agent refusal turned away, and a connect
+that failed. Fetch more adds no entry. Nothing is recorded for a connection id that is not in
+`connections.json`, and a `bb db query` on a connection with agent access off is refused before any
+entry is made. The write happens on a thread of its own, so a run never waits on the disk, and a
+failed write is logged and leaves the run alone. A line that does not parse is skipped on read.
+Removing a connection from `connections.json` deletes its history file, whether the page saves the
+file (`connections_save`, 3.7) or a hand edit does (the watcher's `connections://changed`).
 
 **The `/db` route.** `bb db` posts to `POST /db` on the hook receiver (3.3), handled by
 `db_route.rs`. It is admitted like `/ci` (the per-launch token and a live pane header; a bad token
@@ -494,12 +528,15 @@ container prefills; the commands in this section never read container state.
 | `db_schema(connectionId, database, path) -> SchemaNode[]` | One level of the schema tree |
 | `db_export(runId, resultIndex, format, toFile, table?) -> { text, path, rows }` | The kept result as text, or written to a file the save dialog chose |
 | `db_use_database(paneId, name)` | Switches the pane's database (above) |
+| `db_history(connectionId) -> HistoryEntry[]` | The connection's query history, newest first (above) |
+| `db_history_clear(connectionId)` | Deletes the connection's history file; a missing one is not an error |
 | `db_set_password(connectionId, password, allowFile?)`, `db_clear_password(connectionId)` | The credential store, as above |
 | `db_pick_file(current?, any?) -> path or null` | The native file picker, filtered to `db`, `sqlite`, `sqlite3`, and `db3` files unless `any` is true (a CA file), with an All files filter, starting in the folder of `current` when it has one; null when cancelled |
 | `db_proposal_settle(proposalId, connectionId, name, savePassword, allowFile?)` | Ends a proposal as saved or cancelled (above) |
 | `db_proposal_attach(proposalId, connectionId?)` | Remembers a proposal's password for the session, for Test |
 | `db_proposals_pending() -> Proposal[]` | The open proposals, oldest first |
 | `db_import_scan(root, register) -> Proposal[]` | The repo scan, with or without holding each candidate (above) |
+| `db_propose_string(input, engine) -> Proposal` | A connection string typed into the dialog, held as a proposal (above) |
 
 `connections_load`, `connections_save`, `query_save`, `query_load`, and `query_delete` are the
 workspace commands for the connections file and query pads (3.7).
@@ -508,7 +545,9 @@ workspace commands for the connections file and query pads (3.7).
 
 The pane is `databasePane.ts`, with the editor in `queryEditor.ts` (keys in
 `queryEditorModel.ts`), the grid in `resultGrid.ts` (virtualization, selection, and sort in
-`resultGridModel.ts`), the cell viewer in `cellViewer.ts`, the schema tree in `schemaTree.ts` (pure
+`resultGridModel.ts`), the cell viewer in `cellViewer.ts`, the row viewer in `rowViewer.ts` (pure parts in
+`rowViewerModel.ts`), the query history popover in `queryHistoryList.ts` (pure parts in
+`queryHistoryModel.ts`), the schema tree in `schemaTree.ts` (pure
 parts in `schemaTreeModel.ts`) inside `databaseSidebar.ts`, the toolbar's database picker in
 `databasePicker.ts`, the connection popup in `connectionDialog.ts` (token presets in
 `connectionPresets.ts`), the password prompt in `passwordPrompt.ts`, the write confirmation in
@@ -529,7 +568,7 @@ connection too (below).
 
 **Toolbar.** A button that shows or hides the schema tree, a connection picker, a database picker
 (PostgreSQL and SQL Server, while connected), **New**, **Import from repo**, **Edit**, **Connect** (**Disconnect** while
-connected), **Run**, **Cancel**, an "In transaction" indicator while the session reports an open
+connected), **Run**, **Cancel**, **History** (disabled with no connection), an "In transaction" indicator while the session reports an open
 transaction, and a lock icon while the engine enforces read-only (SQLite only). The connection
 picker lists saved connections grouped under Production, Test, Development, and Other by tag, each
 group by name, with "Choose a connection" for none and "Connection not found" when the pane's saved
@@ -557,8 +596,13 @@ line (the server's message, or "The server refused the password." when it gave n
 emptied on every way out, and its keys stay out of the workspace keymap. A restored pane's
 connect never opens it (see Persistence).
 
-**Connection dialog.** **New** and **Edit** open a popup (the hook dialog's frame). A new
-connection starts as SQLite. The fields follow the engine:
+**Connection dialog.** **New** and **Edit** open a popup (the hook dialog's frame). A new connection
+starts as SQLite. **New** leads with a **Connection string** field and a **Fill in** button (Enter
+in the field does the same): the string goes to `db_propose_string`, with the chosen engine as the
+hint when it is PostgreSQL and SQL Server otherwise, and the popup gives way to the proposal's own
+dialog (**Proposed connections**, below), so a password in the string is held by the core and never
+copied into the Password field. A string that does not parse leaves the popup open with the parser's
+message. The fields follow the engine:
 
 - **Engine:** PostgreSQL, SQL Server, or SQLite; MySQL is listed only for a record that already
   has it, with a note that it can be edited and saved but not opened (its **Test** is disabled).
@@ -592,7 +636,10 @@ Save needs what `validateConnection` asks for (a name; a file, or a host without
 1 to 65535, an auth the engine offers, a token command, and a user where one is needed). Test
 connects through a scratch pane id and reports the server version or the error ("Enter the password
 to test."); the core looks a connection up by id, so Test saves the draft first, and Cancel puts the
-stored record back as it was, or removes a new one. The popup's keys stay out of the workspace
+stored record back as it was, or removes a new one. **Edit** also has **Remove**, which asks
+first, then deletes the record and its stored password through `connectionsStore.remove` (the
+history file follows, since the core prunes history on every connections save); the pane that
+opened it drops its session and returns to the picker. The popup's keys stay out of the workspace
 keymap, and Escape cancels. A discovered connection opens the dialog prefilled as a new connection
 (**Discovery**, below).
 
@@ -671,6 +718,24 @@ a text field keeps (copy, paste, find, go to line, and send input). An `error` w
 underlines the word there with a wavy red line (a single character outside a word), added to the
 offset of the run's start in the editor and scrolled into view; the first edit removes it.
 
+**Statement highlight.** With no selection and more than one statement in the editor, the statement
+(on SQL Server, the `GO` batch) around the cursor, the one Ctrl+Enter runs, gets a faint accent
+left border and background, found by `currentStatementRange` in `queryEditorModel.ts` with the same
+splitting as the run. It is not drawn with a selection, with a single statement, or when the text
+is over 200,000 characters, so a large script costs no splitting per keystroke.
+
+**History.** The **History** button opens a popover under it listing the connection's query history
+(`db_history`, 3.36), loaded on every open so agent runs that finished meanwhile show. A filter box
+at the top, focused on open, narrows the entries by a case-insensitive match on the SQL. Each
+entry shows when it ran ("just now", "5 min ago", "3 h ago", "yesterday", then a date), an
+**agent** badge for a `bb db query` run, a one-line summary (the first non-blank line, with an ellipsis when more follow; the whole SQL on hover),
+and the outcome: "12 rows", "cancelled", "error" (the message on hover), or "done" for a run that
+returned no rows. Up and Down move the highlight, and Enter or a click picks: the SQL is added to
+the editor on a paragraph of its own after the existing text (replacing a blank editor), without
+running, and the editor takes focus. A connection with no history says so. Escape or a click outside closes it, and the focus goes back to where it was. **Clear history** asks
+inline ("Clear 12 queries?" with **Clear** and **Cancel**, Clear focused) before `db_history_clear`. The popover's keys stay out of
+the workspace keymap.
+
 **Write confirmations.** Before a run connects or sends anything, `writeClassifier.ts` reads each
 statement's first keyword (after comments and a leading `WITH ... AS (...)` list) and a few
 shapes, and the pane asks first for the statements below. A read over a CTE whose body writes
@@ -708,6 +773,15 @@ together, keeping a dragged width's share. A **×** button at the far right of t
 the result tabs and Messages while no run or fetch is going; it is hidden when there is nothing to
 clear.
 
+A **Filter rows** box sits in the results header beside the Grid and JSON toggle and the zoom
+buttons, on a result tab only. It keeps the rows where any column's shown text contains what was
+typed (case-insensitive; `NULL` never matches, `filterOrder` in `resultGridModel.ts`), for the grid
+and the JSON view alike. The text is kept per result tab, and a new run clears it. Escape in the
+box clears it, and a second Escape returns focus to the grid. Ctrl+F (Cmd+F on macOS) with the
+grid focused moves focus to the box, and so does the workspace `find` key (4.5) while a result tab
+is shown. Rows that arrive from **Fetch more** are filtered too. The filter changes only what is
+shown: Export still exports every fetched row.
+
 **Grid.** Rows and columns are virtualized: only those in view (plus a small overscan) are in the
 DOM, 22 px rows under a 36 px header (at 100% zoom) showing each column's name and type, so 100,000 rows scroll
 smoothly. Values are text, never markup. `NULL` is styled apart from an empty string, numbers
@@ -728,9 +802,15 @@ the grid says "Sorted locally by ...; only the fetched rows". Rows arriving afte
   column, and for any text starting with `{` or `[`). A cut value shows its kept part while
   `db_cell` loads the whole one, and keeps the kept part with a note when the load fails. Escape
   closes it.
+- **Row viewer.** Shift+Enter on the focused cell opens a dialog titled "Row N" (N counts the
+  displayed rows from 1) listing each column with its name, its type muted, and its value in the
+  styles the grid uses for `NULL` and an empty string; a cut value is marked "cut". **Copy as
+  JSON** copies the row with the keys the JSON view uses. **Previous** and **Next**, and the Up,
+  Down, Page Up, and Page Down keys, step through the displayed rows, so a sort or a filter sets
+  the order, and move the grid's selection along; Escape closes it. Values are set as text, never as markup.
 
 **Footer.** "1,000 rows, more available · 132 ms" for the shown result (the time is left out while
-a run is going); "Running..." or "Fetching..." before a result exists. While the result's cursor is
+a run is going), led by "N of M rows match" while a filter is active; "Running..." or "Fetching..." before a result exists. While the result's cursor is
 open, **Fetch more** reads the next `database.rowLimit` rows into the same grid and **Fetch all**
 reads the rest up to `database.maxRows` rows in all (disabled when the result already holds that
 many). **Export** shows beside them for any result and is disabled while a run or fetch is going.

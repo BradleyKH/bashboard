@@ -227,5 +227,15 @@ guards it. The classifier is a seatbelt, not a parser, and misses a write hidden
 or dynamic SQL. The real guarantee is the database login: tick agent access only for a login with
 read rights, and expect everything that login can read to land in the agent's context.
 
+**Query history records what agents ran.** The core keeps each connection's last 500 queries in
+`query-history/<connectionId>.jsonl` in the config folder (3.36), including every `bb db query` run
+(marked as the agent's), and a Database pane lists them. The files hold the SQL text in plain form,
+as `queries/` already holds each pane's editor text, so a literal typed into a query, such as an
+email address or an id, is on disk until the connection is removed or its history cleared. They hold
+no passwords, no result rows, and no connection string, only the text that was run, its database,
+its row count, its first error (cut to 300 characters), and its time. The files are created readable
+by the user only, and a refused run, such as a write an agent tried, is recorded too, so the history
+shows what each agent asked of each connection.
+
 **The route.** `/db` is admitted like `/ci`: the per-launch token and a live pane header, 403 and
 404 otherwise, with a body cap of 1 MiB for long scripts.

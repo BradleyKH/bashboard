@@ -1,0 +1,78 @@
+/* The row viewer (docs/design/database.md section 4.33); the box is a .hook-dialog. */
+.row-viewer {
+  width: min(760px, 90vw);
+  max-height: 76vh;
+}
+
+.row-viewer-list {
+  flex: 1 1 auto;
+  min-height: 60px;
+  display: grid;
+  grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+  align-content: start;
+  gap: 1px 12px;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.25);
+  outline: none;
+}
+
+.row-viewer-list:focus {
+  border-color: var(--accent);
+}
+
+.row-viewer-name,
+.row-viewer-value {
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.row-viewer-name {
+  display: flex;
+  flex-direction: column;
+  max-width: 220px;
+  color: #d6dde2;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.row-viewer-type {
+  color: var(--content-faint);
+  font-size: 10px;
+}
+
+/* Long values scroll in place so one wide column cannot push the others off screen. */
+.row-viewer-value {
+  max-height: 10em;
+  overflow: auto;
+  color: #eef3f5;
+  font: 12px ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* NULL and empty read as markers, as they do in the grid. */
+.row-viewer-value.is-null {
+  color: var(--content-faint);
+  font-style: italic;
+  font-size: 11px;
+}
+
+.row-viewer-value.is-empty::before {
+  content: '\'\'';
+  color: var(--content-faint);
+  opacity: 0.6;
+}
+
+.row-viewer-cut {
+  margin-left: 8px;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 3px;
+  color: var(--content-faint);
+  font: 10px system-ui, sans-serif;
+  white-space: nowrap;
+}

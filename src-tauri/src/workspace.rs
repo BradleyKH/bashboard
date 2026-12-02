@@ -193,9 +193,31 @@ pub fn connections_load(app: AppHandle) -> Result<Option<Value>, String> {
     Ok(load_recovering(&config_file(&app, CONNECTIONS_FILE)?))
 }
 
+/// Deleting a connection deletes its query history (docs/design/database.md section 3.36).
 #[tauri::command]
 pub async fn connections_save(app: AppHandle, data: Value) -> Result<(), String> {
-    save_blocking(config_file(&app, CONNECTIONS_FILE)?, data).await
+    save_blocking(config_file(&app, CONNECTIONS_FILE)?, data.clone()).await?;
+    tauri::async_runtime::spawn_blocking(move || prune_query_history(&app, &data))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Deletes the query history of every connection `data` (a reloaded `connections.json`) no longer
+/// lists. The page has no remove button, so a hand edit of the file is how a connection goes away,
+/// and it reaches the core only as `connections://changed`, never through `connections_save`.
+pub(crate) fn prune_query_history(app: &AppHandle, data: &Value) {
+    let (Some(keep), Ok(dir)) = (saved_connection_ids(data), config_root(app)) else { return };
+    crate::database::history::retain(&dir, &keep);
+}
+
+/// The ids of the saved connections, or None when the file's shape is in any doubt, since a
+/// wrong answer here deletes history.
+fn saved_connection_ids(data: &Value) -> Option<std::collections::HashSet<String>> {
+    data.get("connections")?
+        .as_array()?
+        .iter()
+        .map(|c| c.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect()
 }
 
 /// The saved connection record with this id (docs/design/database.md section 3.36). The database
@@ -250,7 +272,7 @@ fn id_path(dir: &Path, sub: &str, id: &str) -> Result<PathBuf, String> {
     id_path_ext(dir, sub, id, "txt")
 }
 
-fn id_path_ext(dir: &Path, sub: &str, id: &str, ext: &str) -> Result<PathBuf, String> {
+pub(crate) fn id_path_ext(dir: &Path, sub: &str, id: &str, ext: &str) -> Result<PathBuf, String> {
     let ok = (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if !ok {
         return Err(format!("invalid {sub} id: {id:?}"));
@@ -638,6 +660,35 @@ world");
         std::fs::write(&path, "{ \"connections\": [").unwrap();
         assert_eq!(load_recovering(&path), Some(first));
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_connections_prunes_the_history_of_deleted_ones() {
+        use crate::database::history;
+        let dir = temp_dir("history-prune");
+        let entry = |sql: &str| -> history::HistoryEntry {
+            serde_json::from_value(json!({ "at": 1, "source": "pane", "sql": sql, "database": null,
+                "rows": null, "error": null, "elapsedMs": null, "cancelled": false }))
+            .unwrap()
+        };
+        for id in ["a-1", "b-2"] {
+            history::append(&dir, id, entry("select 1")).unwrap();
+        }
+        for doubtful in [
+            json!(null),
+            json!({}),
+            json!({ "connections": 3 }),
+            json!({ "connections": [{ "id": "a-1" }, { "name": "no id" }] }),
+            json!({ "connections": [{ "id": 7 }] }),
+        ] {
+            assert_eq!(saved_connection_ids(&doubtful), None, "{doubtful}");
+        }
+        let keep = saved_connection_ids(&json!({ "connections": [{ "id": "a-1", "name": "Local" }] })).unwrap();
+        history::retain(&dir, &keep);
+        assert_eq!(history::read(&dir, "a-1").unwrap().len(), 1);
+        assert!(history::read(&dir, "b-2").unwrap().is_empty());
+        assert!(saved_connection_ids(&json!({ "connections": [] })).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

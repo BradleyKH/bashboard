@@ -95,6 +95,17 @@ export interface DraftOptions {
 }
 
 /**
+ * Takes a connection string typed into a new connection's dialog to the proposal flow. It calls
+ * `handOff` once the string parsed, and the dialog closes to make way; a rejection before that is
+ * the parser's message, which the dialog shows and stays open. Resolves the saved connection.
+ */
+export type ConnectionStringHandler = (
+  text: string,
+  engine: 'postgres' | 'sqlserver',
+  handOff: () => void,
+) => Promise<Connection | null>;
+
+/**
  * Asks before the password goes to a file on Linux with no keyring, and records the answer in
  * settings so it is asked once. False when the user declines.
  */
@@ -144,11 +155,18 @@ export class ConnectionDialog {
   /** The last Test in flight; Cancel waits for it before undoing what it saved. */
   private testing: Promise<void> = Promise.resolve();
 
-  /** New connection (SQLite to start) when `initial` is null; otherwise edits that saved connection. */
-  open(initial: Connection | null, store: ConnectionsStore = connectionsStore): Promise<Connection | null> {
+  /**
+   * New connection (SQLite to start) when `initial` is null; otherwise edits that saved connection.
+   * With `fromString`, a new connection's dialog offers a Connection string field to fill it from.
+   */
+  open(
+    initial: Connection | null,
+    store: ConnectionsStore = connectionsStore,
+    fromString?: ConnectionStringHandler,
+  ): Promise<Connection | null> {
     if (initial) return this.show(initial, store.get(initial.id) ?? null, true, store);
     const blank: Connection = { ...sqliteConnectionForPath(''), id: newConnectionId(), name: '' };
-    return this.show(blank, null, false, store);
+    return this.show(blank, null, false, store, {}, fromString);
   }
 
   /**
@@ -174,6 +192,7 @@ export class ConnectionDialog {
     editing: boolean,
     store: ConnectionsStore,
     proposal: DraftOptions = {},
+    fromString?: ConnectionStringHandler,
   ): Promise<Connection | null> {
     this.finish(null);
     this.restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -229,6 +248,18 @@ export class ConnectionDialog {
       const fields = document.createElement('div');
       fields.className = 'connection-dialog-fields';
       const errorEls: Partial<Record<ConnectionField, HTMLElement>> = {};
+
+      // A pasted string goes to the core and comes back as a proposal, so its password is held
+      // there like a `bb db add` one instead of being copied into this form's Password field.
+      const connString = fromString ? this.field('Connection string', 'input') : null;
+      if (connString) {
+        connString.control.placeholder = 'Server=...;Database=...  or  postgres://...';
+        connString.control.spellcheck = false;
+        connString.control.autocomplete = 'off';
+        connString.control.classList.add('command-pin-command');
+        connString.row.title = 'Paste a SQL Server or PostgreSQL connection string to fill in the fields';
+      }
+      const fillButton = connString ? this.overlayButton(connString.row, 'Fill in') : null;
 
       // Engine. MySQL is listed only for a record that already has it, so opening one does not
       // silently turn it into another engine.
@@ -386,6 +417,39 @@ export class ConnectionDialog {
       test.type = 'button';
       test.textContent = 'Test';
       test.className = 'connection-dialog-test';
+
+      // Only a saved connection opened for editing can be removed; an update from a proposal is
+      // about the draft, not the record.
+      const removable = editing && original !== null && !proposal.existing ? original : null;
+      const removeButton = removable ? document.createElement('button') : null;
+      if (removeButton && removable) {
+        removeButton.type = 'button';
+        removeButton.textContent = 'Remove';
+        removeButton.className = 'connection-dialog-remove';
+        removeButton.title = 'Delete this saved connection, its saved password, and its query history';
+        removeButton.addEventListener('click', () => {
+          void (async () => {
+            const ok = await new ConfirmDialog().open({
+              title: `Remove ${removable.name || 'this connection'}?`,
+              body: ['Its saved password and its query history are deleted with it. This cannot be undone.'],
+              confirmLabel: 'Remove',
+            });
+            if (!ok || this.backdrop !== backdrop) return;
+            removeButton.disabled = true;
+            this.report(status, 'Removing...', false);
+            try {
+              // A running Test saves the draft; removing first would let that save bring it back.
+              await this.testing;
+              await store.remove(removable.id);
+              password.control.value = '';
+              this.finish(null);
+            } catch (e) {
+              this.report(status, `Could not remove: ${message(e)}`, true);
+              removeButton.disabled = false;
+            }
+          })();
+        });
+      }
 
       const save = document.createElement('button');
       save.type = 'submit';
@@ -646,18 +710,67 @@ export class ConnectionDialog {
         });
       });
 
-      const cancelDialog = (): void => {
-        const undo = wroteDraft;
-        password.control.value = '';
-        this.finish(null);
-        if (!undo) return;
+      /** Puts back what a Test saved, as Cancel promises. */
+      const undoDraft = (): void => {
+        if (!wroteDraft) return;
         void this.testing
           .then(() => (original ? store.upsert(original) : store.remove(base.id)))
           .catch((e: unknown) => console.warn('restoring the connection after Cancel failed:', e));
       };
 
+      const cancelDialog = (): void => {
+        password.control.value = '';
+        if (connString) connString.control.value = '';
+        this.finish(null);
+        undoDraft();
+      };
+
+      const fill = (): void => {
+        if (!connString || !fillButton || !fromString) return;
+        const text = connString.control.value.trim();
+        if (!text) {
+          this.report(status, 'Paste a connection string first.', true);
+          connString.control.focus();
+          return;
+        }
+        fillButton.disabled = true;
+        this.report(status, 'Reading the connection string...', false);
+        // The hint only settles a keyword string both drivers read; the proposal's dialog then
+        // says the engine was guessed. SQL Server is the likelier owner of such a string.
+        const hint = engine === 'postgres' ? 'postgres' : 'sqlserver';
+        let handedOff = false;
+        fromString(text, hint, () => {
+          handedOff = true;
+          password.control.value = '';
+          connString.control.value = '';
+          // Close without resolving: the proposal's dialog decides what this one resolves to.
+          this.settle = null;
+          this.finish(null);
+          undoDraft();
+        })
+          .then((saved) => resolve(saved))
+          .catch((e: unknown) => {
+            if (handedOff) {
+              console.warn('showing the connection from the string failed:', e);
+              resolve(null);
+              return;
+            }
+            if (this.backdrop !== backdrop) return;
+            this.report(status, message(e), true);
+            fillButton.disabled = false;
+          });
+      };
+      fillButton?.addEventListener('click', fill);
+      connString?.control.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        // Enter here fills in; it must not reach the form as a Save.
+        e.preventDefault();
+        fill();
+      });
+
       const buttons = document.createElement('div');
       buttons.className = 'hook-dialog-buttons';
+      if (removeButton) buttons.append(removeButton);
       buttons.append(test, cancel, save);
 
       box.addEventListener('keydown', (e) => {
@@ -701,6 +814,7 @@ export class ConnectionDialog {
           });
       });
 
+      if (connString) fields.append(connString.row);
       fields.append(
         engineField.row,
         name.row,
@@ -803,9 +917,14 @@ export class ConnectionDialog {
 
   /** A Browse button laid over the right end of a path field's input. */
   private browseButton(row: HTMLElement): HTMLButtonElement {
+    return this.overlayButton(row, 'Browse');
+  }
+
+  /** A button laid over the right end of a field's input. */
+  private overlayButton(row: HTMLElement, label: string): HTMLButtonElement {
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = 'Browse';
+    button.textContent = label;
     const input = row.querySelector('input');
     const wrap = document.createElement('span');
     wrap.className = 'connection-dialog-file';

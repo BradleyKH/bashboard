@@ -10,6 +10,7 @@ import {
   clampCell,
   columnAt,
   columnOffsets,
+  filterOrder,
   initialColumnWidth,
   nextSort,
   normalizeRange,
@@ -28,6 +29,10 @@ export interface ResultGridOptions {
   loadCell?: (sourceRow: number, col: number) => Promise<FullCellValue>;
   /** The starting zoom level; 1 when absent. */
   zoom?: number;
+  /** Shift+Enter on the focused cell: its arrival index and its position among the displayed rows. */
+  onRowView?: (sourceRow: number, displayRow: number) => void;
+  /** The platform's find chord (Ctrl+F, Cmd+F on macOS) while the grid has focus. */
+  onFind?: () => void;
 }
 
 const ROW_HEIGHT = 22;
@@ -46,8 +51,9 @@ interface Pos {
 /**
  * One result set as a virtualized grid (docs/design/database.md section 4.33). Only the rows
  * and columns in view are in the DOM, so 100,000 rows scroll smoothly. Rows are shown in
- * arrival order unless a header click sorts them locally; selection and keys use displayed
- * positions, mapped through `order` to the arrival index the rows are stored under. Column
+ * arrival order unless a header click sorts them locally, then narrowed by the filter; selection
+ * and keys use displayed positions, mapped through `order` to the arrival index the rows are
+ * stored under. Column
  * widths are kept at zoom 1 and scaled into `offsets`, so a zoom keeps a dragged width's share.
  */
 export class ResultGrid {
@@ -69,11 +75,14 @@ export class ResultGrid {
   private zoom = 1;
   private rowHeight = ROW_HEIGHT;
   private headerHeight = HEADER_HEIGHT;
+  /** Arrival indices in display order, after sort and filter; null when neither applies. */
   private order: number[] | null = null;
+  private filter = '';
   private sort: { col: number; direction: SortDirection } | null = null;
   private anchor: Pos | null = null;
   private focusPos: Pos | null = null;
   private frame = 0;
+  /** Rows arrived since `order` was built, so a sort or filter has to be applied again. */
   private resortPending = false;
   private disposed = false;
   private endDrag: (() => void) | null = null;
@@ -144,7 +153,8 @@ export class ResultGrid {
     this.widths = this.columns.map((c, i) => initialColumnWidth(c, sample.map((r) => r[i] ?? null)));
     this.relayout();
     this.sort = null;
-    this.order = null;
+    // The filter outlives a re-run, so the same text keeps narrowing the new rows.
+    this.rebuildOrder();
     this.anchor = this.focusPos = null;
     this.viewport.scrollTop = 0;
     this.viewport.scrollLeft = 0;
@@ -152,10 +162,42 @@ export class ResultGrid {
     this.schedule();
   }
 
-  /** Adds rows that arrived after `setResult`; a local sort takes them in on the next frame. */
+  /** Adds rows that arrived after `setResult`; a local sort or filter takes them in on the next frame. */
   appendRows(rows: Cell[][]): void {
     for (const row of rows) this.rows.push(row);
-    if (this.sort) this.resortPending = true;
+    if (this.sort || this.filter.trim() !== '') this.resortPending = true;
+    this.schedule();
+  }
+
+  /** Keeps the rows with a cell containing `text`, ignoring case; blank shows every row. */
+  setFilter(text: string): void {
+    if (text === this.filter) return;
+    this.filter = text;
+    this.rebuildOrder();
+    // The selection named displayed rows, which now hold other data.
+    const first = clampCell(0, 0, this.displayCount(), this.columns.length);
+    this.anchor = this.focusPos = first;
+    this.viewport.scrollTop = 0;
+    this.schedule();
+  }
+
+  /** The displayed row count against every fetched row. */
+  matchCount(): { shown: number; total: number } {
+    return { shown: this.displayCount(), total: this.rows.length };
+  }
+
+  /** The arrival index of each displayed row, in display order, for stepping between rows. */
+  displayedSourceRows(): number[] {
+    this.flushOrder();
+    return this.order ? this.order.slice() : this.rows.map((_, i) => i);
+  }
+
+  /** Selects one cell of displayed row `row`, keeping the focused column, and scrolls to it. */
+  selectRow(row: number): void {
+    const pos = clampCell(row, this.focusPos?.col ?? 0, this.displayCount(), this.columns.length);
+    if (!pos) return;
+    this.anchor = this.focusPos = pos;
+    this.scrollIntoView(pos);
     this.schedule();
   }
 
@@ -180,14 +222,34 @@ export class ResultGrid {
     if (this.disposed || this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      if (this.resortPending && this.sort) this.order = sortOrder(this.rows, this.sort.col, this.sort.direction);
-      this.resortPending = false;
+      this.flushOrder();
       this.renderBody();
     });
   }
 
   private sourceRow(displayRow: number): number {
     return this.order ? this.order[displayRow] : displayRow;
+  }
+
+  /** Rebuilds `order` from the sort, then the filter. */
+  private rebuildOrder(): void {
+    this.resortPending = false;
+    const sorted = this.sort ? sortOrder(this.rows, this.sort.col, this.sort.direction) : null;
+    if (this.filter.trim() === '') {
+      this.order = sorted;
+      return;
+    }
+    this.order = filterOrder(this.rows, sorted ?? this.rows.map((_, i) => i), this.filter);
+  }
+
+  private flushOrder(): void {
+    if (this.resortPending) this.rebuildOrder();
+  }
+
+  /** The number of displayed rows. */
+  private displayCount(): number {
+    this.flushOrder();
+    return this.order ? this.order.length : this.rows.length;
   }
 
   private renderHeader(): void {
@@ -238,7 +300,7 @@ export class ResultGrid {
   }
 
   private renderBody(): void {
-    const rowCount = this.rows.length;
+    const rowCount = this.displayCount();
     this.content.style.height = `${this.headerHeight + rowCount * this.rowHeight}px`;
     const bodyHeight = Math.max(0, this.viewport.clientHeight - this.headerHeight);
     const rowsInView = visibleRows(this.viewport.scrollTop, bodyHeight, this.rowHeight, rowCount, ROW_OVERSCAN);
@@ -288,8 +350,7 @@ export class ResultGrid {
   private toggleSort(col: number): void {
     if (this.justResized) return;
     this.sort = nextSort(this.sort, col);
-    this.order = this.sort ? sortOrder(this.rows, this.sort.col, this.sort.direction) : null;
-    this.resortPending = false;
+    this.rebuildOrder();
     // The selection named displayed rows, which now hold other data.
     this.anchor = this.focusPos = null;
     this.renderHeader();
@@ -376,7 +437,7 @@ export class ResultGrid {
     const rect = this.viewport.getBoundingClientRect();
     const x = e.clientX - rect.left + this.viewport.scrollLeft;
     const y = e.clientY - rect.top + this.viewport.scrollTop - this.headerHeight;
-    return clampCell(Math.floor(y / this.rowHeight), columnAt(this.offsets, x), this.rows.length, this.columns.length);
+    return clampCell(Math.floor(y / this.rowHeight), columnAt(this.offsets, x), this.displayCount(), this.columns.length);
   }
 
   private onBodyMouseDown(e: MouseEvent): void {
@@ -420,7 +481,7 @@ export class ResultGrid {
 
   private moveFocus(dRow: number, dCol: number, extend: boolean): void {
     const from = this.focusPos ?? { row: 0, col: 0 };
-    const pos = clampCell(from.row + dRow, from.col + dCol, this.rows.length, this.columns.length);
+    const pos = clampCell(from.row + dRow, from.col + dCol, this.displayCount(), this.columns.length);
     if (!pos) return;
     if (!extend || !this.anchor) this.anchor = pos;
     this.focusPos = pos;
@@ -451,12 +512,15 @@ export class ResultGrid {
     if (primary && !e.altKey && key === 'c') {
       this.copySelection(e.shiftKey);
     } else if (primary && !e.altKey && !e.shiftKey && key === 'a') {
-      const all = clampCell(this.rows.length - 1, this.columns.length - 1, this.rows.length, this.columns.length);
+      const count = this.displayCount();
+      const all = clampCell(count - 1, this.columns.length - 1, count, this.columns.length);
       if (all) {
         this.anchor = { row: 0, col: 0 };
         this.focusPos = all;
         this.schedule();
       }
+    } else if (primary && !e.altKey && !e.shiftKey && key === 'f' && this.opts.onFind) {
+      this.opts.onFind();
     } else if (e.ctrlKey || e.metaKey || e.altKey) {
       handled = false;
     } else if (key === 'ArrowUp') this.moveFocus(-1, 0, e.shiftKey);
@@ -468,6 +532,9 @@ export class ResultGrid {
     else if (key === 'Home') this.moveFocus(0, -this.columns.length, e.shiftKey);
     else if (key === 'End') this.moveFocus(0, this.columns.length, e.shiftKey);
     else if (key === 'Enter' && !e.shiftKey && this.focusPos) this.openViewer(this.focusPos);
+    else if (key === 'Enter' && this.focusPos && this.opts.onRowView) {
+      this.opts.onRowView(this.sourceRow(this.focusPos.row), this.focusPos.row);
+    }
     else handled = false;
     if (handled) {
       // Keep the workspace keymap from also acting on a key the grid used.

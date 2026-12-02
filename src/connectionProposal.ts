@@ -11,6 +11,7 @@ import {
   dbImportScan,
   dbProposalSettle,
   dbProposalsPending,
+  dbProposeString,
   type Proposal,
   type ProposalEvent,
 } from './databaseApi';
@@ -84,6 +85,29 @@ async function openProposal(p: NormalizedProposal): Promise<Connection | null> {
 /** One proposal, start to finish: the dialog, then the outcome to the core. */
 export async function showProposal(p: NormalizedProposal): Promise<void> {
   await settleProposal(p.proposalId, await openProposal(p));
+}
+
+/**
+ * A connection string typed into a new connection's dialog: the core parses it and holds it as a
+ * proposal, then `handOff` closes the typing dialog and the proposal's own dialog takes over, so
+ * the password stays in the core as it does for `bb db add`. Rejects with the parser's message
+ * before `handOff`, leaving the typing dialog open to show it.
+ */
+export async function openConnectionString(
+  text: string,
+  engine: 'postgres' | 'sqlserver' | null,
+  handOff: () => void,
+): Promise<Connection | null> {
+  const wire = await dbProposeString(text, engine);
+  const p = normalizeProposal(wire);
+  if (!p) {
+    void settleProposal(wire.proposalId, null);
+    throw new Error('The connection string did not give a connection this dialog can show.');
+  }
+  handOff();
+  const saved = await openProposal(p);
+  await settleProposal(p.proposalId, saved);
+  return saved;
 }
 
 /** The candidate list is one dialog at a time; a list that arrives while one is open waits. */

@@ -8,6 +8,7 @@ use super::metadata::METADATA_IDLE;
 use super::state::SQLSERVER_CANCEL_MESSAGE;
 use super::*;
 use crate::database::export::ExportFormat;
+use crate::database::history::{self, HistoryEntry, Recorder, Source};
 use crate::database::{
     Auth, Credential, Engine, EventSink, Interrupter, ResultSnapshot, RunOptions, SchemaKind, Session, Tag,
 };
@@ -632,7 +633,7 @@ fn query(
     format: ExportFormat,
     limit: Option<usize>,
 ) -> Result<agent_query::AgentOutput, String> {
-    agent_query::run_agent_query(state, record, sql, format, limit, 1000, None, no_store)
+    agent_query::run_agent_query(state, record, sql, format, limit, 1000, None, no_store, None)
 }
 
 #[test]
@@ -668,7 +669,7 @@ fn an_agent_query_stops_at_the_limit_and_the_row_limit_caps_it() {
     let sql = "SELECT a FROM t ORDER BY a";
     let out = query(&state, db.record(), sql, ExportFormat::Csv, Some(2)).unwrap();
     assert_eq!(out, agent_query::AgentOutput { output: "a\r\n1\r\n2".into(), truncated: true, failed: false });
-    let capped = agent_query::run_agent_query(&state, db.record(), sql, ExportFormat::Csv, Some(50), 1, None, no_store)
+    let capped = agent_query::run_agent_query(&state, db.record(), sql, ExportFormat::Csv, Some(50), 1, None, no_store, None)
         .unwrap();
     assert_eq!(capped, agent_query::AgentOutput { output: "a\r\n1".into(), truncated: true, failed: false });
     assert!(!query(&state, db.record(), sql, ExportFormat::Csv, None).unwrap().truncated);
@@ -764,7 +765,7 @@ fn an_agent_query_without_a_held_password_says_how_to_give_one() {
     let error = query(&f.state, agent(pg(Auth::Password)), "SELECT 1", ExportFormat::Csv, None).unwrap_err();
     assert!(error.contains("Connect to it once in a Database pane"), "{error}");
     let stored = |_: &str| Some("from-store".to_string());
-    agent_query::run_agent_query(&f.state, agent(pg(Auth::Password)), "SELECT 1", ExportFormat::Csv, None, 10, None, stored)
+    agent_query::run_agent_query(&f.state, agent(pg(Auth::Password)), "SELECT 1", ExportFormat::Csv, None, 10, None, stored, None)
         .unwrap();
     assert_eq!(f.credentials(), [some("pw:from-store")]);
 }
@@ -840,4 +841,85 @@ fn an_import_scan_with_register_holds_each_candidate_as_a_proposal() {
     let peek = proposals.peek(&views[0].proposal_id).unwrap();
     assert_eq!(peek.password.map(|p| p.expose()).as_deref(), Some("hunter2-secret"));
     assert!(import_scan(&proposals, &dir.0.join("missing"), None, true).is_empty());
+}
+
+#[test]
+fn a_typed_connection_string_is_held_as_a_proposal_with_its_password_kept_back() {
+    let proposals = Proposals::default();
+    let view = propose_string(
+        &proposals,
+        "Host=db.example;Database=app;Username=me;Password=hunter2-secret",
+        None,
+    )
+    .unwrap();
+    assert!(!view.proposal_id.is_empty());
+    assert!(view.password_found);
+    assert_eq!(view.draft.host.as_deref(), Some("db.example"));
+    assert!(!serde_json::to_string(&view).unwrap().contains("hunter2"));
+    let peek = proposals.peek(&view.proposal_id).unwrap();
+    assert_eq!(peek.password.map(|p| p.expose()).as_deref(), Some("hunter2-secret"));
+}
+
+#[test]
+fn an_ambiguous_typed_string_takes_the_engine_hint_and_a_bad_one_holds_nothing() {
+    let proposals = Proposals::default();
+    let view = propose_string(
+        &proposals,
+        "Server=db;Database=app;User Id=me",
+        Some(crate::database::Engine::Postgres),
+    )
+    .unwrap();
+    assert!(view.engine_guessed);
+    assert_eq!(view.draft.engine, crate::database::Engine::Postgres);
+    assert!(propose_string(&proposals, "   ", None).is_err());
+    assert_eq!(proposals.pending().len(), 1);
+}
+
+type Recorded = Arc<Mutex<Vec<(String, HistoryEntry)>>>;
+
+fn history_sink() -> (history::Persist, Recorded) {
+    let seen: Recorded = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    (Arc::new(move |id, entry| sink.lock_or_recover().push((id.to_string(), entry))), seen)
+}
+
+#[test]
+fn a_pane_run_is_recorded_once_across_a_fetch_more() {
+    let f = fake(Config::default());
+    assert_eq!(f.state.history_target("a"), None);
+    f.state.connect("a", pg(Auth::None), None, Some("sales".into()), no_store).unwrap();
+    let (connection_id, database) = f.state.history_target("a").unwrap();
+    assert_eq!((connection_id.as_str(), database.as_deref()), ("c", Some("sales")));
+    let (persist, seen) = history_sink();
+    let recorder = Recorder::new(persist, &connection_id, Source::Pane, "select 1", database).unwrap();
+    let (emit, rx) = emitter();
+    let run = f.state.run("a", "select 1".into(), OPTIONS, None, recorder.wrap(emit)).unwrap();
+    until_done(&rx);
+    f.state.fetch_more(&run, 0, 10, None).unwrap();
+    until_done(&rx);
+    let seen = seen.lock_or_recover();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1.database.as_deref(), Some("sales"));
+}
+
+#[test]
+fn agent_queries_are_recorded_unless_refused_before_the_run() {
+    let db = AgentDb::new("history");
+    let state = DatabaseState::default();
+    let (persist, seen) = history_sink();
+    let run = |record: ConnectionRecord, sql: &str| {
+        agent_query::run_agent_query(&state, record, sql, ExportFormat::Csv, None, 1000, None, no_store, Some(persist.clone()))
+    };
+    run(db.record(), "SELECT a FROM t; SELECT a FROM t WHERE a = 1").unwrap();
+    run(db.record(), "DELETE FROM t").unwrap();
+    run(sqlite_file(&db.0), "SELECT 1").unwrap_err();
+    let pg_agent = agent(pg(Auth::None));
+    run(pg_agent, "DELETE FROM t").unwrap_err();
+    let seen = seen.lock_or_recover();
+    let summary: Vec<_> = seen.iter().map(|(_, e)| (e.source, e.rows, e.error.is_some())).collect();
+    assert_eq!(
+        summary,
+        [(Source::Agent, Some(4), false), (Source::Agent, None, true), (Source::Agent, None, true)]
+    );
+    assert!(seen[2].1.error.as_deref().unwrap().contains("can only read"));
 }

@@ -6,6 +6,7 @@ import {
   columnAt,
   columnOffsets,
   compareCells,
+  filterOrder,
   initialColumnWidth,
   nextSort,
   normalizeRange,
@@ -115,6 +116,52 @@ describe('sortOrder', () => {
 
   it('treats a missing cell as NULL', () => {
     expect(sortOrder([[1], [], [0]], 0, 'asc')).toEqual([2, 0, 1]);
+  });
+});
+
+describe('filterOrder', () => {
+  const rows: Cell[][] = [
+    [1, 'Alpha'],
+    [2, null],
+    [3, 'beta'],
+    [4, { cut: 'ALPHABET soup', fullLength: 99_999, binary: false }],
+    [5, 'gamma'],
+  ];
+  const identity = rows.map((_, i) => i);
+
+  it('matches a substring case-insensitively in any column', () => {
+    expect(filterOrder(rows, identity, 'alpha')).toEqual([0, 3]);
+    expect(filterOrder(rows, identity, 'BETA')).toEqual([2]);
+    expect(filterOrder(rows, identity, '3')).toEqual([2]);
+  });
+
+  it('never matches NULL', () => {
+    expect(filterOrder(rows, identity, 'null')).toEqual([]);
+    expect(filterOrder([[null]], [0], '')).toEqual([0]);
+  });
+
+  it('matches a cut value on its kept text only', () => {
+    expect(filterOrder(rows, identity, 'soup')).toEqual([3]);
+    expect(filterOrder(rows, identity, '99999')).toEqual([]);
+  });
+
+  it('keeps the order it is given, so a filter after a sort stays sorted', () => {
+    const sorted = sortOrder(rows, 1, 'desc');
+    expect(filterOrder(rows, sorted, 'a')).toEqual(sorted.filter((i) => [0, 2, 3, 4].includes(i)));
+    expect(filterOrder(rows, [4, 2, 0], 'a')).toEqual([4, 2, 0]);
+    expect(filterOrder(rows, [4, 2, 0], 'et')).toEqual([2]);
+  });
+
+  it('keeps everything for blank text, as a copy', () => {
+    const order = [4, 3, 2, 1, 0];
+    const kept = filterOrder(rows, order, '');
+    expect(kept).toEqual(order);
+    expect(kept).not.toBe(order);
+    expect(filterOrder(rows, order, '   ')).toEqual(order);
+  });
+
+  it('treats a missing cell as NULL and returns nothing when no row matches', () => {
+    expect(filterOrder([[1], []], [0, 1], 'x')).toEqual([]);
   });
 });
 

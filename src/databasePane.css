@@ -218,6 +218,31 @@
   min-width: 20px;
 }
 
+.db-filter {
+  flex: 0 1 160px;
+  min-width: 60px;
+  padding: 0 6px;
+  border: 1px solid var(--db-border);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--content-fg);
+  font: 11px system-ui, sans-serif;
+  line-height: 18px;
+  outline: none;
+}
+
+.db-filter::placeholder {
+  color: var(--content-faint);
+}
+
+.db-filter:focus {
+  border-color: var(--accent);
+}
+
+.db-filter[hidden] {
+  display: none;
+}
+
 .db-clear-btn {
   flex: none;
   min-width: 20px;

@@ -1181,7 +1181,7 @@ side by side, and opening one always makes a new pane.
 
 The toolbar has a button that shows or hides the schema tree, a connection picker, a database
 picker (for PostgreSQL and SQL Server), **New**, **Import from repo**, **Edit**, **Connect**
-(**Disconnect** while connected), **Run**, and **Cancel**. The pane connects when you pick a connection, and tries once
+(**Disconnect** while connected), **Run**, **Cancel**, and **History**. The pane connects when you pick a connection, and tries once
 more on relaunch.
 
 ### Connections
@@ -1189,7 +1189,15 @@ more on relaunch.
 **New** starts a connection to a SQLite file (pick **Browse**) and has an **Engine** choice for
 PostgreSQL or SQL Server, which ask for a host, port, database, and user. **Sign in with** is
 **Password**, **Windows authentication** (SQL Server on Windows), **Token command**, or **None**
-(PostgreSQL):
+(PostgreSQL).
+
+To start from a connection string instead, paste it into **Connection string** at the top of the
+New dialog and press **Fill in** (or Enter). It takes a SQL Server (SqlClient) or PostgreSQL
+(Npgsql) keyword string or a `postgres://` URL, and opens the dialog filled in, the same way as a
+string from [Import from repo or an agent](#connections-from-a-repo-and-from-agents): it lists
+what the parser left out, says when the engine was guessed (a string either engine could read is
+taken as SQL Server unless PostgreSQL is chosen), and keeps a password from the string without
+showing it.
 
 - **Password.** Type it in the dialog and tick **Save password** to keep it in the OS credential
   store (on Linux with no keyring, in a file only you can read, after asking once). Unsaved, the
@@ -1218,7 +1226,9 @@ PostgreSQL or SQL Server, which ask for a host, port, database, and user. **Sign
 A **Tag** (dev, test, or prod) and a **Color** draw a band across the top of the pane's title strip
 (green for dev, amber for test, red for prod), so a pane on the wrong database is hard to miss.
 Connections are saved in `connections.json` beside the settings file, shared by every pane, and
-hold no passwords. A SQL Server host can be `host\instance`.
+hold no passwords. A SQL Server host can be `host\instance`. To delete one, press **Edit**, then
+**Remove**; after you confirm, its saved password and its query history go with it, and the pane
+returns to choosing a connection.
 
 ### Schema tree and the editor
 
@@ -1241,6 +1251,11 @@ and press:
 - **Ctrl+Shift+Enter**, or the **Run** button, to run everything in the editor
 - **Esc** to cancel a running query
 
+With more than one statement in the editor and nothing selected, the statement the cursor is in
+(on SQL Server, its `GO` batch) gets a faint accent bar and tint, so you can see what
+**Ctrl+Enter** (Cmd+Enter on macOS) will run. The highlight goes away with a selection, which runs
+instead.
+
 Several statements run in order; the script stops at its first error, and the word where the
 database reports it is underlined in the editor. SQL Server scripts can use `GO` lines (with an
 optional count, `GO 3`) and `PRINT`, as in SSMS. Transactions carry across runs in the same pane,
@@ -1255,13 +1270,34 @@ write on a connection tagged **prod** or a read-only SQL Server one. The popup l
 statements and the connection and keeps Cancel focused. It reads only each statement's first
 keyword, so it can miss a write hidden in a function and flag a harmless one.
 
+### History
+
+**History** lists the queries that ran on the pane's connection, newest first, so you can get back
+a query you wrote an hour ago or yesterday. Each line shows when it ran, a one-line summary of the
+SQL (hover for all of it), and how it went: "12 rows", "cancelled", "error" (hover for the message),
+or "done". Queries an agent ran with `bb db query` are in the list too, with an **agent** badge, so
+you can see what it asked of the database. Type in the filter box to narrow the list by the SQL,
+use Up and Down, and press Enter or click to put a query in the editor on a paragraph of its own;
+it is not run until you run it. Running the same text again replaces its line instead of adding
+another. Bashboard keeps the last 500 per connection, including queries that failed or were
+refused, and **Clear history** (it asks first) empties the list. Removing a connection removes its
+history.
+
 ### Results
 
 Each statement that returns rows gets a result tab, beside a **Messages** tab with notices such as
 "3 rows affected", server messages, errors, and how long the run took. A result shows as a **Grid**
 or as **JSON** (an array of objects); the toggle is per result. The **−** and **+** buttons beside
 it, or Ctrl+wheel over the results, zoom the grid, JSON, and Messages together, and the **×** at
-the far right clears the results and messages. In the grid:
+the far right clears the results and messages.
+
+The **Filter rows** box above a result keeps the rows where any column's text contains what you
+type, ignoring case; `NULL` never matches. It works on the grid and on the JSON view. Ctrl+F in
+the grid (Cmd+F on macOS) moves to it, and so does the Find key (Ctrl+Shift+F, Cmd+F on macOS)
+while a result is showing. Esc clears the box, and a second Esc goes back to the grid. Each result
+keeps its own filter, a new run clears it, and the footer leads with "3 of 120 rows match". The
+filter looks only at the rows fetched so far, and **Export** still exports all of them. In the
+grid:
 
 - Click a header to sort the fetched rows (ascending, descending, then back to the original
   order), drag its edge to resize the column, and double-click the edge to fit the column to its
@@ -1273,6 +1309,10 @@ the far right clears the results and messages. In the grid:
 - Double-click a cell, or press **Enter** on it, to read its whole value, formatted when it is
   JSON, with a **Copy** button. Long text and binary values are cut in the grid (binary shows as
   hex), and the viewer loads the whole value.
+- Press **Shift+Enter** on a cell to see its whole row, one column per line with its type, in a
+  window titled "Row 3". **Copy as JSON** copies the row, and **Previous** and **Next** (or Up,
+  Down, Page Up, and Page Down) step through the rows as the grid shows them, sorted and filtered,
+  and the grid's selection follows. Esc closes it.
 - `NULL` is drawn apart from an empty string.
 
 Big integers, exact decimals, dates, and UUIDs show as text so no digit is lost. One exception:

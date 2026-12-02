@@ -22,6 +22,7 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 
 use super::conn_string::Parsed;
 use super::export::ExportFormat;
+use super::history::{self, HistoryEntry, Recorder, Source};
 use super::repo_scan;
 use super::{CellValue, ConnectionRecord, RunEvent, RunOptions, SchemaNode, Secret, SessionInfo, Tag};
 use crate::credential_store;
@@ -103,11 +104,44 @@ pub async fn db_run(
 ) -> Result<String, String> {
     blocking(move || {
         let (max_rows, timeout) = run_settings(&app);
-        let emit: Emit = Arc::new(move |event| {
+        let state = app.state::<DatabaseState>();
+        let mut emit: Emit = Arc::new(move |event| {
             let _ = on_event.send(event);
         });
+        let recorder = match (state.history_target(&pane_id), crate::config_dir::config_dir(&app)) {
+            (Some((connection_id, database)), Some(dir)) => {
+                Recorder::new(history::persist_to(dir), &connection_id, Source::Pane, &sql, database)
+            }
+            _ => None,
+        };
+        if let Some(recorder) = &recorder {
+            emit = recorder.wrap(emit);
+        }
         let options = RunOptions { limit: limit.max(1), max_rows };
-        app.state::<DatabaseState>().run(&pane_id, sql, options, timeout, emit)
+        state.run(&pane_id, sql, options, timeout, emit).inspect_err(|e| {
+            if let Some(recorder) = &recorder {
+                recorder.fail(e);
+            }
+        })
+    })
+    .await
+}
+
+/// The connection's query history, newest first (pane and `bb db query` runs).
+#[tauri::command]
+pub async fn db_history(app: AppHandle, connection_id: String) -> Result<Vec<HistoryEntry>, String> {
+    blocking(move || {
+        let dir = crate::config_dir::config_dir(&app).ok_or("no config directory")?;
+        history::read(&dir, &connection_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn db_history_clear(app: AppHandle, connection_id: String) -> Result<(), String> {
+    blocking(move || {
+        let dir = crate::config_dir::config_dir(&app).ok_or("no config directory")?;
+        history::clear(&dir, &connection_id)
     })
     .await
 }
@@ -303,6 +337,21 @@ pub async fn db_import_scan(app: AppHandle, root: String, register: bool) -> Res
     .await
 }
 
+/// Holds a connection string typed or pasted into the connection dialog as a proposal, so its
+/// password reaches the dialog the same way a `bb db add` one does: held here, never sent back.
+/// `engine` decides a keyword string both drivers could read. No `db://proposal` event, since
+/// the page asked and has the answer.
+#[tauri::command]
+pub fn db_propose_string(app: AppHandle, input: String, engine: Option<super::Engine>) -> Result<ProposalView, String> {
+    propose_string(&app.state::<Proposals>(), &input, engine)
+}
+
+/// The body of `db_propose_string`.
+fn propose_string(proposals: &Proposals, input: &str, engine: Option<super::Engine>) -> Result<ProposalView, String> {
+    let parsed = super::conn_string::parse(input, engine)?;
+    Ok(proposals.propose(parsed, None, None))
+}
+
 /// The body of `db_import_scan`; `secrets_dir` overrides the .NET user secrets folder.
 fn import_scan(proposals: &Proposals, root: &Path, secrets_dir: Option<&Path>, register: bool) -> Vec<ProposalView> {
     repo_scan::scan(root, secrets_dir)
@@ -439,6 +488,7 @@ pub fn init(app: &AppHandle) {
             .map(|list| list.iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect())
             .unwrap_or_default();
         handle.state::<DatabaseState>().metadata.retain_records(&records);
+        crate::workspace::prune_query_history(&handle, &file);
     });
     let handle = app.clone();
     let _ = thread::Builder::new().name("db-metadata-sweep".into()).spawn(move || loop {

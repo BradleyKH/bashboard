@@ -9,7 +9,7 @@ import { roleHighlighter } from './code/roles';
 import { codeColorsMode } from './code/schemes';
 import { lookup, type Action, type Keymap } from './keymap';
 import { toFontFamily } from './pane';
-import { errorSpan, queryKey, runTarget, wholeTarget, type RunTarget } from './queryEditorModel';
+import { currentStatementRange, errorSpan, queryKey, runTarget, wholeTarget, type RunTarget } from './queryEditorModel';
 import type { Settings } from './settings';
 import type { Dialect } from './sqlDialect';
 import { textFieldOwns } from './textPaneKeys';
@@ -53,6 +53,36 @@ const errorField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+const setDialectEffect = StateEffect.define<Dialect>();
+const currentLine = Decoration.line({ class: 'query-current' });
+
+/**
+ * A line marker on the statement (the `GO` batch on SQL Server) Ctrl+Enter would run, shown only
+ * with no selection and more than one statement. It tracks the dialect itself because the
+ * statement splitting differs by engine.
+ */
+const currentStatementField = StateField.define<{ dialect: Dialect; deco: DecorationSet }>({
+  create: (state) => ({ dialect: 'sqlite', deco: currentDecorations(state, 'sqlite') }),
+  update(value, tr) {
+    let dialect = value.dialect;
+    for (const e of tr.effects) if (e.is(setDialectEffect)) dialect = e.value;
+    if (!tr.docChanged && !tr.selection && dialect === value.dialect) return value;
+    return { dialect, deco: currentDecorations(tr.state, dialect) };
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.deco),
+});
+
+function currentDecorations(state: CmState, dialect: Dialect): DecorationSet {
+  const { from, to } = state.selection.main;
+  const range = currentStatementRange(state.doc.toString(), from, to, dialect);
+  if (!range) return Decoration.none;
+  const first = state.doc.lineAt(range.from).number;
+  const last = state.doc.lineAt(range.to).number;
+  const lines = [];
+  for (let n = first; n <= last; n++) lines.push(currentLine.range(state.doc.line(n).from));
+  return Decoration.set(lines);
+}
+
 /** Only undo and redo: the rest of `historyKeymap` stays unbound, as in the file editor. */
 const undoRedoKeys = historyKeymap.filter((b) => b.key === 'Mod-z' || b.key === 'Mod-y');
 
@@ -67,6 +97,11 @@ const queryTheme = EditorView.theme({
   '.cm-line': { padding: '0 8px' },
   '.cm-gutters': { backgroundColor: 'rgba(0, 0, 0, 0.25)', color: 'var(--content-faint)', border: 'none' },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px' },
+  // Inset so the marker does not shift the text, and faint so it reads over the backdrop.
+  '.query-current': {
+    boxShadow: 'inset 2px 0 0 color-mix(in srgb, var(--accent) 45%, transparent)',
+    backgroundColor: 'color-mix(in srgb, var(--accent) 6%, transparent)',
+  },
   '.query-error': { textDecoration: 'underline wavy #e08a8a', textUnderlineOffset: '3px' },
   // The completion list, in the context menu's colors rather than CodeMirror's light default.
   '.cm-tooltip.cm-tooltip-autocomplete': {
@@ -114,6 +149,7 @@ export class QueryEditor {
       this.highlightConf.of([]),
       lineNumbers(),
       errorField,
+      currentStatementField,
       queryTheme,
       EditorView.contentAttributes.of({ spellcheck: 'false' }),
       EditorView.updateListener.of((u) => {
@@ -162,6 +198,7 @@ export class QueryEditor {
   setDialect(dialect: Dialect): void {
     if (dialect === this.dialect) return;
     this.dialect = dialect;
+    this.view.dispatch({ effects: setDialectEffect.of(dialect) });
     this.reconfigureSql();
   }
 

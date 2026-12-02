@@ -314,6 +314,14 @@ impl DatabaseState {
         })
     }
 
+    /// The pane's connection id and current database (its override, else the record's), for
+    /// the query history. None when the pane is not connected.
+    pub fn history_target(&self, pane_id: &str) -> Option<(String, Option<String>)> {
+        let inner = self.inner.lock_or_recover();
+        let pane = inner.panes.get(pane_id)?;
+        Some((pane.record.id.clone(), pane.database.clone().or_else(|| pane.record.database.clone())))
+    }
+
     fn pane_engine(&self, pane_id: &str) -> Result<Engine, String> {
         let inner = self.inner.lock_or_recover();
         Ok(inner.panes.get(pane_id).ok_or("This pane is not connected.")?.record.engine)

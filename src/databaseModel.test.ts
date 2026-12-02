@@ -126,4 +126,15 @@ describe('footerText', () => {
       '3 rows',
     );
   });
+
+  it('leads with the match count while a row filter is active', () => {
+    expect(footerText(ended(1000, true), 132, 12)).toBe('12 of 1,000 rows match, more available · 132 ms');
+    expect(footerText(ended(5, false), 4, 1)).toBe('1 of 5 rows matches · 4 ms');
+    expect(footerText(ended(1, false), null, 0)).toBe('0 of 1 row match');
+    expect(footerText(ended(2000, false), null, 1500)).toBe('1,500 of 2,000 rows match');
+  });
+
+  it('reads as before with no filter', () => {
+    expect(footerText(ended(3, false), 5, null)).toBe('3 rows · 5 ms');
+  });
 });

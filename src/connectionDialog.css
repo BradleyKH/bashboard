@@ -188,6 +188,15 @@
   margin-right: auto;
 }
 
+.hook-dialog-buttons .connection-dialog-remove {
+  border-color: color-mix(in srgb, var(--system-error) 55%, transparent);
+  color: var(--system-error);
+}
+
+.hook-dialog-buttons .connection-dialog-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--system-error) 15%, transparent);
+}
+
 .connection-dialog [hidden] {
   display: none;
 }

@@ -5,6 +5,7 @@ pub mod classify;
 pub mod commands;
 pub mod conn_string;
 pub mod export;
+pub mod history;
 mod postgres;
 pub mod repo_scan;
 mod sqlite;

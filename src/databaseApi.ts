@@ -276,3 +276,37 @@ export function dbProposalAttach(proposalId: string, connectionId?: string): Pro
 export function dbImportScan(root: string, register: boolean): Promise<Proposal[]> {
   return invoke<Proposal[]>('db_import_scan', { root, register });
 }
+
+/**
+ * Holds a connection string typed into the connection dialog as a proposal, its password kept in
+ * the core. `engine` decides a string both SQL Server and PostgreSQL could read. Rejects with the
+ * parser's message, which names keywords and never values.
+ */
+export function dbProposeString(input: string, engine: 'postgres' | 'sqlserver' | null): Promise<Proposal> {
+  return invoke<Proposal>('db_propose_string', { input, engine });
+}
+
+/** One remembered run of a connection, newest first from `dbHistory`; the core records pane and `bb db query` runs. */
+export interface HistoryEntry {
+  /** Epoch ms when the run started. */
+  at: number;
+  source: 'pane' | 'agent';
+  /** The text submitted. */
+  sql: string;
+  database: string | null;
+  /** Sum of every result set's row count; null when the run produced no result set. */
+  rows: number | null;
+  /** The first error's message, cut to 300 characters; null on success. */
+  error: string | null;
+  elapsedMs: number | null;
+  cancelled: boolean;
+}
+
+/** The connection's run history, newest first. */
+export function dbHistory(connectionId: string): Promise<HistoryEntry[]> {
+  return invoke<HistoryEntry[]>('db_history', { connectionId });
+}
+
+export function dbHistoryClear(connectionId: string): Promise<void> {
+  return invoke<void>('db_history_clear', { connectionId });
+}

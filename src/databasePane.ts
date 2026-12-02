@@ -6,7 +6,7 @@ import './databasePane.css';
 import { roleHighlighter } from './code/roles';
 import { codeColorsMode } from './code/schemes';
 import { ConnectionDialog } from './connectionDialog';
-import { importFromRepo } from './connectionProposal';
+import { importFromRepo, openConnectionString } from './connectionProposal';
 import { normalizeProposal, type NormalizedProposal } from './connectionProposalModel';
 import type { Connection, Tag } from './connectionsModel';
 import { connectionsStore } from './connectionsStore';
@@ -15,6 +15,8 @@ import {
   dbCell,
   dbDisconnect,
   dbFetchMore,
+  dbHistory,
+  dbHistoryClear,
   dbImportScan,
   dbRun,
   dbSchema,
@@ -27,6 +29,7 @@ import {
 import { applyRunEvent, footerText, newRunState, toJsonView, type RunEvent, type RunState } from './databaseModel';
 import { connectWithPrompt, PasswordDeclined } from './databasePaneConnect';
 import { openExportMenu, type ExportSource } from './databasePaneExport';
+import { filteredRows, ResultFilter } from './databasePaneFilter';
 import {
   appendPlan,
   confirmOptionsFor,
@@ -47,6 +50,7 @@ import type { PaneView } from './paneView';
 import { primaryName } from './platform';
 import { QueryEditor } from './queryEditor';
 import { wholeTarget } from './queryEditorModel';
+import { QueryHistoryList } from './queryHistoryList';
 import { ResultGrid } from './resultGrid';
 import {
   bannerDismissed,
@@ -60,6 +64,7 @@ import type { Settings } from './settings';
 import { dialectFor, type Dialect } from './sqlDialect';
 import { textFieldOwns } from './textPaneKeys';
 import { textZoom } from './textZoomStore';
+import { RowViewer } from './rowViewer';
 import { bandColor } from './titleStrip';
 import { showToast } from './toast';
 import { confirmationsFor } from './writeClassifier';
@@ -113,6 +118,8 @@ interface ResultTab {
   /** Rows arrived since the JSON view was last drawn. */
   jsonStale: boolean;
   mode: 'grid' | 'json';
+  /** The Filter rows text, kept per tab and shown again when the tab is. */
+  filter: string;
 }
 
 type Shown = { kind: 'result'; index: number } | { kind: 'messages' };
@@ -168,12 +175,14 @@ export class DatabasePane implements PaneView {
   private readonly connectBtn: HTMLButtonElement;
   private readonly runBtn: HTMLButtonElement;
   private readonly cancelBtn: HTMLButtonElement;
+  private readonly historyBtn: HTMLButtonElement;
   private readonly txn: HTMLElement;
   private readonly lock: HTMLElement;
   private readonly split: HTMLElement;
   private readonly editorBox: HTMLElement;
   private readonly tabsBar: HTMLElement;
   private readonly modeBtns: { grid: HTMLButtonElement; json: HTMLButtonElement; box: HTMLElement };
+  private readonly filter: ResultFilter;
   private readonly panels: HTMLElement;
   private readonly messagesTab: HTMLButtonElement;
   private readonly messagesPanel: HTMLElement;
@@ -220,6 +229,8 @@ export class DatabasePane implements PaneView {
   /** The results' zoom, which every grid, the JSON view, and Messages share. */
   private resultsZoom = 1;
   private disposed = false;
+  private history: QueryHistoryList | null = null;
+  private rowViewer: RowViewer | null = null;
   /** The unsaved-connections check runs once, when the pane is first shown with the saved list in. */
   private repoChecked = false;
   private readonly listeners: Array<() => void> = [];
@@ -254,6 +265,7 @@ export class DatabasePane implements PaneView {
     this.connectBtn = this.button('Connect', 'Connect', () => void this.toggleConnect());
     this.runBtn = this.button('Run', `Run the whole editor (${primaryName()}+Shift+Enter); ${primaryName()}+Enter or F5 runs the statement at the cursor`, () => this.runAll());
     this.cancelBtn = this.button('Cancel', 'Cancel the running query (Esc)', () => this.cancel());
+    this.historyBtn = this.button('History', 'Past queries on this connection, from this pane and bb db query', () => this.toggleHistory());
     this.txn = document.createElement('span');
     this.txn.className = 'db-txn';
     this.txn.textContent = 'In transaction';
@@ -263,7 +275,7 @@ export class DatabasePane implements PaneView {
     this.lock.title = 'Read-only, enforced by the database';
     this.lock.append(lockIcon());
     this.dbPicker = new DatabasePicker((name) => void this.switchDatabase(name));
-    bar.append(this.picker, this.dbPicker.element, newBtn, importBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.txn, this.lock);
+    bar.append(this.picker, this.dbPicker.element, newBtn, importBtn, this.editBtn, this.connectBtn, this.runBtn, this.cancelBtn, this.historyBtn, this.txn, this.lock);
 
     this.split = document.createElement('div');
     this.split.className = 'db-split';
@@ -289,6 +301,10 @@ export class DatabasePane implements PaneView {
       box: modeBox,
     };
     modeBox.append(this.modeBtns.grid, this.modeBtns.json);
+    this.filter = new ResultFilter({
+      onChange: (text) => this.setFilter(text),
+      onLeave: () => this.currentTab()?.grid.focus(),
+    });
     this.panels = document.createElement('div');
     this.panels.className = 'db-panels';
     const zoom = new ZoomButtons('db-btn db-zoom-btn', 'databaseResults', textZoom('databaseResults'), (z) => {
@@ -299,7 +315,7 @@ export class DatabasePane implements PaneView {
     this.clearBtn = this.button('×', 'Clear the results and messages', () => this.clearResults());
     this.clearBtn.classList.add('db-clear-btn');
     this.clearBtn.setAttribute('aria-label', 'Clear results');
-    head.append(this.tabsBar, modeBox, zoom.el, this.clearBtn);
+    head.append(this.tabsBar, this.filter.input, modeBox, zoom.el, this.clearBtn);
     this.messagesPanel = document.createElement('div');
     this.messagesPanel.className = 'db-messages';
     this.messagesPanel.tabIndex = 0;
@@ -493,6 +509,7 @@ export class DatabasePane implements PaneView {
     this.unsubscribe();
     for (const off of this.listeners) off();
     this.listeners.length = 0;
+    this.history?.close();
     void this.saver.flush().catch(() => undefined);
     void dbDisconnect(this.paneId).catch(() => undefined);
     this.clearTabs();
@@ -543,6 +560,7 @@ export class DatabasePane implements PaneView {
     this.autoConnect = false;
     const wasConnected = this.session !== null;
     this.dropSession();
+    this.history?.close();
     this.connectionId = id;
     this.database = null;
     this.resetTree();
@@ -555,7 +573,7 @@ export class DatabasePane implements PaneView {
   }
 
   private async newConnection(): Promise<void> {
-    const conn = await new ConnectionDialog().open(null);
+    const conn = await new ConnectionDialog().open(null, connectionsStore, openConnectionString);
     if (conn && !this.disposed) {
       this.renderPicker();
       await this.pick(conn.id);
@@ -649,7 +667,13 @@ export class DatabasePane implements PaneView {
     const conn = this.connection();
     if (!conn) return;
     const saved = await new ConnectionDialog().open(conn);
-    if (saved && !this.disposed) {
+    if (this.disposed) return;
+    if (!saved && !connectionsStore.get(conn.id)) {
+      // Removed from the dialog: drop the session rather than stay on a connection that is gone.
+      await this.pick(null);
+      return;
+    }
+    if (saved) {
       this.connectionsChanged();
       if (this.session) this.message('Reconnect for the changes to take effect.');
     }
@@ -848,6 +872,31 @@ export class DatabasePane implements PaneView {
     void this.run(text, plan.start);
   }
 
+  /** History is built per open, so it reads the connection (and its name) current at that moment. */
+  private toggleHistory(): void {
+    if (this.history?.isOpen) {
+      this.history.close();
+      return;
+    }
+    const conn = this.connection();
+    if (!conn) return;
+    this.history = new QueryHistoryList({
+      anchor: this.historyBtn,
+      connectionName: conn.name,
+      load: () => dbHistory(conn.id),
+      onPick: (sql) => this.insertFromHistory(sql),
+      onClear: () => dbHistoryClear(conn.id),
+    });
+    this.history.open();
+  }
+
+  /** A past query goes on its own paragraph with the cursor at its end, not run. */
+  private insertFromHistory(sql: string): void {
+    const plan = appendPlan(this.editor.getText(), sql.trim());
+    this.editor.insert(plan.insert, { from: plan.from, to: plan.to });
+    this.editor.focus();
+  }
+
   private cancel(): void {
     if (!this.running && !this.fetching) return;
     if (this.runId) void dbCancel(this.runId).catch((e: unknown) => this.message(`Could not cancel: ${e}`, true));
@@ -940,7 +989,12 @@ export class DatabasePane implements PaneView {
     const result = this.state.results[index];
     if (!result || this.tabs.some((t) => t.index === index)) return;
     // loadCell reads the core's copy of this pane's last run, which this tab belongs to until the next run.
-    const grid = new ResultGrid({ loadCell: (r, c) => dbCell(this.paneId, index, r, c), zoom: this.resultsZoom });
+    const grid = new ResultGrid({
+      loadCell: (r, c) => dbCell(this.paneId, index, r, c),
+      zoom: this.resultsZoom,
+      onRowView: (_source, displayRow) => this.openRowView(index, displayRow),
+      onFind: () => this.filter.focus(),
+    });
     grid.setResult({ columns: result.columns, rows: result.rows });
     grid.element.classList.add('db-panel');
     const tab: ResultTab = {
@@ -950,6 +1004,7 @@ export class DatabasePane implements PaneView {
       json: null,
       jsonStale: true,
       mode: 'grid',
+      filter: '',
     };
     this.tabs.push(tab);
     this.tabs.sort((a, b) => a.index - b.index);
@@ -959,6 +1014,7 @@ export class DatabasePane implements PaneView {
   }
 
   private clearTabs(): void {
+    this.rowViewer?.close();
     for (const tab of this.tabs) {
       tab.grid.dispose();
       tab.json?.dom.remove();
@@ -982,6 +1038,7 @@ export class DatabasePane implements PaneView {
   }
 
   private show(which: Shown): void {
+    this.rowViewer?.close();
     this.current = which;
     this.renderResults();
   }
@@ -991,6 +1048,35 @@ export class DatabasePane implements PaneView {
     if (!tab || tab.mode === mode) return;
     tab.mode = mode;
     this.renderResults();
+  }
+
+  private setFilter(text: string): void {
+    const tab = this.currentTab();
+    if (!tab || tab.filter === text) return;
+    tab.filter = text;
+    tab.grid.setFilter(text);
+    this.rowViewer?.close();
+    if (tab.mode === 'json') this.drawJson(tab);
+    else tab.jsonStale = true;
+    this.renderFooter();
+  }
+
+  /** The viewer steps through the rows the grid displays (sorted and filtered) as they are when it opens. */
+  private openRowView(index: number, displayRow: number): void {
+    const tab = this.tabs.find((t) => t.index === index);
+    const result = this.state.results[index];
+    if (!tab || !result) return;
+    const order = tab.grid.displayedSourceRows();
+    this.rowViewer?.close();
+    this.rowViewer = new RowViewer(
+      result.columns,
+      (i) => {
+        const source = order[i];
+        return source === undefined ? null : (result.rows[source] ?? null);
+      },
+      (i) => tab.grid.selectRow(i),
+    );
+    this.rowViewer.open(displayRow);
   }
 
   private currentTab(): ResultTab | undefined {
@@ -1014,7 +1100,9 @@ export class DatabasePane implements PaneView {
       if (t.json) t.json.dom.hidden = !(active && t.mode === 'json');
     }
     this.modeBtns.box.hidden = !tab;
+    this.filter.input.hidden = !tab;
     if (tab) {
+      this.filter.set(tab.filter);
       this.modeBtns.grid.classList.toggle('active', tab.mode === 'grid');
       this.modeBtns.json.classList.toggle('active', tab.mode === 'json');
     }
@@ -1025,7 +1113,8 @@ export class DatabasePane implements PaneView {
   private drawJson(tab: ResultTab): void {
     const result = this.state.results[tab.index];
     if (!result) return;
-    const text = JSON.stringify(toJsonView(result), null, 2);
+    const rows = filteredRows(result.rows, tab.filter);
+    const text = JSON.stringify(toJsonView({ columns: result.columns, rows }), null, 2);
     tab.jsonStale = false;
     if (tab.json) {
       tab.json.dispatch({ changes: { from: 0, to: tab.json.state.doc.length, insert: text } });
@@ -1052,7 +1141,8 @@ export class DatabasePane implements PaneView {
     const result = tab ? this.state.results[tab.index] : undefined;
     const busy = this.running || this.fetching;
     if (result) {
-      this.footerTextEl.textContent = footerText(result, busy ? null : this.elapsedMs);
+      const shown = tab && tab.filter.trim() !== '' ? tab.grid.matchCount().shown : null;
+      this.footerTextEl.textContent = footerText(result, busy ? null : this.elapsedMs, shown);
     } else if (busy) {
       this.footerTextEl.textContent = this.fetching ? 'Fetching…' : 'Running…';
     } else {
@@ -1118,6 +1208,7 @@ export class DatabasePane implements PaneView {
     this.connectBtn.disabled = !conn || this.connecting || busy || this.confirming;
     this.runBtn.disabled = !conn || busy || this.connecting || this.confirming;
     this.cancelBtn.disabled = !busy;
+    this.historyBtn.disabled = !conn;
     this.txn.hidden = !this.session?.inTransaction;
     this.lock.hidden = !this.session?.readOnlyEnforced;
   }
@@ -1176,6 +1267,13 @@ export class DatabasePane implements PaneView {
     if (!action) return;
     const t = e.target as HTMLElement | null;
     const editable = !!t && (t.isContentEditable || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement);
+    // Over a result, find focuses its row filter; other fields (the pickers, the schema filter) keep text-field behavior.
+    if (action.type === 'find' && this.currentTab() && (!editable || t === this.filter.input)) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.filter.focus();
+      return;
+    }
     if (editable && textFieldOwns(action)) return;
     if (this.opts.dispatch(action)) {
       e.preventDefault();

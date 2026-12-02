@@ -2,7 +2,7 @@
 // run covers, and the span an error offset underlines. Pure, no DOM.
 
 import { primaryOnly } from './platform';
-import { statementAt, type Dialect } from './sqlDialect';
+import { goBatches, splitStatements, statementAt, type Dialect } from './sqlDialect';
 
 type KeyLike = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
 type Os = Parameters<typeof primaryOnly>[1];
@@ -44,6 +44,27 @@ export function runTarget(
   }
   const at = statementAt(text, from, dialect);
   return at ? { sql: at.text, start: at.start } : null;
+}
+
+/** Past this many characters the current-statement scan is skipped, so typing in a huge script stays cheap. */
+export const MAX_HIGHLIGHT_CHARS = 200_000;
+
+/**
+ * The span Ctrl+Enter would run with no selection, for the editor to highlight; null when the
+ * highlight would tell the user nothing: a selection (that is what runs), blank or very large
+ * text, or a single statement, where running at the cursor and running everything are the same.
+ */
+export function currentStatementRange(
+  text: string,
+  from: number,
+  to: number,
+  dialect: Dialect = 'sqlite',
+): { from: number; to: number } | null {
+  if (from !== to || text.length > MAX_HIGHLIGHT_CHARS || text.trim() === '') return null;
+  const count = dialect === 'sqlserver' ? goBatches(text).length : splitStatements(text, dialect).length;
+  if (count < 2) return null;
+  const at = statementAt(text, from, dialect);
+  return at ? { from: at.start, to: at.start + at.text.length } : null;
 }
 
 /** The whole text, or null when it is blank. */

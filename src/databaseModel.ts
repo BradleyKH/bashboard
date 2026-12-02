@@ -201,13 +201,18 @@ function elapsedText(ms: number): string {
   return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
-/** "1,000 rows, more available · 132 ms"; the time is left out while a run is still going. */
+/**
+ * "1,000 rows, more available · 132 ms"; the time is left out while a run is still going. With a
+ * row filter active, `shown` is how many rows it keeps, and the text leads with "12 of 1,000 rows match".
+ */
 export function footerText(
   result: Pick<ResultSet, 'rows' | 'rowCount' | 'more' | 'ended'>,
   elapsedMs: number | null,
+  shown: number | null = null,
 ): string {
   const n = result.ended ? result.rowCount : result.rows.length;
-  let text = `${n.toLocaleString('en-US')} ${n === 1 ? 'row' : 'rows'}`;
+  const rows = `${n.toLocaleString('en-US')} ${n === 1 ? 'row' : 'rows'}`;
+  let text = shown === null ? rows : `${shown.toLocaleString('en-US')} of ${rows} ${shown === 1 ? 'matches' : 'match'}`;
   if (result.more) text += ', more available';
   if (elapsedMs !== null) text += ` · ${elapsedText(elapsedMs)}`;
   return text;

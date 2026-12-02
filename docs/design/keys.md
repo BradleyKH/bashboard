@@ -46,7 +46,7 @@ Cmd+Shift+Z, Cmd+X, Cmd+A, Cmd+Q, Cmd+H, Cmd+M), which is why zoom is Cmd+Shift+
 | Alt+Arrow | Cmd+Option+Arrow | Move focus; in a zoomed tab the zoom ends first (4.2) | `moveFocus` |
 | Ctrl+Alt+Right, Ctrl+Alt+Left | Cmd+], Cmd+[ | Next pane, previous pane: focus cycles through the tab's expanded panes in reading order, wrapping; in a zoomed tab the zoom moves to the new pane (4.2) | `focusNextPane`, `focusPrevPane` |
 | Alt+Shift+Arrow | Cmd+Ctrl+Arrow | Resize pane | `resizePane` |
-| Ctrl+Shift+F | Cmd+F | Find in scrollback, or in the file preview of a Files pane (4.12) | `find` |
+| Ctrl+Shift+F | Cmd+F | Find in scrollback, in the file preview of a Files pane (4.12), or in the rows of a Database result (4.33) | `find` |
 | Ctrl+G | Cmd+L | Go to a line, or `line:column`, in the code view of a Files or Search pane (4.12); anywhere else the key goes to the shell, so Claude Code's Ctrl+G still opens its prompt in an editor | `goToLine` |
 | Ctrl+C | Cmd+C | Copy if there's a selection, otherwise pass ^C | `copy` |
 | Ctrl+Shift+C | None | Copy | `copy` |

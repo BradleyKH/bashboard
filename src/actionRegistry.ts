@@ -84,7 +84,7 @@ export const ACTION_REGISTRY = [
     section: 'Terminal',
     note: 'With no text on the clipboard, the key goes to the shell so Claude Code can paste an image',
   },
-  { name: 'find', arg: 'none', label: 'Find in scrollback or file preview', section: 'Terminal' },
+  { name: 'find', arg: 'none', label: 'Find in scrollback, a file preview, or query results', section: 'Terminal' },
   {
     name: 'goToLine',
     arg: 'none',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { errorSpan, queryKey, runTarget, wholeTarget } from './queryEditorModel';
+import { currentStatementRange, errorSpan, queryKey, runTarget, wholeTarget } from './queryEditorModel';
 
 const key = (k: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey', boolean>> = {}) => ({
   key: k,
@@ -50,6 +50,50 @@ describe('runTarget', () => {
   it('has nothing to run for a blank selection or text', () => {
     expect(runTarget('a  \n b', 1, 4)).toBeNull();
     expect(runTarget('  \n', 1, 1)).toBeNull();
+  });
+});
+
+describe('currentStatementRange', () => {
+  const three = 'select 1;\nselect 22;\nselect 333;';
+  it('is null with a selection, blank text, or a single statement', () => {
+    expect(currentStatementRange(three, 2, 5)).toBeNull();
+    expect(currentStatementRange(' \n ', 1, 1)).toBeNull();
+    expect(currentStatementRange('select 1;', 3, 3)).toBeNull();
+    expect(currentStatementRange('select 1;\n-- trailing note', 3, 3)).toBeNull();
+    expect(currentStatementRange('select 1\nfrom t\nGO', 3, 3, 'sqlserver')).toBeNull();
+  });
+  it('spans the statement the cursor is in, without its semicolon', () => {
+    expect(currentStatementRange(three, 14, 14)).toEqual({ from: 10, to: 19 });
+    expect(currentStatementRange(three, 2, 2)).toEqual({ from: 0, to: 8 });
+  });
+  it('matches the span runTarget would run', () => {
+    const t = runTarget(three, 25, 25);
+    expect(currentStatementRange(three, 25, 25)).toEqual({ from: t?.start, to: (t?.start ?? 0) + (t?.sql.length ?? 0) });
+  });
+  it('spans a multi-line statement, trimmed of surrounding blank lines', () => {
+    const text = 'select 1;\n\n\nselect a,\n  b\nfrom t;\n\nselect 3;';
+    const r = currentStatementRange(text, 22, 22);
+    expect(text.slice(r?.from, r?.to)).toBe('select a,\n  b\nfrom t');
+  });
+  it('gives a cursor on a blank line to the next statement, as runTarget does', () => {
+    const text = 'select 1;\n\nselect 2;';
+    const r = currentStatementRange(text, 10, 10);
+    expect(text.slice(r?.from, r?.to)).toBe('select 2');
+  });
+  it('uses the GO batch on SQL Server', () => {
+    const ms = 'select 1\nselect 2\nGO\nselect 3\nGO\n';
+    const a = currentStatementRange(ms, 3, 3, 'sqlserver');
+    expect(ms.slice(a?.from, a?.to)).toBe('select 1\nselect 2');
+    const goLine = currentStatementRange(ms, 19, 19, 'sqlserver');
+    expect(ms.slice(goLine?.from, goLine?.to)).toBe('select 1\nselect 2');
+    const b = currentStatementRange(ms, 24, 24, 'sqlserver');
+    expect(ms.slice(b?.from, b?.to)).toBe('select 3');
+  });
+  it('skips the scan past 200,000 characters', () => {
+    const big = 'select 1;\n'.repeat(20_001);
+    expect(big.length).toBeGreaterThan(200_000);
+    expect(currentStatementRange(big, 3, 3)).toBeNull();
+    expect(currentStatementRange(big.slice(0, 1000), 3, 3)).not.toBeNull();
   });
 });
 
