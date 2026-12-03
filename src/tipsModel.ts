@@ -289,6 +289,10 @@ export const TIPS: readonly Tip[] = [
     id: 'bb-cli',
     text: "The bb command lets a shell, or an agent working in one, drive Bashboard: open panes beside it, show a local page, follow CI, and more. The CLI tab ({showHelp}, then CLI) lists every command with examples, and Help's Setup list installs a skill that teaches Claude Code to use bb.",
   },
+  {
+    id: 'remote-new-session',
+    text: "With Claude Code's Remote Control on for every session, you can start a new session from your phone: ask a remote session to run bb term -- claude, and the new terminal shows up in the Claude app, ready to drive.",
+  },
 ];
 
 const TOKEN = /\{(\w+)(?::(\w+))?\}/g;
