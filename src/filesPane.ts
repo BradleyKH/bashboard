@@ -37,14 +37,16 @@ import {
   ancestorsOf,
   childKey,
   joinKey,
+  FILES_COLUMNS,
   keyWithin,
   parentKey,
   selectionKey,
   type FileItem,
+  type FilesColumn,
   type FilesView,
 } from './filesTreeModel';
 import { filesSortFor, setFilesSort } from './filesSortStore';
-import { filesView, setFilesView } from './filesViewStore';
+import { filesHiddenColumns, filesView, setFilesHiddenColumns, setFilesView } from './filesViewStore';
 import { insertPathText, pinTarget } from './filesRouting';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
@@ -73,6 +75,8 @@ export interface FilesPaneOptions {
   sort?: FilesSort;
   /** Folder or tree; defaults to the view last picked in any pane. */
   view?: FilesView;
+  /** Row details the list hides; defaults to those last hidden in any pane. */
+  hiddenColumns?: FilesColumn[];
   /** The tree's expanded folders, as keys below `folder`. */
   openFolders?: string[];
   keymap: () => Keymap;
@@ -146,6 +150,7 @@ export class FilesPane implements PaneView {
   private history: History = EMPTY_HISTORY;
   private sort: FilesSort;
   private view: FilesView;
+  private hiddenColumns: FilesColumn[];
   private split = 0.4;
   /** The preview fills the pane, with the list, breadcrumb, and divider hidden. */
   private previewExpanded = false;
@@ -171,6 +176,7 @@ export class FilesPane implements PaneView {
     this.selectedKey = selectionKey(opts.folder, opts.selected);
     this.sort = opts.sort ?? filesSortFor(opts.folder);
     this.view = opts.view ?? filesView();
+    this.hiddenColumns = [...(opts.hiddenColumns ?? filesHiddenColumns())];
     this.stripActions = this.buildStripActions();
 
     this.host.style.display = 'flex';
@@ -187,6 +193,7 @@ export class FilesPane implements PaneView {
       onNavigate: (folder) => void this.navigate(folder, null, true),
       onSort: (key) => this.setSort(nextSort(this.sort, key)),
       onToggleView: () => this.toggleView(),
+      onToggleColumn: (column) => this.toggleColumn(column),
       zoom: textZoom('filesList'),
       onZoom: (zoom) => this.left.style.setProperty('--files-zoom', String(zoom)),
       zoomWheelTarget: this.left,
@@ -225,6 +232,7 @@ export class FilesPane implements PaneView {
     });
     this.list.setSort(this.sort);
     this.list.setView(this.view);
+    this.list.setHiddenColumns(this.hiddenColumns);
     this.notice = document.createElement('div');
     this.notice.className = 'files-notice';
     this.notice.hidden = true;
@@ -322,6 +330,7 @@ export class FilesPane implements PaneView {
     expanded: boolean;
     sort: FilesSort;
     view: FilesView;
+    hiddenColumns?: FilesColumn[];
     openFolders?: string[];
   } {
     const open = this.view === 'tree' ? this.list.openKeys() : [];
@@ -332,8 +341,19 @@ export class FilesPane implements PaneView {
       expanded: this.previewExpanded,
       sort: this.sort,
       view: this.view,
+      ...(this.hiddenColumns.length > 0 && { hiddenColumns: [...this.hiddenColumns] }),
       ...(open.length > 0 && { openFolders: open }),
     };
+  }
+
+  /** Shows or hides a row detail; the next new pane starts with the same ones hidden. */
+  private toggleColumn(column: FilesColumn): void {
+    const hidden = this.hiddenColumns.includes(column);
+    this.hiddenColumns = FILES_COLUMNS.filter((c) => (c === column ? !hidden : this.hiddenColumns.includes(c)));
+    setFilesHiddenColumns(this.hiddenColumns);
+    this.list.setHiddenColumns(this.hiddenColumns);
+    this.renderCrumb();
+    this.opts.onChange();
   }
 
   /** Switches between the Folder and Tree views; the next new pane starts in the one picked. */
@@ -386,7 +406,7 @@ export class FilesPane implements PaneView {
       el.append(pinStripButton('Pins: open a pinned file or folder, or pin this folder', (b) => open(b, this.currentPath)));
     }
     el.append(
-      button(FOLDER_ICON, openInFileManagerLabel(), () => openFolder(this.currentPath), true),
+      button(FOLDER_ICON, openInFileManagerLabel(), () => openFolder(this.explorerFolder()), true),
       // The Search pane's own icon, so the button reads as opening one.
       button(paneKindInfo('search').icon, 'Search in this folder', () => this.opts.onSearchHere(this.currentPath)),
       button('>_', 'Open terminal here', () => this.opts.onOpenTerminalHere(this.currentPath)),
@@ -461,6 +481,13 @@ export class FilesPane implements PaneView {
 
   private pathsOf(entries: readonly FileItem[]): string[] {
     return entries.map((e) => joinKey(this.currentPath, e.key));
+  }
+
+  /** What the title strip's file manager button opens: the tree's selected folder, or the folder holding its selected file, else the folder shown. */
+  private explorerFolder(): string {
+    const cursor = this.view === 'tree' ? this.list.selected() : null;
+    if (!cursor) return this.currentPath;
+    return joinKey(this.currentPath, cursor.isDir ? cursor.key : parentKey(cursor.key));
   }
 
   /** Where Ctrl+V pastes: the folder holding the cursor's row in the tree, else the folder shown. */
@@ -883,6 +910,7 @@ export class FilesPane implements PaneView {
     const pathOf = (e: FileItem) => joinKey(folder, e.key);
     const handlers: FileRowMenuHandlers<FileItem> = {
       openTerminalHere: (e) => this.opts.onOpenTerminalHere(pathOf(e)),
+      openInExplorer: (e) => openFolder(pathOf(e)),
       searchHere: (e) => this.opts.onSearchHere(pathOf(e)),
       openInEditor: (e) => this.openInEditor(pathOf(e)),
       openInLocalBrowser: this.opts.onOpenLocal && ((e) => this.openLocal(pathOf(e))),
@@ -975,6 +1003,7 @@ export class FilesPane implements PaneView {
       pinned: this.isPinned(this.currentPath),
       sort: this.sort,
       tree: this.view === 'tree',
+      hiddenColumns: this.hiddenColumns,
     });
   }
 

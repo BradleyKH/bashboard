@@ -14,7 +14,7 @@ import type { GitTab } from './gitBranchModel';
 import type { PaneKind } from './paneKinds';
 import { normalizeDevtools, type DevtoolsState } from './browserPaneModel';
 import { parseFilesSort, type FilesSort } from './filesModel';
-import { parseFilesView, type FilesView } from './filesTreeModel';
+import { parseFilesView, parseHiddenColumns, type FilesColumn, type FilesView } from './filesTreeModel';
 import { parseFilesSorts } from './filesSortStore';
 import { parseProfileId } from './profiles';
 import { type SearchOptions, parseSearchOptions } from './searchOptions';
@@ -82,6 +82,8 @@ export type SavedPane = { key: string; collapsed: boolean } & (
       expanded?: boolean;
       sort?: FilesSort;
       view?: FilesView;
+      /** Row details hidden from the list; absent means every one shows. */
+      hiddenColumns?: FilesColumn[];
       openFolders?: string[];
     }
   /** `root` is the repo root the pane shows; `tab` is the open tab, absent meaning Changes. */
@@ -185,6 +187,8 @@ export interface SavedWorkspace {
   textWrap?: TextWrap;
   /** The view a new Files pane starts in; absent means tree. */
   filesView?: FilesView;
+  /** The row details a new Files pane hides; absent means none. */
+  filesHiddenColumns?: FilesColumn[];
   /** The sort a new Files pane starts at, by folder (`pathKey`); a folder absent means Modified, newest first. */
   filesSorts?: Record<string, FilesSort>;
 }
@@ -277,6 +281,7 @@ const PANE_PARSERS: Record<PaneKind, (raw: Record<string, unknown>, base: PaneBa
       ...(typeof raw.expanded === 'boolean' && { expanded: raw.expanded }),
       ...(raw.sort !== undefined && { sort: parseFilesSort(raw.sort) }),
       ...(parseFilesView(raw.view) && { view: parseFilesView(raw.view) }),
+      ...(parseHiddenColumns(raw.hiddenColumns) && { hiddenColumns: parseHiddenColumns(raw.hiddenColumns) }),
       ...(Array.isArray(raw.openFolders) && {
         openFolders: raw.openFolders.filter((k): k is string => typeof k === 'string' && k !== '' && !k.includes('..')),
       }),
@@ -480,6 +485,8 @@ export function parseSavedWorkspace(raw: unknown): SavedWorkspace | null {
   if (isRecord(raw.textWrap)) saved.textWrap = parseTextWrap(raw.textWrap);
   const filesView = parseFilesView(raw.filesView);
   if (filesView) saved.filesView = filesView;
+  const filesHiddenColumns = parseHiddenColumns(raw.filesHiddenColumns);
+  if (filesHiddenColumns) saved.filesHiddenColumns = filesHiddenColumns;
   const filesSorts = parseFilesSorts(raw.filesSorts);
   if (filesSorts) saved.filesSorts = filesSorts;
   return saved;

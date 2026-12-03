@@ -8,7 +8,7 @@ import type { ContainersStore } from './containersStore';
 import type { PaneCardInput } from './dashboardModel';
 import type { DockTarget } from './docking';
 import type { FilesSort } from './filesModel';
-import type { FilesView } from './filesTreeModel';
+import type { FilesColumn, FilesView } from './filesTreeModel';
 import type { GitTab } from './gitBranchModel';
 import type { DockZone, Rect } from './layout';
 import type { OpenInHandler } from './openMenu';
@@ -207,6 +207,7 @@ export type PaneSpec =
       expanded?: boolean;
       sort?: FilesSort;
       view?: FilesView;
+      hiddenColumns?: FilesColumn[];
       openFolders?: string[];
     }
   | { kind: 'git'; root: string; tab?: GitTab }

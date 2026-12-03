@@ -128,6 +128,18 @@ describe('parseSavedTab', () => {
     expect(parseSavedTab({ panes: [bad], layout: pane('a'), focused: 'a' })?.panes[0]).toEqual({ ...files('a'), openFolders: ['src'] });
   });
 
+  it('round-trips the hidden columns of a Files pane, dropping unknown and repeated ones', () => {
+    const hiding = { ...files('a'), hiddenColumns: ['size' as const, 'modified' as const] };
+    expect(parseSavedTab({ panes: [hiding], layout: pane('a'), focused: 'a' })?.panes[0]).toEqual(hiding);
+    const bad = { ...files('a'), hiddenColumns: ['modified', 'owner', 'modified'] };
+    expect(parseSavedTab({ panes: [bad], layout: pane('a'), focused: 'a' })?.panes[0]).toEqual({
+      ...files('a'),
+      hiddenColumns: ['modified'],
+    });
+    const none = { ...files('a'), hiddenColumns: ['owner'] };
+    expect(parseSavedTab({ panes: [none], layout: pane('a'), focused: 'a' })?.panes[0]).toEqual(files('a'));
+  });
+
   it('drops a Files pane with no folder', () => {
     const { folder: _f, ...bad } = files('b');
     const r = parseSavedTab({ panes: [term('a'), bad], layout: row(pane('a'), pane('b')), focused: 'a' });
@@ -662,6 +674,8 @@ describe('parseSavedWorkspace', () => {
 
   it('keeps a positive dashboard width and drops anything else', () => {
     expect(parseSavedWorkspace({ ...v3([]), dashboardWidth: 420 })?.dashboardWidth).toBe(420);
+    expect(parseSavedWorkspace({ ...v3([]), filesHiddenColumns: ['size'] })?.filesHiddenColumns).toEqual(['size']);
+    expect(parseSavedWorkspace({ ...v3([]), filesHiddenColumns: 'size' })?.filesHiddenColumns).toBeUndefined();
     for (const bad of [0, -5, 'wide', Number.NaN, null]) {
       expect(parseSavedWorkspace({ ...v3([]), dashboardWidth: bad })).not.toHaveProperty('dashboardWidth');
     }

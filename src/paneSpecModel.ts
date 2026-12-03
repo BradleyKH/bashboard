@@ -67,6 +67,8 @@ export function restoredSpec(
         sort: p.sort,
         // A pane saved before the tree existed showed one folder.
         view: p.view ?? 'folder',
+        // Absent means the pane showed every column, not the default a new pane takes.
+        hiddenColumns: p.hiddenColumns ?? [],
         openFolders: p.openFolders,
       };
     case 'git':

@@ -200,14 +200,15 @@ file selected, in the same view, and layouts keep it.
 
 The title strip, after the folder's name, has a pin button, Open in File Explorer, Search in this
 folder (⌕, which opens a Search pane limited to the folder), and Open terminal here, all for the
-current folder. These buttons, like a terminal's pin button, show only while the pane is focused
+current folder, except that in the tree Open in File Explorer opens the selected folder, or the
+folder holding the selected file. These buttons, like a terminal's pin button, show only while the pane is focused
 or under the pointer. The pin button lists the repo's pinned files and folders, opening the one you
 pick in this pane, and its **+ Add** pins the current folder.
 
 The left side is a breadcrumb over the list of the current folder, with folders first and then
 files, newest first. The breadcrumb has back and forward buttons (the mouse back and forward
 buttons work over the pane too), the path from the repo root (click a segment to go there), a
-**Tree** button, a sort button, zoom buttons for the list, and a pin button that pins or unpins
+**Options** button, a sort button, zoom buttons for the list, and a pin button that pins or unpins
 the folder (lit while it is pinned). The sort button sorts
 files by **Name**, **Type** (extension), or **Modified**; pick the current one again to reverse
 it. Folders always stay on top, A to Z (Z to A when you sort by name in reverse). Each Files pane
@@ -227,17 +228,22 @@ its own folder names it `name - Copy`, as Explorer does; a name already taken an
 reported rather than overwritten. The divider between
 the list and the preview can be dragged; until a file is selected, the list fills the pane.
 
-The **Tree** button (lit while on) shows the folder as a tree, as code editors do: each folder
+Each row shows the file's size and when it was last modified, which a narrow list drops to make
+room for the name. The **Options** button opens a menu of **Tree view**, **File size**, and
+**Last modified**, each checked while on; uncheck File size or Last modified to hide that detail.
+Each pane remembers its choices, and a new Files pane starts with the ones you picked last.
+
+**Tree view** shows the folder as a tree, as code editors do: each folder
 row has a chevron, and clicking the row or its chevron, or pressing Enter, expands or collapses
 the folder in place. Right expands a folder or steps into an open one, and Left collapses it or steps out to
 its parent folder. Sorting applies within each folder, the filter searches every open folder, and
 Ctrl+V pastes into the folder of the selected row. The breadcrumb still shows the tree's top
 folder: going up, or clicking a segment, starts the tree there. Opening a pinned file or folder
-inside the tree expands down to it. Click **Tree** again to go back to one folder at a time,
+inside the tree expands down to it. Pick **Tree view** again to go back to one folder at a time,
 which opens the folder of the selected row. Each pane remembers its view and its open folders,
 and a new Files pane starts in the view you picked last (the tree, until you pick). The command palette's **Switch a Files
 pane between folder and tree** (the `toggleFilesView` action, which you can bind to a key) does
-the same as the button.
+the same as the menu item.
 
 The preview depends on the file:
 
@@ -316,7 +322,7 @@ the source in Edit. The Code colors setting picks the color scheme, or None to t
 off everywhere and show every character in the text color (see
 [Settings](settings.md#settings)).
 
-Hover a row for its menu: **Open terminal here** and **Search in this folder** (folders), **Open in editor**, **Open in Local Browser** (an `.html` or `.htm` file, on Windows), **Open in Database** (a SQLite file), **Cut**, **Copy**, **Paste** (a folder, into it), **Copy path**,
+Hover a row for its menu: **Open terminal here**, **Open in File Explorer**, and **Search in this folder** (folders), **Open in editor**, **Open in Local Browser** (an `.html` or `.htm` file, on Windows), **Open in Database** (a SQLite file), **Cut**, **Copy**, **Paste** (a folder, into it), **Copy path**,
 **Insert path** (pastes the path relative to the Files pane's root, or the absolute path outside
 it, quoted for the shell of the tab's most recently focused terminal, without pressing Enter),
 **Move to** (files; the repo's pinned
@@ -324,7 +330,7 @@ folders and the current folder's subfolders), **Rename**, **Pin**, and **Delete*
 offers Cut, Copy, Copy paths, Insert paths, Move to, and Delete for all of them. A right-click on
 empty space below the rows, or on the breadcrumb, offers **Paste** into the current folder. Every
 right-click menu in the list and on the breadcrumb ends with **Tree view**, checked while the tree
-shows, which switches views as the **Tree** button does.
+shows, which switches views as the **Options** menu does.
 
 Drag files onto a folder row to move them there, for example a finished plan into `done/`. A
 breadcrumb segment takes them too (to move them back up), and so does another Files pane's list,
@@ -437,7 +443,8 @@ a row in Staged. An untracked file shows its whole content as added. Click a com
 changes. A diff over 1 MiB is cut off with a note that it was truncated. The − and + buttons above
 the diff, or Ctrl+wheel over it, zoom it, and a new Git pane starts at the zoom you last chose.
 The **Wrap** button before them wraps long diff lines, and a new Git pane starts with your last choice.
-The divider between the lists and the diff can be dragged. Code in the diff is colored by the file's
+The divider between the lists and the diff can be dragged; until a file or commit is selected, the
+lists fill the pane. Code in the diff is colored by the file's
 language, under the green and red of added and removed lines, unless the Code colors setting is None.
 
 Push never forces. A rejected push shows git's message, and after undoing a pushed commit the
@@ -774,7 +781,8 @@ selected file scrolled to its line, which is highlighted. The preview is the sam
 the Files pane's, with line numbers, so you can fix a match in place: it
 saves as you type, and once you leave the preview after a save the search runs again, so the list
 follows your edit. Esc in the preview goes back to the list, Find (or Ctrl+Shift+F in the
-preview) searches the file, and Ctrl+G goes to a line. The divider between the list and the preview can be dragged.
+preview) searches the file, and Ctrl+G goes to a line. The divider between the list and the preview can be dragged; until a result
+is selected, the list fills the pane.
 
 Code in the preview is colored, as in a Files pane. A markdown file opens rendered, with **Raw** and **Preview** buttons after the zoom buttons. Switch
 to Raw to see its source with line numbers and edit it; the pane remembers the choice for the next

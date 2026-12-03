@@ -14,6 +14,18 @@ export function parseFilesView(raw: unknown): FilesView | undefined {
   return raw === 'tree' || raw === 'folder' ? raw : undefined;
 }
 
+/** A row detail the Options menu can hide; every one shows by default. */
+export type FilesColumn = 'size' | 'modified';
+
+export const FILES_COLUMNS: readonly FilesColumn[] = ['size', 'modified'];
+
+/** The hidden columns in a saved list, each once in `FILES_COLUMNS` order; undefined when none is. */
+export function parseHiddenColumns(raw: unknown): FilesColumn[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const hidden = FILES_COLUMNS.filter((c) => raw.includes(c));
+  return hidden.length > 0 ? hidden : undefined;
+}
+
 /** One row of the list: an entry, where it sits, and whether it is an expanded folder. */
 export interface FileItem extends FileEntry {
   key: string;

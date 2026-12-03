@@ -538,6 +538,7 @@ export class PaneFactory {
       expanded: spec.expanded,
       sort: spec.sort,
       view: spec.view,
+      hiddenColumns: spec.hiddenColumns,
       openFolders: spec.openFolders,
       keymap: () => ctx.keymap(),
       dispatch: (a) => ctx.dispatch(a),

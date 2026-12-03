@@ -222,6 +222,12 @@
   display: none;
 }
 
+/* The Options menu's File size and Last modified toggles. */
+.files-hide-size .file-row-size,
+.files-hide-modified .file-row-date {
+  display: none;
+}
+
 /* The name keeps the room in a narrow list: the date goes first, then the size. */
 @container (max-width: 240px) {
   .file-row-date {

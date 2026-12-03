@@ -28,6 +28,7 @@ function find(entries: MenuEntry[], label: string): MenuItem {
 function rowHandlers(): FileRowMenuHandlers {
   return {
     openTerminalHere: vi.fn(),
+    openInExplorer: vi.fn(),
     searchHere: vi.fn(),
     openInEditor: vi.fn(),
     openInLocalBrowser: vi.fn(),
@@ -44,9 +45,10 @@ function rowHandlers(): FileRowMenuHandlers {
 }
 
 describe('fileRowMenuItems', () => {
-  it('offers Open terminal here and Search in this folder for folders, and no Move to', () => {
+  it('offers Open terminal here, the file manager, and Search in this folder for folders, and no Move to', () => {
     expect(labels(fileRowMenuItems(dir, [dir], targets, rowHandlers()))).toEqual([
       'Open terminal here',
+      'Open in File Explorer',
       'Search in this folder',
       'Open in editor',
       '-',
@@ -98,6 +100,7 @@ describe('fileRowMenuItems', () => {
     const h = rowHandlers();
     const items = fileRowMenuItems(dir, [dir], [], h);
     find(items, 'Open terminal here').run();
+    find(items, 'Open in File Explorer').run();
     find(items, 'Search in this folder').run();
     find(items, 'Open in editor').run();
     find(items, 'Copy path').run();
@@ -112,6 +115,7 @@ describe('fileRowMenuItems', () => {
     expect(h.pasteInto).toHaveBeenCalledWith(dir);
     expect(h.delete).toHaveBeenCalledWith([dir]);
     expect(h.openTerminalHere).toHaveBeenCalledWith(dir);
+    expect(h.openInExplorer).toHaveBeenCalledWith(dir);
     expect(h.searchHere).toHaveBeenCalledWith(dir);
     expect(h.openInEditor).toHaveBeenCalledWith(dir);
     expect(h.copyPath).toHaveBeenCalledWith([dir]);

@@ -196,6 +196,8 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   anything but a non-empty string reads as absent.
 - `filesView` (the view a new Files pane starts in, 4.12): the Tree view; any value but
   `"folder"` or `"tree"` reads as absent.
+- `filesHiddenColumns` (the row details a new Files pane hides, 4.12): none; an array of
+  `"size"` and `"modified"`, other values dropped.
 - `filesSorts` (the sort a new Files pane starts at, by folder, 4.12): an object from a folder's
   comparison key (separators as `/`, case folded except on Linux) to `{ key, desc }`; a folder
   absent starts at Modified, newest first. Reading drops malformed entries, and only the 200
@@ -216,7 +218,8 @@ tab through the drops or is clamped into range. Absent optional fields take thes
   shell. A Files pane's `root`: resolved from its
   `folder`. Its `expanded`: false. Its `view`: `folder`, the other being `tree`. Its
   `openFolders` (the tree's expanded folders, as paths below `folder` with forward slashes;
-  entries that are not strings, are empty, or hold `..` are dropped): none. Its `sort`: the
+  entries that are not strings, are empty, or hold `..` are dropped): none. Its `hiddenColumns`
+  (as `filesHiddenColumns`): none, so both details show. Its `sort`: the
   folder's entry in `filesSorts`, else Modified, newest first, which a malformed value also reads
   as. A Git pane's `tab`: Changes; only `branches` is saved, and any other value reads as absent.
   A Ship pane's `root`: none, which opens on the Overview;

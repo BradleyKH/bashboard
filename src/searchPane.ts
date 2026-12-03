@@ -157,7 +157,7 @@ export class SearchPane implements PaneView {
     this.error.hidden = true;
 
     this.split = document.createElement('div');
-    this.split.className = 'search-split';
+    this.split.className = 'search-split no-preview';
     this.left = document.createElement('div');
     this.left.className = 'search-left';
     this.results = new SearchResultsList({
@@ -351,7 +351,10 @@ export class SearchPane implements PaneView {
     if (state.done && this.selectedKey !== null && !this.results.has(this.selectedKey)) {
       this.selectedKey = null;
       this.results.select(null);
-      if (!this.keepPreview) void this.preview.show(null);
+      if (!this.keepPreview) {
+        void this.preview.show(null);
+        this.split.classList.add('no-preview');
+      }
     }
     if (state.done) this.keepPreview = false;
     this.error.textContent = state.error ?? '';
@@ -434,6 +437,7 @@ export class SearchPane implements PaneView {
   private select(item: SearchItem): void {
     this.selectedKey = itemKey(item);
     this.results.select(this.selectedKey);
+    this.split.classList.remove('no-preview');
     void this.preview.show(absolutePath(this.rootPath, item.path), 0, item.kind === 'match' ? item.match.line : null);
   }
 

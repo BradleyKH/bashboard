@@ -12,6 +12,7 @@ import {
   treeArrow,
   visibleItems,
   type FileItem,
+  type FilesColumn,
   type FilesView,
   type TreeState,
 } from './filesTreeModel';
@@ -216,6 +217,12 @@ export class FilesList {
     }
     this.sel = pruneSelection(this.sel, listedKeys(this.state(), this.view));
     this.render();
+  }
+
+  /** Hides the size or modified date on every row, which CSS does, so no repaint is needed. */
+  setHiddenColumns(hidden: readonly FilesColumn[]): void {
+    this.el.classList.toggle('files-hide-size', hidden.includes('size'));
+    this.el.classList.toggle('files-hide-modified', hidden.includes('modified'));
   }
 
   /** Reorders the rows; the selection and filter stay. */

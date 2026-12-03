@@ -82,7 +82,7 @@ describe('restoredSpec', () => {
     expect(restoredSpec(pane, opts, loaders())).toMatchObject({ kind: 'database', database: 'other', treeCollapsed: true });
   });
 
-  it('defaults a Files pane to not expanded, in the Folder view', () => {
+  it('defaults a Files pane to not expanded, in the Folder view, showing every column', () => {
     const spec = restoredSpec(
       { key: 'v1', collapsed: false, kind: 'files', folder: 'C:\\r\\src', selected: null, root: 'C:\\r' },
       { loadScratch: true, loadScrollback: true },
@@ -96,6 +96,7 @@ describe('restoredSpec', () => {
       expanded: false,
       sort: undefined,
       view: 'folder',
+      hiddenColumns: [],
       openFolders: undefined,
     });
   });

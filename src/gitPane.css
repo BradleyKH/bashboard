@@ -121,6 +121,16 @@
   min-height: 0;
 }
 
+/* Until a file or commit is selected the lists take the whole width. */
+.git-main.no-preview .git-left {
+  flex: 1 1 auto;
+}
+
+.git-main.no-preview .git-divider,
+.git-main.no-preview .git-right {
+  display: none;
+}
+
 .git-branch {
   flex: none;
   display: flex;

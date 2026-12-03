@@ -130,6 +130,16 @@
   min-height: 0;
 }
 
+/* Until a result is selected the results take the whole width. */
+.search-split.no-preview .search-left {
+  flex: 1 1 auto;
+}
+
+.search-split.no-preview .search-divider,
+.search-split.no-preview .search-right {
+  display: none;
+}
+
 .search-results {
   flex: 1 1 auto;
   min-height: 0;

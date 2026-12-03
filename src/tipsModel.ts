@@ -189,7 +189,7 @@ export const TIPS: readonly Tip[] = [
   },
   {
     id: 'files-move',
-    text: 'Drag files onto a folder row in a Files pane to move them there, such as a finished plan into done/. The Tree button shows the folders as an expandable tree.',
+    text: 'Drag files onto a folder row in a Files pane to move them there, such as a finished plan into done/. Options > Tree view shows the folders as an expandable tree.',
   },
   {
     id: 'find',

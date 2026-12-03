@@ -21,6 +21,8 @@ export interface MoveTarget {
 /** Each item reports the entries it acts on; the menu holds no app state. */
 export interface FileRowMenuHandlers<T extends FileEntry = FileEntry> {
   openTerminalHere: (entry: T) => void;
+  /** Opens a folder row in the OS file manager. */
+  openInExplorer: (entry: T) => void;
   searchHere: (entry: T) => void;
   openInEditor: (entry: T) => void;
   /** Absent where the Local Browser is unavailable; the item is then left out. */
@@ -62,6 +64,7 @@ export function fileRowMenuItems<T extends FileEntry>(
     if (entry.isDir) {
       out.push(
         item('Open terminal here', () => handlers.openTerminalHere(entry)),
+        item(openInFileManagerLabel(), () => handlers.openInExplorer(entry)),
         item('Search in this folder', () => handlers.searchHere(entry)),
       );
     }
@@ -119,11 +122,11 @@ export interface FolderMenuHandlers {
   paste: () => void;
   /** Pins the current folder, or unpins it when pinned, as the breadcrumb's pin button does. */
   togglePin: () => void;
-  /** Switches between the Folder and Tree views, as the breadcrumb's Tree button does. */
+  /** Switches between the Folder and Tree views, as the breadcrumb's Options menu does. */
   toggleTree: () => void;
 }
 
-/** The Tree view toggle that ends the folder menu and a row's right-click menu. */
+/** The Tree view toggle in the breadcrumb's Options menu, also ending the folder menu and a row's right-click menu. */
 export function treeViewItem(tree: boolean, toggle: () => void): MenuEntry {
   return item('Tree view', toggle, { checked: tree });
 }

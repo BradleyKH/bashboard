@@ -308,7 +308,7 @@ export class GitPane implements PaneView {
     head.className = 'git-head';
     head.append(this.tabStrip.el, this.branch.el);
     this.main = document.createElement('div');
-    this.main.className = 'git-main';
+    this.main.className = 'git-main no-preview';
     this.main.append(this.left, this.divider, this.right);
     this.body.append(head, this.main, this.branchesView.el, this.notice);
     this.body.classList.toggle('tab-branches', this.tab === 'branches');
@@ -704,6 +704,7 @@ export class GitPane implements PaneView {
     this.changesList.select(null);
     this.logList.select(null);
     this.diffView.clear();
+    this.main.classList.add('no-preview');
     this.updateUndo();
   }
 
@@ -765,6 +766,7 @@ export class GitPane implements PaneView {
   /** `path` is the selected file, which names the language of a diff text with no file header. */
   private async fetchDiff(run: () => Promise<GitDiff>, scrollTop: boolean, path?: string): Promise<void> {
     const gen = ++this.diffGen;
+    this.main.classList.remove('no-preview');
     const scroll = this.diffView.el.querySelector<HTMLElement>('.git-diff-body');
     const keep = scrollTop ? 0 : (scroll?.scrollTop ?? 0);
     try {

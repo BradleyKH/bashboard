@@ -12,6 +12,8 @@ import {
   type FilesSortKey,
   type History,
 } from './filesModel';
+import type { FilesColumn } from './filesTreeModel';
+import { treeViewItem } from './fileRowMenu';
 import { filledPinIcon } from './pinIcon';
 import { ZoomButtons } from './zoomButtons';
 
@@ -21,8 +23,10 @@ export interface FilesBreadcrumbOptions {
   onNavigate: (folder: string) => void;
   /** A key was picked from the sort button's menu. */
   onSort: (key: FilesSortKey) => void;
-  /** The Tree button: switch between the Folder and Tree views. */
+  /** The Options menu's Tree view item: switch between the Folder and Tree views. */
   onToggleView: () => void;
+  /** The Options menu's File size and Last modified items: show or hide that row detail. */
+  onToggleColumn: (column: FilesColumn) => void;
   /** The list's starting zoom level. */
   zoom: number;
   /** Applies the list's zoom level. */
@@ -41,12 +45,14 @@ export interface FilesBreadcrumbState {
   history: History;
   pinned: boolean;
   sort: FilesSort;
-  /** The Tree view shows, which lights the Tree button. */
+  /** The Tree view shows, which checks Tree view in the Options menu. */
   tree: boolean;
+  /** Row details the list hides, unchecked in the Options menu. */
+  hiddenColumns: readonly FilesColumn[];
 }
 
 /**
- * Back and forward buttons, the path from the repo root, the Tree button, the sort button, the
+ * Back and forward buttons, the path from the repo root, the Options button, the sort button, the
  * list's zoom buttons, and the pin button.
  */
 export class FilesBreadcrumb {
@@ -54,10 +60,12 @@ export class FilesBreadcrumb {
   private readonly backBtn: HTMLButtonElement;
   private readonly forwardBtn: HTMLButtonElement;
   private readonly trail: HTMLElement;
-  private readonly treeBtn: HTMLButtonElement;
+  private readonly optionsBtn: HTMLButtonElement;
   private readonly sortBtn: HTMLButtonElement;
   private readonly pinBtn: HTMLButtonElement;
   private sort: FilesSort = DEFAULT_FILES_SORT;
+  private tree = false;
+  private hiddenColumns: readonly FilesColumn[] = [];
 
   constructor(private readonly opts: FilesBreadcrumbOptions) {
     this.el = document.createElement('div');
@@ -66,15 +74,15 @@ export class FilesBreadcrumb {
     this.forwardBtn = this.button('›', 'Forward', opts.onForward);
     this.trail = document.createElement('div');
     this.trail.className = 'files-crumb-trail';
-    this.treeBtn = this.button('Tree', 'Show as a tree', opts.onToggleView);
-    this.treeBtn.classList.add('files-crumb-tree');
+    this.optionsBtn = this.button('Options', 'View options', () => this.toggleOptionsMenu());
+    this.optionsBtn.classList.add('files-crumb-options');
     this.sortBtn = this.button('', 'Sort', () => this.toggleSortMenu());
     this.sortBtn.classList.add('files-crumb-sort');
     const zoom = new ZoomButtons('files-crumb-btn', 'filesList', opts.zoom, opts.onZoom, opts.zoomWheelTarget);
     this.pinBtn = this.button('', 'Pin this folder', opts.onTogglePin);
     this.pinBtn.classList.add('files-crumb-pin');
     this.pinBtn.append(filledPinIcon());
-    this.el.append(this.backBtn, this.forwardBtn, this.trail, this.treeBtn, this.sortBtn, zoom.el, this.pinBtn);
+    this.el.append(this.backBtn, this.forwardBtn, this.trail, this.optionsBtn, this.sortBtn, zoom.el, this.pinBtn);
     attachContextMenu(this.el, () => ({ entries: opts.folderMenu() }));
   }
 
@@ -83,9 +91,8 @@ export class FilesBreadcrumb {
     this.forwardBtn.disabled = !canForward(state.history);
     this.pinBtn.title = state.pinned ? 'Unpin this folder' : 'Pin this folder';
     this.pinBtn.classList.toggle('on', state.pinned);
-    this.treeBtn.classList.toggle('on', state.tree);
-    this.treeBtn.title = state.tree ? 'Show one folder at a time' : 'Show as a tree';
-    this.treeBtn.setAttribute('aria-pressed', String(state.tree));
+    this.tree = state.tree;
+    this.hiddenColumns = state.hiddenColumns;
     this.sort = state.sort;
     this.sortBtn.textContent = sortLabel(state.sort);
 
@@ -109,6 +116,21 @@ export class FilesBreadcrumb {
       this.trail.append(seg);
     });
     this.trail.scrollLeft = this.trail.scrollWidth;
+  }
+
+  private toggleOptionsMenu(): void {
+    if (isContextMenuOpenFor(this.optionsBtn)) {
+      closeContextMenu();
+      return;
+    }
+    const column = (label: string, c: FilesColumn): MenuEntry =>
+      item(label, () => this.opts.onToggleColumn(c), { checked: !this.hiddenColumns.includes(c) });
+    const entries = [
+      treeViewItem(this.tree, this.opts.onToggleView),
+      column('File size', 'size'),
+      column('Last modified', 'modified'),
+    ];
+    openContextMenu(entries, { anchorEl: this.optionsBtn, align: 'right' });
   }
 
   /** Picking the active key flips its direction, so the menu shows that key's current arrow. */

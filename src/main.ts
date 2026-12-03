@@ -46,7 +46,7 @@ import { loadSessions } from './sessions';
 import { loadTextWrap, onTextWrapChange, textWrapSnapshot } from './textWrapStore';
 import { loadTextZoom, onTextZoomChange, textZoomSnapshot } from './textZoomStore';
 import { filesSortsSnapshot, loadFilesSorts, onFilesSortChange } from './filesSortStore';
-import { filesView, loadFilesView, onFilesViewChange } from './filesViewStore';
+import { filesHiddenColumns, filesView, loadFilesHiddenColumns, loadFilesView, onFilesViewChange } from './filesViewStore';
 import { showToast } from './toast';
 import { setTerminalEditorHost } from './editors';
 import { TabStrip } from './tabStrip';
@@ -533,6 +533,7 @@ const saver = new DebouncedSaver(
     textZoom: textZoomSnapshot(),
     textWrap: textWrapSnapshot(),
     filesView: filesView() === 'folder' ? ('folder' as const) : undefined,
+    filesHiddenColumns: filesHiddenColumns().length > 0 ? [...filesHiddenColumns()] : undefined,
     filesSorts: filesSortsSnapshot(),
     needsYouHides: needsYouStore.hides(),
   }),
@@ -612,6 +613,7 @@ try {
   if (saved?.textZoom) loadTextZoom(saved.textZoom);
   if (saved?.textWrap) loadTextWrap(saved.textWrap);
   if (saved?.filesView) loadFilesView(saved.filesView);
+  if (saved?.filesHiddenColumns) loadFilesHiddenColumns(saved.filesHiddenColumns);
   if (saved?.filesSorts) loadFilesSorts(saved.filesSorts);
   if (payload.settings.restore.enabled && saved && saved.tabs.length > 0) {
     workspace.restore(saved, {

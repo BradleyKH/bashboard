@@ -221,8 +221,17 @@ saves its own sort (4.11), and a new pane starts at the sort last picked in any 
 folder (`filesSorts` in workspace.json, section 7, `filesSortStore.ts`), Modified, newest first,
 for a folder never sorted.
 
-**Tree view** (`filesTreeModel.ts`). The breadcrumb's Tree button, left of the sort button and
-lit while the tree shows, switches the list between the Folder and Tree views, as does the
+**Options.** A button in the breadcrumb, left of the sort button, opens a menu of three checked
+items: Tree view (below), File size, and Last modified. Every row shows its file's size and
+modified date, a folder's left blank, and a narrow list drops the date and then the size to keep
+room for the name; unchecking File size or Last modified hides that detail on every row (the
+`files-hide-size` and `files-hide-modified` classes on the list). Each pane saves its hidden
+details (`hiddenColumns`, 4.11), a pane saved without them showing both, and a new pane starts
+with those last hidden in any pane (`filesHiddenColumns` in workspace.json, section 7,
+`filesViewStore.ts`).
+
+**Tree view** (`filesTreeModel.ts`). The Options menu's Tree view item, checked while the tree
+shows, switches the list between the Folder and Tree views, as does the
 `toggleFilesView` action (no default key, in the command palette) on the focused Files pane. Each
 pane saves its view and its expanded folders (4.11), and a new pane starts in the view last
 picked in any pane (`filesView` in workspace.json, section 7), the Tree view until one is
@@ -259,7 +268,9 @@ previewed; switching to the tree keeps the folder shown as its top.
 **Title strip buttons.** After the folder's name, the title strip (4.4) carries the pin picker
 (Pins, below), Open in the OS file manager (File Explorer, Finder, or File Manager;
 `openInFileManagerLabel` in `platform.ts`), Search in this folder (described below), and Open
-terminal here, all for the current folder.
+terminal here, all for the current folder. In the Tree view the file manager button opens the
+selected folder, or the selected file's parent, and the current folder only when nothing is
+selected.
 
 The preview depends on the file:
 
@@ -389,6 +400,7 @@ Delete.
 
 - Open terminal here (folders only): a new terminal of the default profile in that folder, as a
   split of the Files pane.
+- Open in the OS file manager (folders only), labeled as the folder menu's item is.
 - Search in this folder (folders only): as the title strip's button (described below).
 - Open in editor.
 - Open in Local Browser (a single selected `.html` or `.htm` file, Windows only): a Local Browser
@@ -411,7 +423,7 @@ Delete.
 - Delete: as the Delete key, below.
 
 A right-click menu (not the menu button's) ends with Tree view after a separator: a check item,
-checked while the Tree view shows, that switches views as the Tree button does (`treeViewItem`).
+checked while the Tree view shows, that switches views as the Options menu's does (`treeViewItem`).
 
 The title strip's Search in this folder button shows the Search pane's kind icon (⌕). It opens a new Search pane (4.14) as a split of the Files pane, on the
 folder's own repo root (`repo_root`, since a Files pane opened outside any repo can browse into
@@ -493,7 +505,9 @@ Results list matching file names first, then matches grouped by file, each group
 with line numbers and the match highlighted. A footer gives the count, or says the results stop
 at the first 5,000. Up and Down move through matches.
 
-**Preview.** Selecting a result previews its file beside the list in the Files pane's preview
+**Preview.** Until a result is selected, the list fills the pane, with the preview and divider
+hidden; they hide again when a search drops the selected row, except after an edit (below).
+Selecting a result previews its file beside the list in the Files pane's preview
 (`FilePreview`, 4.12) in source mode: every text file opens in the text editor with line numbers,
 since results point at source lines. A markdown file adds a Raw / Preview button group after the
 zoom buttons (`markdownModeToggle.ts`), Preview on by default. Code and markdown files take code
