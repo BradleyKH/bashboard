@@ -301,8 +301,9 @@ including a terminal, Ctrl+G goes to the shell, so Claude Code's own Ctrl+G stil
 
 **Send** on the preview toolbar points Claude Code at the code you are looking at: select some
 lines and click it (or press Ctrl+Enter, the `send` action), and the tab's most recently focused
-terminal gets the file and lines, such as `src/workspace.ts:1301-1320`, without pressing Enter.
-Send a few in a row, then type your question. Shift+click, or Ctrl+Shift+Enter (`sendWithText`),
+terminal gets the file and lines without pressing Enter. Claude Code gets them as a mention,
+`@src/workspace.ts#L1301-1320`, which attaches just those lines when you send the prompt; other
+agents and shells get `src/workspace.ts:1301-1320`. Send a few in a row, then type your question. Shift+click, or Ctrl+Shift+Enter (`sendWithText`),
 also sends the lines' text in a fenced block below. With no selection it sends the caret's line.
 The path is relative to the terminal's repo. Rendered markdown and CSV tables have no line
 numbers, so there Send gives the file alone, and Send with text adds the selected text. Both are

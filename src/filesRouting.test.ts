@@ -232,6 +232,23 @@ describe('selectionSendText', () => {
     expect(selectionSendText(sel, root, claude)).toBe('README.md:1-3\n````md\n```sh\nls\n```\n````\n');
   });
 
+  it('makes a reference alone an @-mention for Claude Code', () => {
+    expect(selectionSendText({ path, lines: { start: 12, end: 12 }, text: null }, root, claude, true)).toBe('@src/a.ts#L12 ');
+    expect(selectionSendText({ path, lines: { start: 12, end: 30 }, text: null }, root, claude, true)).toBe('@src/a.ts#L12-30 ');
+    expect(selectionSendText({ path, lines: null, text: null }, root, claude, true)).toBe('@src/a.ts ');
+    expect(selectionSendText({ path: 'D:\\notes\\b.md', lines: { start: 1, end: 2 }, text: null }, root, claude, true)).toBe('@D:/notes/b.md#L1-2 ');
+  });
+
+  it('quotes a mention around whitespace', () => {
+    const spaced = 'C:\\r\\app\\my docs\\a.md';
+    expect(selectionSendText({ path: spaced, lines: { start: 3, end: 4 }, text: null }, root, claude, true)).toBe('@"my docs/a.md#L3-4" ');
+  });
+
+  it('keeps the reference plain when the text goes along', () => {
+    const sel = { path, lines: { start: 4, end: 4 }, text: 'x' };
+    expect(selectionSendText(sel, root, claude, true)).toBe('src/a.ts:4\n```ts\nx\n```\n');
+  });
+
   it('leaves the fence untagged for a name with no extension', () => {
     const sel = { path: 'C:\\r\\app\\Makefile', lines: { start: 1, end: 1 }, text: 'all:' };
     expect(selectionSendText(sel, root, claude)).toBe('Makefile:1\n```\nall:\n```\n');

@@ -183,6 +183,7 @@ export class Workspace {
       defaultProfile: () => this.config.settings.shell.defaultProfile,
       focusOrder: () => this.focusOrder,
       isBound: (ptyId) => this.sessions.bound(ptyId) !== null,
+      runsClaudeCode: (ptyId) => this.sessions.bound(ptyId)?.agent === 'claude',
       dispatch: (a) => this.dispatch(a),
       terminal: (id) => this.terminal(id),
       scratch: (id) => this.scratch(id),

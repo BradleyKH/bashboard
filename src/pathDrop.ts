@@ -25,6 +25,8 @@ export interface PathDropContext {
   scratch(id: string): ScratchPane | undefined;
   /** Whether an agent session is bound to the pty. */
   isBound(ptyId: number | null): boolean;
+  /** Whether the session bound to the pty is Claude Code's. */
+  runsClaudeCode(ptyId: number | null): boolean;
   defaultProfile(): string;
   focusPane(id: string): void;
   expandPane(id: string): void;
@@ -180,7 +182,7 @@ export class PathDrop {
         root = null;
       }
     }
-    const text = selectionSendText(sel, root, this.profileOf(term));
+    const text = selectionSendText(sel, root, this.profileOf(term), ctx.runsClaudeCode(term.ptyId));
     if (text === null) return unquotable('path');
     if (!this.pasteIntoTab(tab, text)) showToast('No terminal in this tab to send to');
   }

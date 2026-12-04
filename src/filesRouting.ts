@@ -172,10 +172,20 @@ export interface SentSelection {
  * and the text fenced below it. Claude Code reads the line as a prompt, so it gets the path as
  * typed; a shell gets it quoted, with the range after the closing quote, which the shell joins
  * into one word. Null as for `pathInsertText`.
+ *
+ * `mention` (the target runs Claude Code) makes a reference alone an @-mention, `@path#L12-30`,
+ * which attaches just those lines (the whole file without lines) when the prompt is sent, quoted
+ * as `@"path#L12-30"` around whitespace. Sent with its text, the reference stays plain, since a
+ * mention would attach the same lines a second time.
  */
-export function selectionSendText(sel: SentSelection, baseRoot: string | null, profile: PathProfile): string | null {
+export function selectionSendText(sel: SentSelection, baseRoot: string | null, profile: PathProfile, mention = false): string | null {
   const rel = baseRoot === null ? null : relativeWithin(baseRoot, sel.path);
   const plain = rel === null || rel === '' ? absoluteText(sel.path, profile) : backslashesFor(rel, profile);
+  if (mention && sel.text === null && !plain.includes('"')) {
+    const { lines } = sel;
+    const target = `${plain}${lines === null ? '' : lines.start === lines.end ? `#L${lines.start}` : `#L${lines.start}-${lines.end}`}`;
+    return /\s/.test(target) ? `@"${target}" ` : `@${target} `;
+  }
   const path = profile.claudeCode ? plain : quoteFor(plain, profile.shell);
   if (path === null) return null;
   const { lines } = sel;

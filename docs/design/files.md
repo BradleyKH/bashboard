@@ -759,9 +759,10 @@ uncolored. Changing the Code colors setting repaints the diff where it was scrol
 
 Send points a coding agent at code without typing its path: from a Files or Search preview it
 pastes the file and the selected lines into the tab's most recently focused terminal, as a
-scratch pad's Send does (4.15), without Enter. By default the paste is a reference alone, such as
-`src/workspace.ts:1301-1320`, since the agent reads the file itself and sees the lines in their
-context; several references can be sent in a row before typing the question. The Git pane has
+scratch pad's Send does (4.15), without Enter. By default the paste is a reference alone: for
+Claude Code an @-mention such as `@src/workspace.ts#L1301-1320`, which attaches those lines when
+the prompt is sent, and for any other target `src/workspace.ts:1301-1320`, which the agent reads
+itself. Several references can be sent in a row before typing the question. The Git pane has
 no Send, since a diff's lines carry two sets of numbers.
 
 **Where.** Every text preview's toolbar has a Send button after Find. A click sends the
@@ -784,10 +785,19 @@ not match the file on disk, so the text goes along even for a plain Send.
 **Format.** The path is relative to the target terminal's repo, absolute outside it or when that
 terminal's repo cannot be found; when the terminal's folder is unknown (no shell integration,
 4.4), it is relative to the source pane's root instead. Slashes follow the target as for Insert
-path (4.12). A single line gives `path:12`, a range `path:12-30`, and the reference ends in a
-space. Claude Code reads the line as a prompt, so it gets the path as typed; a shell gets it
-quoted for that shell with the range after the closing quote, which the shell joins into one
-word. With text, the reference sits on its own line with the text below in a fenced block
+path (4.12). The reference ends in a space.
+
+- **Claude Code** (a Claude Code session bound to the terminal, 3.4) gets an @-mention:
+  `@path#L12` or `@path#L12-30`, or `@path` without lines, which attaches the whole file. Claude
+  Code reads the mention when the prompt is sent, pasted or typed alike, and attaches only those
+  lines. A path with whitespace is quoted as `@"path#L12-30"`; one holding a double quote gets
+  the plain form below.
+- **Any other target** gets `path:12` or `path:12-30`. Another agent reads the line as a prompt,
+  so it gets the path as typed; a shell gets it quoted for that shell with the range after the
+  closing quote, which the shell joins into one word.
+
+With text, the reference is always the plain form, since a mention would attach the same lines
+a second time; it sits on its own line with the text below in a fenced block
 tagged with the file's extension, its fence longer than any run of backticks in the text, and a
 newline after the closing fence.
 
