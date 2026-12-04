@@ -44,11 +44,24 @@ export function textFieldMenuItems(
 
 type InputField = HTMLInputElement | HTMLTextAreaElement;
 
-const extrasByField = new WeakMap<Element, () => MenuEntry[]>();
+const extrasByField = new WeakMap<Element, (field: HTMLElement) => MenuEntry[]>();
 
-/** Adds items after the standard ones in `field`'s menu, built each time the menu opens. */
-export function setTextFieldExtras(field: InputField, provider: () => MenuEntry[]): void {
+/**
+ * Adds items after the standard ones in the menu of `field`, or of any text field inside it (an
+ * element holding editors that come and go), built each time the menu opens for the field
+ * `provider` is given.
+ */
+export function setTextFieldExtras(field: HTMLElement, provider: (field: HTMLElement) => MenuEntry[]): void {
   extrasByField.set(field, provider);
+}
+
+/** The nearest registered provider at or above `el`. */
+function extrasFor(el: HTMLElement): MenuEntry[] {
+  for (let at: Element | null = el; at; at = at.parentElement) {
+    const provider = extrasByField.get(at);
+    if (provider) return provider(el);
+  }
+  return [];
 }
 
 /**
@@ -224,7 +237,7 @@ export function installTextFieldMenu(): void {
     const field = textFieldAdapter(e.target instanceof Element ? e.target : null);
     if (!field) return;
     const state: TextFieldMenuState = { hasSelection: field.hasSelection, readOnly: field.readOnly };
-    const extras = extrasByField.get(field.element)?.() ?? [];
+    const extras = extrasFor(field.element);
     const entries = textFieldMenuItems(state, field.actions(), extras);
     e.preventDefault();
     if (isKeyboardContextMenuEvent(e)) {

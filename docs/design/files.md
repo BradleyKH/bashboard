@@ -336,6 +336,12 @@ choice holds while browsing the pane and is saved to `textWrap.filePreview` in w
 state a new Files pane starts in; other open panes keep their own. The Search preview (4.14) and
 the Git diff (4.13) have the same toggle under their own `textWrap` keys.
 
+**Scroll memory.** A preview remembers where each file it showed was scrolled, for its 50 most
+recent files, for as long as the pane is open: showing a file again (another file in between, the
+file list and back, a reload after a change on disk) resumes at that spot, unless the request
+names a line, as a search match or a Go to line does, or a heading, as a markdown link does.
+The Search pane's preview does the same. A tab switch keeps the spot as well (4.2).
+
 **Expand.** The Expand preview button, first in the preview toolbar, fills the pane with the
 preview on every preview but the binary notice (markdown, CSV, images, plain text, and code);
 a binary or too-large file has no button. Its icon is a side panel with a left-pointing arrow, kept
@@ -435,7 +441,8 @@ the OS file manager, Search in this folder, Paste (into the current folder), Cop
 
 A right-click in the preview outside the text editor offers Copy (with text selected), Find
 (disabled when the preview has no find bar), Open in editor, and Copy path, for the previewed
-file; with no file previewed there is no menu. The text editor has the text field menu (4.4).
+file; with no file previewed there is no menu. The text editor has the text field menu (4.4),
+with Send reference and Send with text (4.35) after a separator.
 
 Rows, files and folders alike, drag their paths onto a terminal or scratch pad (4.4), or a SQLite
 file onto a Database pane (4.33). Dragging
@@ -537,7 +544,7 @@ on a group header or file name row, with no line. Match rows, file group headers
 rows drag the file's path, with no line number, onto a terminal or scratch pad (4.4).
 
 A right-click on a match row offers Open in editor and Show in Files, then Copy path and Insert
-path after a separator. A file group header has the same menu with Collapse or Expand after
+path after a separator, then Send reference and Send with text (4.35) after another. A file group header has the same menu with Collapse or Expand after
 another separator; a file name row has it without the collapse item. Copy path and Insert path
 use the file's path with no line number.
 
@@ -547,7 +554,7 @@ A scratch pad is an untitled text area, like a new tab in Notepad++, in the term
 title is its first non-empty line, shortened, or "Scratch". It saves to `scratch/<id>.txt` (3.7)
 half a second after typing stops and comes back on restore.
 
-- **Send** (Ctrl+Enter) pastes the whole text into the tab's most recently focused terminal as a
+- **Send** (Ctrl+Enter, the `send` action) pastes the whole text into the tab's most recently focused terminal as a
   bracketed paste without Enter, so a prompt can be drafted here and reviewed before sending,
   then focuses that terminal. It is disabled while the tab has no terminal.
 - **Copy** copies the whole text. **Clear** empties it.
@@ -747,3 +754,41 @@ and every few hundred rows, so a large diff appears at once and fills in. A row'
 space prefix, any text no token covers, and its added or removed tint stay as they are; only
 tokens take role colors. Header lines, hunk lines (`@@`), and `\ No newline` markers stay
 uncolored. Changing the Code colors setting repaints the diff where it was scrolled.
+
+## 4.35 Send from a preview (`FilePreview.send`, `selectionSendText` in `filesRouting.ts`)
+
+Send points a coding agent at code without typing its path: from a Files or Search preview it
+pastes the file and the selected lines into the tab's most recently focused terminal, as a
+scratch pad's Send does (4.15), without Enter. By default the paste is a reference alone, such as
+`src/workspace.ts:1301-1320`, since the agent reads the file itself and sees the lines in their
+context; several references can be sent in a row before typing the question. The Git pane has
+no Send, since a diff's lines carry two sets of numbers.
+
+**Where.** Every text preview's toolbar has a Send button after Find. A click sends the
+reference and a Shift+click sends it with the text. The keys are the `send` action (Ctrl+Enter,
+Cmd+Enter on macOS) and the `sendWithText` action (Ctrl+Shift+Enter, Cmd+Option+Enter), with
+focus in the preview; `send` is also the scratch pad's Send key, so rebinding it moves both.
+The text editor's right-click menu adds Send reference and Send with text after a separator. In
+a Search pane, the keys on the results list, and the two items on a match row's menu, send that
+match's file and line, its text being the matched line. Anywhere else both keys reach the
+shell, so Ctrl+Enter in a terminal is unchanged.
+
+**What is sent.** In the text editor (code, plain text, and markdown or CSV in Edit) the lines
+are those the selection touches, or the caret's line with no selection; a selection ending at
+the start of a line leaves that line out, as a drag down the gutter makes one. The text is
+those lines whole, not just the selected part, so it matches the numbers. Rendered markdown
+and a CSV table have no line numbers: there Send gives the path alone, and Send with text adds
+the selected text. Pending edits are saved first. If they cannot be saved, the numbers would
+not match the file on disk, so the text goes along even for a plain Send.
+
+**Format.** The path is relative to the target terminal's repo, absolute outside it or when that
+terminal's repo cannot be found; when the terminal's folder is unknown (no shell integration,
+4.4), it is relative to the source pane's root instead. Slashes follow the target as for Insert
+path (4.12). A single line gives `path:12`, a range `path:12-30`, and the reference ends in a
+space. Claude Code reads the line as a prompt, so it gets the path as typed; a shell gets it
+quoted for that shell with the range after the closing quote, which the shell joins into one
+word. With text, the reference sits on its own line with the text below in a fenced block
+tagged with the file's extension, its fence longer than any run of backticks in the text, and a
+newline after the closing fence.
+
+With no terminal in the tab, Send shows a toast and sends nothing.

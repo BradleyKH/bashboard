@@ -17,6 +17,8 @@
   { "keys": "alt+shift+down", "action": "resizePane", "direction": "down" },
   { "keys": "ctrl+shift+f", "action": "find" },
   { "keys": "ctrl+g", "action": "goToLine" },
+  { "keys": "ctrl+enter", "action": "send" },
+  { "keys": "ctrl+shift+enter", "action": "sendWithText" },
   { "keys": "ctrl+c", "action": "copy" },
   { "keys": "ctrl+shift+c", "action": "copy" },
   { "keys": "ctrl+v", "action": "paste" },

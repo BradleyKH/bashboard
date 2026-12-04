@@ -53,7 +53,7 @@ export const PALETTE_COMMANDS: readonly { command: PaletteCommand; label: string
 ];
 
 /** Actions that act on terminal or preview text, or need a number; tabs are items of their own. */
-export const EXCLUDED_ACTIONS: readonly string[] = ['copy', 'paste', 'sendInput', 'goToLine', 'switchToTab', 'openPalette'];
+export const EXCLUDED_ACTIONS: readonly string[] = ['copy', 'paste', 'sendInput', 'goToLine', 'send', 'sendWithText', 'switchToTab', 'openPalette'];
 
 const DIRECTIONS: readonly Direction[] = ['left', 'right', 'up', 'down'];
 

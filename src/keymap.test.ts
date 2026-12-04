@@ -258,7 +258,7 @@ describe('lookup', () => {
   const { keymap } = buildKeymap(DEFAULT_KEYBINDINGS);
 
   it('matches modifiers exactly', () => {
-    expect(lookup(keymap, ev({ key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true }))).toBeNull();
+    expect(lookup(keymap, ev({ key: 'Enter', code: 'Enter', ctrlKey: true, altKey: true }))).toBeNull();
     expect(lookup(keymap, ev({ key: 'Enter', code: 'Enter' }))).toBeNull();
     expect(lookup(keymap, ev({ key: 'c', code: 'KeyC', ctrlKey: true, altKey: true }))).toBeNull();
   });

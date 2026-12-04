@@ -84,6 +84,11 @@ export class MarkdownView {
     return this.editor !== null;
   }
 
+  /** The text editor while it is showing, else null. */
+  get textEditor(): TextEditor | null {
+    return this.editor;
+  }
+
   focus(): void {
     if (this.editor) this.editor.focus();
     else this.body.focus();

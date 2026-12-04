@@ -7,6 +7,7 @@ import { openInEditor } from './editors';
 import { samePath } from './favorites';
 import { FilePreview } from './filePreview';
 import { filePreviewMenuItems } from './fileRowMenu';
+import type { SentSelection } from './filesRouting';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
 import { toFontFamily } from './pane';
@@ -49,6 +50,11 @@ export interface SearchPaneOptions {
   onPathDragStart?: (paths: string[], e: PointerEvent) => void;
   /** Insert path on a row: the entry's absolute path and this pane's root, to make it relative to. */
   onInsertPath: (absolute: string, baseRoot: string) => void;
+  /**
+   * Send (docs/design/files.md section 4.35) from the preview or a match row; `baseRoot` is this
+   * pane's root, for when the target terminal's folder is unknown.
+   */
+  onSend: (sel: SentSelection, baseRoot: string) => void;
   /** Show in Files on a row: the file's absolute path and this pane's root. */
   onShowInFiles: (absolute: string, root: string) => void;
   /** The preview's editor closed with edits it could not save; the workspace keeps them. */
@@ -189,6 +195,7 @@ export class SearchPane implements PaneView {
       onSaved: () => (this.editedSinceRun = true),
       onSaveFailed: (failed) => this.host.classList.toggle('save-failed', failed),
       onUnsavedEdits: (path, text) => this.opts.onUnsavedEdits?.(path, text),
+      onSend: (sel) => this.opts.onSend(sel, this.rootPath),
     });
     this.split.append(this.left, this.divider, right);
 
@@ -426,6 +433,7 @@ export class SearchPane implements PaneView {
       copyPath: (path: string) => copyPath(absolutePath(this.rootPath, path)),
       insertPath: (path: string) => this.opts.onInsertPath(absolutePath(this.rootPath, path), this.rootPath),
       toggle: (path: string) => this.toggle(path),
+      send: (item: Extract<SearchItem, { kind: 'match' }>, withText: boolean) => this.sendMatch(item, withText),
     };
     if (target.kind === 'group') return searchGroupMenuItems(target.path, target.collapsed, handlers);
     const { item } = target;
@@ -446,6 +454,21 @@ export class SearchPane implements PaneView {
     const at = this.selectedKey === null ? -1 : items.findIndex((i) => itemKey(i) === this.selectedKey);
     const next = stepSelection(items, at < 0 ? null : at, delta);
     if (next !== null) this.select(items[next]);
+  }
+
+  /** Send from a match row: its file and line, with the line's text when `withText`. */
+  private sendMatch(item: Extract<SearchItem, { kind: 'match' }>, withText: boolean): void {
+    const { line, text } = item.match;
+    this.opts.onSend({ path: absolutePath(this.rootPath, item.path), lines: { start: line, end: line }, text: withText ? text : null }, this.rootPath);
+  }
+
+  /** Send from the list: the selected match, if the selection is one; false otherwise. */
+  private sendSelected(withText: boolean): boolean {
+    if (this.selectedKey === null) return false;
+    const item = flatten(this.viewState()).find((i) => itemKey(i) === this.selectedKey);
+    if (item?.kind !== 'match') return false;
+    this.sendMatch(item, withText);
+    return true;
   }
 
   private open(item: SearchItem): void {
@@ -494,6 +517,16 @@ export class SearchPane implements PaneView {
       e.preventDefault();
       e.stopPropagation();
       return;
+    }
+    if (action?.type === 'send' || action?.type === 'sendWithText') {
+      const withText = action.type === 'sendWithText';
+      const inList = this.results.el.contains(e.target as Node);
+      if ((inPreview && this.preview.canSend) || (inList && this.sendSelected(withText))) {
+        if (inPreview) void this.preview.send(withText);
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
     }
     // Esc in the preview goes back to the results; an open find bar takes it first.
     if (inPreview && e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.isComposing) {

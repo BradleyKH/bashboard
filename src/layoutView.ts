@@ -1,4 +1,5 @@
 import { DIVIDER_PX, type Layout, type Path, type Split } from './layout';
+import { captureScroll, restoreScroll, type ScrollSnapshot } from './scrollMemory';
 
 export type LayoutViewHooks = {
   onRatioChange(path: Path, ratio: number): void;
@@ -15,6 +16,10 @@ const canMove = typeof Element !== 'undefined' && 'moveBefore' in Element.protot
 export class LayoutView {
   /** Holds keep-alive hosts while they are off screen, so their documents stay loaded. */
   private park: HTMLElement | null = null;
+  /** The hosts the last render put on screen. */
+  private shown = new Set<HTMLElement>();
+  /** Scroll positions of hosts taken off screen, put back when they return. */
+  private readonly scrolls = new WeakMap<HTMLElement, ScrollSnapshot>();
 
   constructor(
     private readonly root: HTMLElement,
@@ -24,27 +29,56 @@ export class LayoutView {
   render(tree: Layout, hosts: Map<string, HTMLElement>, focusedId: string): void {
     for (const [id, host] of hosts) host.classList.toggle('focused', id === focusedId);
     const live = new Set(hosts.values());
-    // A plain append detaches and reattaches a node, which reloads an iframe inside it, so a
-    // keep-alive host only ever moves with moveBefore and waits in the park between renders.
     const slots = new Map<HTMLElement, HTMLElement>();
-    if (canMove) {
-      for (const host of this.root.querySelectorAll<HTMLElement>(`[${KEEP_ALIVE_ATTR}]`)) this.keep(host);
-    }
+    const placed = new Set<HTMLElement>();
     // Hosts are re-parented, never recreated, so xterm and its canvas survive a rebuild.
     // Hosts missing from the tree are dropped with the old containers.
-    this.root.replaceChildren(this.build(tree, hosts, [], slots));
-    for (const [slot, host] of slots) {
-      host.style.flex = slot.style.flex;
-      slot.parentElement!.moveBefore(host, slot);
-      slot.remove();
+    const built = this.build(tree, hosts, [], slots, placed);
+    for (const host of this.shown) if (!placed.has(host)) this.saveScroll(host);
+    if (canMove) {
+      // A plain append detaches and reattaches a node, which reloads an iframe inside it and
+      // resets every scroll position in it, so the new tree goes in beside the old one and each
+      // host on screen moves into it with moveBefore. A keep-alive host left out of the tree
+      // waits in the park.
+      const old = [...this.root.children];
+      this.root.append(built);
+      for (const [slot, host] of slots) {
+        host.style.flex = slot.style.flex;
+        slot.parentElement!.moveBefore(host, slot);
+        slot.remove();
+      }
+      // A tab of one pane has its host as the root's child, which may have just moved.
+      const moved = new Set(slots.values());
+      for (const el of old) {
+        if (moved.has(el as HTMLElement)) continue;
+        for (const host of el.querySelectorAll<HTMLElement>(`[${KEEP_ALIVE_ATTR}]`)) this.keep(host);
+        if (el.hasAttribute(KEEP_ALIVE_ATTR)) this.keep(el as HTMLElement);
+        else el.remove();
+      }
+    } else {
+      this.root.replaceChildren(built);
     }
     const only = this.root.firstElementChild as HTMLElement | null;
     if (only) only.style.flex = '1 1 0';
     for (const host of [...(this.park?.children ?? [])]) if (!live.has(host as HTMLElement)) host.remove();
+    for (const host of placed) {
+      const snapshot = this.scrolls.get(host);
+      if (!snapshot) continue;
+      this.scrolls.delete(host);
+      restoreScroll(snapshot);
+    }
+    this.shown = placed;
+  }
+
+  /** Remembers a host's scroll positions as it leaves the screen, since detaching resets them. */
+  private saveScroll(host: HTMLElement): void {
+    if (host.isConnected) this.scrolls.set(host, captureScroll(host));
   }
 
   /** Empties the view, parking keep-alive hosts rather than dropping them. */
   clear(): void {
+    for (const host of this.shown) this.saveScroll(host);
+    this.shown = new Set();
     if (canMove) for (const host of this.root.querySelectorAll<HTMLElement>(`[${KEEP_ALIVE_ATTR}]`)) this.keep(host);
     this.root.replaceChildren();
   }
@@ -65,19 +99,26 @@ export class LayoutView {
     else this.park.append(host);
   }
 
-  private build(node: Layout, hosts: Map<string, HTMLElement>, path: Path, slots: Map<HTMLElement, HTMLElement>): HTMLElement {
+  private build(
+    node: Layout,
+    hosts: Map<string, HTMLElement>,
+    path: Path,
+    slots: Map<HTMLElement, HTMLElement>,
+    placed: Set<HTMLElement>,
+  ): HTMLElement {
     if (node.kind === 'pane') {
       const host = hosts.get(node.paneId);
       if (!host) throw new Error(`no host for pane ${node.paneId}`);
-      if (!canMove || !host.isConnected || !host.hasAttribute(KEEP_ALIVE_ATTR)) return host;
+      placed.add(host);
+      if (!canMove || !host.isConnected) return host;
       const slot = document.createElement('div');
       slots.set(slot, host);
       return slot;
     }
     const el = document.createElement('div');
     el.className = `split ${node.dir}`;
-    const a = this.build(node.a, hosts, [...path, 'a'], slots);
-    const b = this.build(node.b, hosts, [...path, 'b'], slots);
+    const a = this.build(node.a, hosts, [...path, 'a'], slots, placed);
+    const b = this.build(node.b, hosts, [...path, 'b'], slots, placed);
     this.setBasis(a, node.ratio);
     b.style.flex = '1 1 0';
     el.append(a, this.makeDivider(node, path, el), b);
@@ -89,7 +130,7 @@ export class LayoutView {
   }
 
   private makeDivider(node: Split, path: Path, container: HTMLElement): HTMLElement {
-    // Read at drag time: a keep-alive host replaces its slot after the divider is made.
+    // Read at drag time: a host on screen replaces its slot after the divider is made.
     const a = (): HTMLElement => container.firstElementChild as HTMLElement;
     const div = document.createElement('div');
     div.className = `divider ${node.dir}`;

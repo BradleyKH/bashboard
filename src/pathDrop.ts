@@ -3,7 +3,7 @@ import { isSqliteFile } from './databaseDiscovery';
 import { DatabasePane } from './databasePane';
 import { samePath } from './favorites';
 import { FilesPane } from './filesPane';
-import { nameInsertText, pathInsertText, pathProfileFor, type PathProfile } from './filesRouting';
+import { nameInsertText, pathInsertText, pathProfileFor, selectionSendText, type PathProfile, type SentSelection } from './filesRouting';
 import { recentTerminal } from './focusHistory';
 import { TerminalPane } from './pane';
 import { PathDragLayer, sameDropTarget, type PathDrag, type PathDropTarget } from './pathDragLayer';
@@ -156,6 +156,33 @@ export class PathDrop {
     term.pasteText(text);
     if (ctx.store.isCollapsed(targetId)) ctx.expandPane(targetId);
     else ctx.focusPane(targetId);
+  }
+
+  /**
+   * Send from a Files or Search preview (docs/design/files.md section 4.35): the file and lines
+   * into the tab's most recently focused terminal, the path relative to that terminal's repo, or
+   * to `baseRoot` (the source pane's root) when the terminal's folder is unknown.
+   */
+  async sendSelectionIntoTab(paneId: string, sel: SentSelection, baseRoot: string): Promise<void> {
+    const { ctx } = this;
+    const tab = ctx.store.tabOf(paneId);
+    const targetId = tab ? this.recentTerminalIn(tab) : null;
+    const term = targetId ? ctx.terminal(targetId) : undefined;
+    if (!tab || !term) {
+      showToast('No terminal in this tab to send to');
+      return;
+    }
+    let root: string | null = baseRoot;
+    if (term.folder) {
+      try {
+        root = (await repoRoot(term.folder)).root;
+      } catch {
+        root = null;
+      }
+    }
+    const text = selectionSendText(sel, root, this.profileOf(term));
+    if (text === null) return unquotable('path');
+    if (!this.pasteIntoTab(tab, text)) showToast('No terminal in this tab to send to');
   }
 
   /**

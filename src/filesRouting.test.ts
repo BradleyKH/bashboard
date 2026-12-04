@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { insertPathText, nameInsertText, pathInsertText, pathProfileFor, pinTarget, routeFilesRequest } from './filesRouting';
+import { insertPathText, nameInsertText, pathInsertText, pathProfileFor, pinTarget, routeFilesRequest, selectionSendText } from './filesRouting';
 
 describe('routeFilesRequest', () => {
   const panes = [
@@ -194,5 +194,46 @@ describe('pathProfileFor', () => {
   it('falls back to the default profile while the spawn is unresolved', () => {
     expect(pathProfileFor(undefined, 'pwsh', false)).toEqual({ shell: 'pwsh', claudeCode: false });
     expect(pathProfileFor('cmd', 'gitBash', true)).toEqual({ shell: 'cmd', claudeCode: true });
+  });
+});
+
+describe('selectionSendText', () => {
+  const bash = { shell: 'gitBash', claudeCode: false };
+  const claude = { shell: 'gitBash', claudeCode: true };
+  const cmd = { shell: 'cmd', claudeCode: false };
+  const root = 'C:\\r\\app';
+  const path = 'C:\\r\\app\\src\\a.ts';
+
+  it('gives a relative path with a line or a range, then a space', () => {
+    expect(selectionSendText({ path, lines: { start: 12, end: 12 }, text: null }, root, bash)).toBe('src/a.ts:12 ');
+    expect(selectionSendText({ path, lines: { start: 12, end: 30 }, text: null }, root, claude)).toBe('src/a.ts:12-30 ');
+  });
+
+  it('gives the path alone without lines, absolute outside the root', () => {
+    expect(selectionSendText({ path, lines: null, text: null }, root, bash)).toBe('src/a.ts ');
+    expect(selectionSendText({ path: 'D:\\notes\\b.md', lines: { start: 1, end: 2 }, text: null }, root, bash)).toBe('D:/notes/b.md:1-2 ');
+    expect(selectionSendText({ path, lines: null, text: null }, null, bash)).toBe('C:/r/app/src/a.ts ');
+  });
+
+  it('quotes a path for a shell, with the range after the quote, and leaves it as typed for Claude Code', () => {
+    const spaced = 'C:\\r\\app\\my docs\\a.md';
+    expect(selectionSendText({ path: spaced, lines: { start: 3, end: 3 }, text: null }, root, bash)).toBe("'my docs/a.md':3 ");
+    expect(selectionSendText({ path: spaced, lines: { start: 3, end: 3 }, text: null }, root, claude)).toBe('my docs/a.md:3 ');
+    expect(selectionSendText({ path, lines: { start: 3, end: 3 }, text: null }, root, cmd)).toBe('src\\a.ts:3 ');
+  });
+
+  it('fences the text under the reference, tagged with the extension', () => {
+    const sel = { path, lines: { start: 4, end: 5 }, text: 'const a = 1;\r\nconst b = 2;\n' };
+    expect(selectionSendText(sel, root, claude)).toBe('src/a.ts:4-5\n```ts\nconst a = 1;\nconst b = 2;\n```\n');
+  });
+
+  it('lengthens the fence past any backtick run in the text', () => {
+    const sel = { path: 'C:\\r\\app\\README.md', lines: { start: 1, end: 3 }, text: '```sh\nls\n```' };
+    expect(selectionSendText(sel, root, claude)).toBe('README.md:1-3\n````md\n```sh\nls\n```\n````\n');
+  });
+
+  it('leaves the fence untagged for a name with no extension', () => {
+    const sel = { path: 'C:\\r\\app\\Makefile', lines: { start: 1, end: 1 }, text: 'all:' };
+    expect(selectionSendText(sel, root, claude)).toBe('Makefile:1\n```\nall:\n```\n');
   });
 });

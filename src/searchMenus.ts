@@ -8,6 +8,8 @@ export interface SearchMenuHandlers {
   showInFiles: (path: string) => void;
   copyPath: (path: string) => void;
   insertPath: (path: string) => void;
+  /** Send (docs/design/files.md section 4.35): the match's file and line, with its text when `withText`. */
+  send: (target: Extract<SearchItem, { kind: 'match' }>, withText: boolean) => void;
 }
 
 export interface SearchGroupMenuHandlers extends SearchMenuHandlers {
@@ -22,6 +24,9 @@ export function searchMatchMenuItems(target: Extract<SearchItem, { kind: 'match'
     separator(),
     item('Copy path', () => h.copyPath(target.path)),
     item('Insert path', () => h.insertPath(target.path)),
+    separator(),
+    item('Send reference', () => h.send(target, false)),
+    item('Send with text', () => h.send(target, true)),
   ];
 }
 

@@ -240,6 +240,11 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
     // Ctrl+G reaches the shell, where Claude Code opens the prompt in an editor.
     case 'goToLine':
       return false;
+    // Scratch pads and Files and Search previews act on these first (docs/design/files.md
+    // sections 4.15 and 4.35); unhandled, the key reaches the shell, so Ctrl+Enter still does.
+    case 'send':
+    case 'sendWithText':
+      return false;
     default: {
       // A registry action with no case above fails tsc here.
       const unhandled: never = action;

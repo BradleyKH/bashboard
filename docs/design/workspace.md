@@ -27,6 +27,14 @@ type Layout =
 
 - Rendered as nested flex containers with a 4 px divider that can be dragged; ratios clamp so
   no pane drops below 20 columns by 5 rows.
+- **Scroll positions hold.** Each pane's host is re-parented, never recreated (`layoutView.ts`).
+  A re-render builds the new containers beside the old ones and moves every host already on
+  screen with `moveBefore`, which keeps its state, so a split, close, or dock elsewhere in the
+  tab leaves file lists, previews, and diffs scrolled where they were. A host that leaves the
+  screen (a tab switch, a collapse, a zoom) is detached, which resets its scroll offsets, so its
+  scrolled elements are recorded first and restored when it returns (`scrollMemory.ts`), retried
+  for a few frames while an editor measures its content and dropped once the user scrolls.
+  Terminals are left out: xterm.js keeps its own place in a scrollback that grows while hidden.
 - **Splitting** replaces the focused leaf with a split whose first child is the original pane.
   "Auto" picks `row` when the pane is wider than it is tall (in pixels), as Windows Terminal
   does.

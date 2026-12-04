@@ -175,7 +175,7 @@ turns any pane into one. A pad's title is its first non-empty line.
 A pad saves itself about half a second after you stop typing and comes back with the workspace
 on relaunch. Its toolbar has four buttons, then a − and + pair at the right that zooms the text:
 
-- **Send** (Ctrl+Enter) pastes the pad's text into the tab's most recently focused terminal
+- **Send** (Ctrl+Enter, the `send` action) pastes the pad's text into the tab's most recently focused terminal
   without pressing Enter, so you can review it there first. It is disabled in a tab with no
   terminal.
 - **Copy** puts all of the text on the clipboard.
@@ -291,10 +291,23 @@ over either one zooms it as well. A new Files pane starts at the zoom you last c
 In a code file, the **Wrap** button before the zoom buttons wraps long lines instead of scrolling
 sideways; plain text always wraps. A new Files pane starts with the Wrap choice you last made.
 
+The preview keeps your place in each file: come back to a file you were reading, from another
+file, another tab, or a collapsed pane, and it opens where you left it.
+
 In a code file, Ctrl+G (the `goToLine` action) opens a Line field beside Find: type a line
 number, or `line:column` as compilers print it, and the editor scrolls there as you type and
 marks the line. Enter or Esc puts you back in the editor with the caret on it. Anywhere else,
 including a terminal, Ctrl+G goes to the shell, so Claude Code's own Ctrl+G still works.
+
+**Send** on the preview toolbar points Claude Code at the code you are looking at: select some
+lines and click it (or press Ctrl+Enter, the `send` action), and the tab's most recently focused
+terminal gets the file and lines, such as `src/workspace.ts:1301-1320`, without pressing Enter.
+Send a few in a row, then type your question. Shift+click, or Ctrl+Shift+Enter (`sendWithText`),
+also sends the lines' text in a fenced block below. With no selection it sends the caret's line.
+The path is relative to the terminal's repo. Rendered markdown and CSV tables have no line
+numbers, so there Send gives the file alone, and Send with text adds the selected text. Both are
+on the editor's right-click menu too. Outside a preview the keys reach the shell as before, and
+rebinding `send` changes the scratch pad's Send key as well.
 
 The Expand preview button at the left end of the preview toolbar fills the pane with the
 preview and shows the file's name in the toolbar. The same button, or Esc (a second Esc when the find bar is open),
@@ -792,7 +805,10 @@ A hovered or selected row shows two buttons: 🗀, **Show in Files**, shows the 
 the tab's Files pane for the repo (opening one if there is none), and ↗, **Open in editor**, opens it
 in your preferred editor at the line. Enter and a double click on a matching line also open it in
 your editor. A file's group header has the same two buttons, which act on the file with no line.
-Right-click a row for the same two items plus Copy path and Insert path. A file the preview cannot
+Right-click a row for the same two items plus Copy path and Insert path; a matching line's menu
+also has Send reference and Send with text, which send its file and line to the tab's terminal,
+as the preview's Send does (see [Files panes](#files-panes)). Ctrl+Enter and Ctrl+Shift+Enter on
+the results list do the same for the selected line, and in the preview they send its selection. A file the preview cannot
 show, because it is binary or over 2 MiB, shows the same notice as the Files pane, with Open with
 default app and Open in editor buttons. The − and +
 buttons above the preview, or Ctrl+wheel over it, zoom its text, and a new Search pane starts at
@@ -1808,7 +1824,8 @@ The splits and pane keys follow iTerm2.
 | Full screen | F11 | Cmd+Ctrl+F |
 | Text size | Ctrl+=, Ctrl+-, Ctrl+0 | Cmd+=, Cmd+-, Cmd+0 |
 | Save in the text editor | Ctrl+S | Cmd+S |
-| Commit, send a scratch pad, open a favorite collapsed | Ctrl+Enter | Cmd+Enter |
+| Commit, send a scratch pad or a preview's lines, open a favorite collapsed | Ctrl+Enter | Cmd+Enter |
+| Send a preview's lines with their text | Ctrl+Shift+Enter | Cmd+Option+Enter |
 | Open a link, toggle a Files row | Ctrl+click | Cmd+click |
 
 Every other Ctrl+Shift key in this guide is Cmd+Shift on macOS: Cmd+Shift+P for the palette,

@@ -5,8 +5,11 @@ import { CsvView } from './csvView';
 import { canOpenWithDefaultApp, openWithDefaultApp } from './editors';
 import { ExpandPreviewButton } from './expandPreviewButton';
 import { previewKind } from './filesModel';
+import type { SentSelection } from './filesRouting';
+import { setHintedTitle } from './keyHints';
 import { GoToLine } from './goToLine';
 import { ImageView } from './imageView';
+import { restoreScroll } from './scrollMemory';
 import type { Action, Keymap } from './keymap';
 import { MarkdownModeToggle } from './markdownModeToggle';
 import { samePath } from './markdownRender';
@@ -17,6 +20,8 @@ import { classifyReadError, fsReadText, type FileText } from './repoFiles';
 import type { Settings } from './settings';
 import { TextEditor } from './textEditor';
 import type { TextWrapKey } from './textWrapStore';
+import { setTextFieldExtras } from './textFieldMenu';
+import { item } from './contextMenuModel';
 import { textZoom, type TextZoomKey } from './textZoomStore';
 import { WrapToggle } from './wrapToggle';
 import { ZoomButtons } from './zoomButtons';
@@ -53,7 +58,15 @@ export interface FilePreviewOptions {
    * can fill the pane. Not called for `show(null)`.
    */
   onShown?: (expandable: boolean) => void;
+  /**
+   * Send (docs/design/files.md section 4.35): the file and the selected lines, for the tab's
+   * most recently focused terminal. Without it the preview has no Send button.
+   */
+  onSend?: (sel: SentSelection) => void;
 }
+
+/** How many files' scroll positions a preview keeps. */
+const SCROLL_MEMORY = 50;
 
 type Current =
   | { kind: 'markdown'; path: string; view: MarkdownView }
@@ -71,6 +84,8 @@ export class FilePreview {
   /** Code views only (plain text always wraps); kept across files, so the choice holds while browsing. */
   private readonly wrap: WrapToggle;
   private readonly expand: ExpandPreviewButton;
+  /** Kept across files; on every text preview's toolbar while `onSend` is given. */
+  private readonly sendBtn: HTMLButtonElement;
   /** The file's name, shown on the toolbar while expanded. */
   private readonly nameEl: HTMLSpanElement;
   /** Kept across files; each editor reports to it and resets it when disposed. */
@@ -86,6 +101,8 @@ export class FilePreview {
   private stale = false;
   /** A heading to scroll to once a markdown link's target file is shown. */
   private pendingAnchor: { path: string; fragment: string } | null = null;
+  /** Where each file shown in this preview was scrolled, most recent last, so returning to one resumes there. */
+  private readonly scrolls = new Map<string, { top: number; left: number }>();
 
   constructor(opts: FilePreviewOptions) {
     this.opts = opts;
@@ -109,6 +126,13 @@ export class FilePreview {
       if (c?.kind === 'code') c.view.setWrap(wrap);
     });
     this.expand = new ExpandPreviewButton(() => this.opts.onToggleExpand?.());
+    this.sendBtn = document.createElement('button');
+    this.sendBtn.type = 'button';
+    this.sendBtn.textContent = 'Send';
+    setHintedTitle(this.sendBtn, 'Send the file and selected lines to the last focused terminal; Shift+click adds their text', 'send');
+    // Keeps focus, and so the editor's selection, where it is.
+    this.sendBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    this.sendBtn.addEventListener('click', (e) => void this.send(e.shiftKey));
     this.nameEl = document.createElement('span');
     this.nameEl.className = 'preview-file-name';
     this.nameEl.hidden = true;
@@ -124,8 +148,45 @@ export class FilePreview {
           void this.show(path, 0, this.line);
         })
       : null;
+    if (opts.onSend) {
+      setTextFieldExtras(this.el, (field) =>
+        field.classList.contains('cm-content') && this.canSend
+          ? [item('Send reference', () => void this.send(false)), item('Send with text', () => void this.send(true))]
+          : [],
+      );
+    }
     opts.host.appendChild(this.el);
     this.showEmpty();
+  }
+
+  /** Whether Send has something to send: a text preview, with `onSend` given. */
+  get canSend(): boolean {
+    const k = this.current?.kind;
+    return this.opts.onSend !== undefined && k !== undefined && k !== 'image' && k !== 'notice';
+  }
+
+  /**
+   * Send (docs/design/files.md section 4.35): the file and the lines the editor's selection
+   * touches, with their text when `withText` or when edits could not be saved, since the line
+   * numbers then do not match the file on disk. Rendered markdown and a CSV table have no line
+   * numbers, so they send the file alone, or with the selected text. False when nothing is sent.
+   */
+  async send(withText: boolean): Promise<boolean> {
+    const c = this.current;
+    const onSend = this.opts.onSend;
+    if (!c || !onSend || !this.canSend) return false;
+    const editor = c.kind === 'plain' || c.kind === 'code' ? c.view : c.kind === 'markdown' || c.kind === 'csv' ? c.view.textEditor : null;
+    if (!editor) {
+      const text = withText ? this.selectedText() : '';
+      onSend({ path: c.path, lines: null, text: text === '' ? null : text });
+      return true;
+    }
+    // Read before the save, which leaves the selection as it was.
+    const { start, end, text } = editor.selectedLines();
+    await editor.flush();
+    if (this.current !== c) return false;
+    onSend({ path: c.path, lines: { start, end }, text: withText || editor.unsaved ? text : null });
+    return true;
   }
 
   /** True when the current file has a preview that can fill the pane (anything but a notice). */
@@ -164,6 +225,7 @@ export class FilePreview {
     await this.flush();
     if (gen !== this.generation) return;
     this.stale = false;
+    this.rememberScroll();
     this.clear();
     if (path === null) {
       this.showEmpty();
@@ -194,6 +256,7 @@ export class FilePreview {
       const now = this.current;
       if (line !== null && now?.kind === 'code') now.view.revealLine(line);
       this.opts.onShown?.(true);
+      if (line === null && anchor === null) this.resumeScroll(path);
       // After onShown, which may expand the preview and so change where the heading sits.
       if (anchor !== null && now?.kind === 'markdown') requestAnimationFrame(() => now.view.scrollToAnchor(anchor));
     } catch (err) {
@@ -308,7 +371,7 @@ export class FilePreview {
         },
       });
       view.toolbar.prepend(...this.expandButton(), this.fileName(path));
-      view.toolbar.append(this.zoom.el, ...modeEls, this.saveIndicator.el);
+      view.toolbar.append(...this.sendButton(), this.zoom.el, ...modeEls, this.saveIndicator.el);
       this.current = { kind, path, view };
       this.el.replaceChildren(view.el);
     } else if (kind === 'csv') {
@@ -325,7 +388,7 @@ export class FilePreview {
         onUnsaved: (edited) => this.opts.onUnsavedEdits?.(path, edited),
       });
       view.toolbar.prepend(...this.expandButton(), this.fileName(path));
-      view.toolbar.append(this.zoom.el, this.saveIndicator.el);
+      view.toolbar.append(...this.sendButton(), this.zoom.el, this.saveIndicator.el);
       this.current = { kind, path, view };
       this.el.replaceChildren(view.el);
     } else {
@@ -358,7 +421,7 @@ export class FilePreview {
       const bars = goTo ? [find.bar, goTo.bar] : [find.bar];
       const wrapEls = lineNumbers ? [this.wrap.el] : [];
       this.el.replaceChildren(
-        framed(view.el, find, bars, [...wrapEls, this.zoom.el, ...modeEls, this.saveIndicator.el], [...this.expandButton(), this.fileName(path)]),
+        framed(view.el, find, bars, [...this.sendButton(), ...wrapEls, this.zoom.el, ...modeEls, this.saveIndicator.el], [...this.expandButton(), this.fileName(path)]),
       );
     }
   }
@@ -372,6 +435,31 @@ export class FilePreview {
     const pending = this.pendingAnchor;
     this.pendingAnchor = null;
     return pending !== null && samePath(pending.path, path) ? pending.fragment : null;
+  }
+
+  private sendButton(): HTMLElement[] {
+    return this.opts.onSend ? [this.sendBtn] : [];
+  }
+
+  /** The element the current view scrolls: the editor's when one is open, else the rendered body. */
+  private scroller(): HTMLElement | null {
+    return this.el.querySelector<HTMLElement>('.cm-scroller') ?? this.el.querySelector<HTMLElement>('.markdown-body, .csv-body');
+  }
+
+  private rememberScroll(): void {
+    const c = this.current;
+    const el = this.scroller();
+    if (!c || !el) return;
+    this.scrolls.delete(c.path);
+    if (el.scrollTop === 0 && el.scrollLeft === 0) return;
+    this.scrolls.set(c.path, { top: el.scrollTop, left: el.scrollLeft });
+    if (this.scrolls.size > SCROLL_MEMORY) this.scrolls.delete(this.scrolls.keys().next().value!);
+  }
+
+  private resumeScroll(path: string): void {
+    const at = this.scrolls.get(path);
+    const el = this.scroller();
+    if (at && el) restoreScroll([{ el, ...at }]);
   }
 
   private expandButton(): HTMLElement[] {

@@ -83,6 +83,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 4.32 Sessions dialog (`src/sessionsDialog.ts`, `src/sessionHistoryModel.ts`) | [sessions.md](sessions.md) |
 | 4.33 Database pane (`src/databasePane.ts`, `src/queryEditor.ts`, `src/resultGrid.ts`, `src/connectionProposal.ts`, `src/repoImportDialog.ts`) | [database.md](database.md) |
 | 4.34 Startup tips (`src/tipsModel.ts`, `src/tipController.ts`, `src/tipCard.ts`) | [app.md](app.md) |
+| 4.35 Send from a preview (`FilePreview.send`, `selectionSendText` in `filesRouting.ts`) | [files.md](files.md) |
 | 5 Readability | [README.md](README.md) |
 | 6 Backdrop | [backdrop.md](backdrop.md) |
 | 6.1 Modules | [backdrop.md](backdrop.md) |

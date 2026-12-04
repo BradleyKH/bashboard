@@ -321,6 +321,20 @@ export class TextEditor {
     return this.view.state.doc.lines;
   }
 
+  /**
+   * The 1-based lines the main selection touches, or the caret's line with none, and their whole
+   * text. A selection ending at the start of a line leaves that line out, as selecting whole
+   * lines by dragging down the gutter does.
+   */
+  selectedLines(): { start: number; end: number; text: string } {
+    const { doc, selection } = this.view.state;
+    const { from, to } = selection.main;
+    const first = doc.lineAt(from);
+    let last = doc.lineAt(to);
+    if (to > from && to === last.from && last.number > first.number) last = doc.line(last.number - 1);
+    return { start: first.number, end: last.number, text: doc.sliceString(first.from, last.to) };
+  }
+
   /** Wraps long lines, or lets them scroll sideways; keeps the caret and selection. */
   setWrap(wrap: boolean): void {
     this.view.dispatch({ effects: this.wrapConf.reconfigure(wrap ? EditorView.lineWrapping : []) });

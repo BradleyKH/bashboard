@@ -155,3 +155,44 @@ export function pathInsertText(
 export function nameInsertText(name: string, profile: PathProfile): string | null {
   return profile.claudeCode ? name : quoteFor(name, profile.shell);
 }
+
+/** What Send takes from a Files or Search preview (docs/design/files.md section 4.35). */
+export interface SentSelection {
+  /** Absolute path of the file. */
+  path: string;
+  /** 1-based, inclusive; null where the view has no line numbers (rendered markdown, a CSV table). */
+  lines: { start: number; end: number } | null;
+  /** The text to send below the reference, or null for the reference alone. */
+  text: string | null;
+}
+
+/**
+ * The text Send pastes: the file's path (relative inside `baseRoot`, as `pathInsertText`
+ * makes it) with `:line` or `:start-end`, then a space; with text, the reference on its own line
+ * and the text fenced below it. Claude Code reads the line as a prompt, so it gets the path as
+ * typed; a shell gets it quoted, with the range after the closing quote, which the shell joins
+ * into one word. Null as for `pathInsertText`.
+ */
+export function selectionSendText(sel: SentSelection, baseRoot: string | null, profile: PathProfile): string | null {
+  const rel = baseRoot === null ? null : relativeWithin(baseRoot, sel.path);
+  const plain = rel === null || rel === '' ? absoluteText(sel.path, profile) : backslashesFor(rel, profile);
+  const path = profile.claudeCode ? plain : quoteFor(plain, profile.shell);
+  if (path === null) return null;
+  const { lines } = sel;
+  const range = lines === null ? '' : lines.start === lines.end ? `:${lines.start}` : `:${lines.start}-${lines.end}`;
+  const ref = `${path}${range}`;
+  if (sel.text === null) return `${ref} `;
+  const body = sel.text.replace(/\r\n?/g, '\n').replace(/\n$/, '');
+  // A fence longer than any backtick run in the text, so a markdown code block inside stays whole.
+  const longest = Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longest + 1));
+  return `${ref}\n${fence}${fenceLanguage(sel.path)}\n${body}\n${fence}\n`;
+}
+
+/** The file's extension as a fence info string (`ts`, `rs`), or '' when it has none usable. */
+function fenceLanguage(path: string): string {
+  const name = path.split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  return /^[a-z0-9+#-]{1,10}$/.test(ext) ? ext : '';
+}

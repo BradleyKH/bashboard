@@ -6,12 +6,12 @@ import { toFontFamily } from './pane';
 import type { PaneView } from './paneView';
 import { isScratchEmpty, SCRATCH_SAVE_DELAY_MS, scratchMenuExtras, scratchTitle } from './scratchModel';
 import type { Settings } from './settings';
+import { setHintedTitle } from './keyHints';
 import { setTextFieldExtras } from './textFieldMenu';
 import { textFieldOwns } from './textPaneKeys';
 import { textZoom } from './textZoomStore';
 import { showToast } from './toast';
 import { ZoomButtons } from './zoomButtons';
-import { primaryName, primaryOnly } from './platform';
 
 export interface ScratchPaneOptions {
   host: HTMLElement;
@@ -64,7 +64,8 @@ export class ScratchPane implements PaneView {
 
     const toolbar = document.createElement('div');
     toolbar.className = 'scratch-toolbar';
-    this.sendBtn = this.button(toolbar, 'Send', `Paste into the last focused terminal (${primaryName()}+Enter)`, () => this.send());
+    this.sendBtn = this.button(toolbar, 'Send', 'Paste into the last focused terminal', () => this.send());
+    setHintedTitle(this.sendBtn, 'Paste into the last focused terminal', 'send');
     this.button(toolbar, 'Copy', 'Copy all text', () => this.copy());
     this.button(toolbar, 'Clear', 'Empty the pad', () => this.clear());
     this.button(toolbar, 'Save as', 'Save to a file', () => void this.saveToFile());
@@ -246,13 +247,13 @@ export class ScratchPane implements PaneView {
   }
 
   private onKeyDown(e: KeyboardEvent): void {
-    if (e.key === 'Enter' && primaryOnly(e) && !e.shiftKey && !e.altKey) {
+    const action = lookup(this.opts.keymap(), e);
+    if (action?.type === 'send') {
       e.preventDefault();
       e.stopPropagation();
       this.send();
       return;
     }
-    const action = lookup(this.opts.keymap(), e);
     if (action && !textFieldOwns(action) && this.opts.dispatch(action)) {
       e.preventDefault();
       e.stopPropagation();

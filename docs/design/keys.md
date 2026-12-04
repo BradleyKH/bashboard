@@ -48,6 +48,8 @@ Cmd+Shift+Z, Cmd+X, Cmd+A, Cmd+Q, Cmd+H, Cmd+M), which is why zoom is Cmd+Shift+
 | Alt+Shift+Arrow | Cmd+Ctrl+Arrow | Resize pane | `resizePane` |
 | Ctrl+Shift+F | Cmd+F | Find in scrollback, in the file preview of a Files pane (4.12), or in the rows of a Database result (4.33) | `find` |
 | Ctrl+G | Cmd+L | Go to a line, or `line:column`, in the code view of a Files or Search pane (4.12); anywhere else the key goes to the shell, so Claude Code's Ctrl+G still opens its prompt in an editor | `goToLine` |
+| Ctrl+Enter | Cmd+Enter | Send to the tab's most recently focused terminal: a scratch pad's text (4.15), or the file and selected lines from a Files or Search preview or a selected Search match (4.35); anywhere else the key goes to the shell | `send` |
+| Ctrl+Shift+Enter | Cmd+Option+Enter | Send the file, lines, and their text from a Files or Search preview or a selected Search match (4.35); anywhere else the key goes to the shell | `sendWithText` |
 | Ctrl+C | Cmd+C | Copy if there's a selection, otherwise pass ^C | `copy` |
 | Ctrl+Shift+C | None | Copy | `copy` |
 | Ctrl+V, Ctrl+Shift+V | Cmd+V | Paste text (bracketed when the app enabled it); with no text on the clipboard, pass ^V so Claude Code can paste an image | `paste` |
@@ -162,8 +164,9 @@ and comments inside it are not kept. The tab does not update itself after a save
 `settings://changed` rebuilds the keymap and re-renders the tab, as a hand edit does. A failed
 save leaves the rows as they were and shows the error in the notice.
 
-In panes other than terminals, copy, paste, Shift+Enter, find, go-to-line, and typing act on the
-pane's own fields as a browser would (the table above notes where find and go-to-line differ);
+In panes other than terminals, copy, paste, Shift+Enter, find, go-to-line, send, and typing act
+on the pane's own fields as a browser would (the table above notes where find, go-to-line, and
+send differ);
 every other action applies as it does in a terminal.
 
 That holds wherever focus sits inside a pane, including spots whose own handler never consults
@@ -183,7 +186,7 @@ section does, a worktree opens a terminal there as a split, and an action runs a
 Ctrl+Enter opens a favorite or worktree collapsed. Pins whose path is missing are left out.
 
 Actions left out are `copy`, `paste`, `sendInput` (Claude Code's newline), `goToLine` (it needs
-a line number), `switchToTab` (tabs are items instead), and `openPalette` itself
+a line number), `send` and `sendWithText` (they need the selection the palette takes focus from), `switchToTab` (tabs are items instead), and `openPalette` itself
 (`EXCLUDED_ACTIONS` in `paletteModel.ts`). Labels come from the registry, so the palette and the
 Shortcuts tab agree, and each action's hint lists its chords from the live keymap, so overrides show.
 `moveFocus` and `resizePane` get one row per direction. Open the Containers tab (4.16), Open the

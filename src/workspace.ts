@@ -234,6 +234,7 @@ export class Workspace {
       startPathDrag: (paths, e, move) => this.startPathDrag(paths, e, move),
       insertPathIntoTab: (id, paths, baseRoot) => this.pathDrop.insertPathIntoTab(id, paths, baseRoot),
       insertTextIntoTab: (id, text) => this.pathDrop.insertTextIntoTab(id, text),
+      sendSelectionIntoTab: (id, sel, baseRoot) => void this.pathDrop.sendSelectionIntoTab(id, sel, baseRoot),
       send: (padId, text) => this.pathDrop.send(padId, text),
       scratchSavedAs: (id, path) => this.scratchSavedAs(id, path),
       split: (side) => this.split(side),

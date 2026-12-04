@@ -3,7 +3,7 @@ import type { MenuEntry, MenuItem } from './contextMenuModel';
 import { searchGroupMenuItems, searchMatchMenuItems } from './searchMenus';
 
 function handlers() {
-  return { open: vi.fn(), showInFiles: vi.fn(), copyPath: vi.fn(), insertPath: vi.fn(), toggle: vi.fn() };
+  return { open: vi.fn(), showInFiles: vi.fn(), copyPath: vi.fn(), insertPath: vi.fn(), send: vi.fn(), toggle: vi.fn() };
 }
 
 function labels(entries: MenuEntry[]): string[] {
@@ -17,14 +17,26 @@ function choose(entries: MenuEntry[], label: string): void {
 const match = { kind: 'match' as const, path: 'src/a.ts', match: { line: 12, text: 'x', ranges: [] } };
 
 describe('searchMatchMenuItems', () => {
-  it('lists Open in editor and Show in Files, then Copy path and Insert path', () => {
+  it('lists Open in editor and Show in Files, then Copy path and Insert path, then the Sends', () => {
     expect(labels(searchMatchMenuItems(match, handlers()))).toEqual([
       'Open in editor',
       'Show in Files',
       '-',
       'Copy path',
       'Insert path',
+      '-',
+      'Send reference',
+      'Send with text',
     ]);
+  });
+
+  it('sends the match, with its text only from Send with text', () => {
+    const h = handlers();
+    const items = searchMatchMenuItems(match, h);
+    choose(items, 'Send reference');
+    choose(items, 'Send with text');
+    expect(h.send).toHaveBeenNthCalledWith(1, match, false);
+    expect(h.send).toHaveBeenNthCalledWith(2, match, true);
   });
 
   it('opens the match and passes the bare file path to the others', () => {

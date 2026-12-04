@@ -176,6 +176,10 @@ export const TIPS: readonly Tip[] = [
     text: "Select one line in a terminal, then press {openSearch}: the selection becomes the code search's query.",
   },
   {
+    id: 'send-lines',
+    text: "Select lines in a Files or Search preview and press {send}: the terminal gets the file and line numbers, ready for a question to Claude Code.",
+  },
+  {
     id: 'search-edit',
     text: "A Search pane's preview is an editor. Fix a match in place, and the search runs again when you leave the preview.",
   },

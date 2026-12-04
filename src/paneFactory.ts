@@ -7,7 +7,7 @@ import { ContainersStore } from './containersStore';
 import { DatabasePane } from './databasePane';
 import type { DragSource } from './docking';
 import { FilesPane } from './filesPane';
-import { pinTarget, type FilesRequest } from './filesRouting';
+import { pinTarget, type FilesRequest, type SentSelection } from './filesRouting';
 import { GitPane } from './gitPane';
 import type { Action, Keymap } from './keymap';
 import { handleKey } from './keys';
@@ -73,6 +73,8 @@ export interface PaneFactoryContext {
   startPathDrag(paths: string[], e: PointerEvent, move?: PathDrag['move']): void;
   insertPathIntoTab(id: string, paths: string[], baseRoot: string): void;
   insertTextIntoTab(id: string, text: string): void;
+  /** Send from a Files or Search preview (docs/design/files.md section 4.35). */
+  sendSelectionIntoTab(id: string, sel: SentSelection, baseRoot: string): void;
   send(padId: string, text: string): void;
   scratchSavedAs(id: string, path: string): void;
   openPane(spec: PaneSpec, opts?: OpenPaneOptions): void;
@@ -345,6 +347,7 @@ export class PaneFactory {
       onChange: () => ctx.paneChanged(id),
       onPathDragStart: (paths, e) => ctx.startPathDrag(paths, e),
       onInsertPath: (absolute, baseRoot) => ctx.insertPathIntoTab(id, [absolute], baseRoot),
+      onSend: (sel, baseRoot) => ctx.sendSelectionIntoTab(id, sel, baseRoot),
       onShowInFiles: (absolute, root) => ctx.showFiles({ root, ...pinTarget(root, absolute, false) }),
       onUnsavedEdits: (path, text) => this.keepUnsaved(path, text),
     });
@@ -552,6 +555,7 @@ export class PaneFactory {
       onOpenDatabase: (path) => void this.openSqliteInDatabase(id, path),
       onOpenLocal: supports('localBrowser') ? (url) => ctx.openLocalBrowser(url, { fromPaneId: id }) : undefined,
       onInsertPaths: (paths, baseRoot) => ctx.insertPathIntoTab(id, paths, baseRoot),
+      onSend: (sel, baseRoot) => ctx.sendSelectionIntoTab(id, sel, baseRoot),
       onPathDragStart: (paths, e, move) => ctx.startPathDrag(paths, e, move),
       onPin: (absolute, isDir) => ctx.hooks.onPin?.(root(), absolute, isDir),
       onUnpin: (absolute) => ctx.hooks.onUnpin?.(root(), absolute),

@@ -47,7 +47,7 @@ import {
 } from './filesTreeModel';
 import { filesSortFor, setFilesSort } from './filesSortStore';
 import { filesHiddenColumns, filesView, setFilesHiddenColumns, setFilesView } from './filesViewStore';
-import { insertPathText, pinTarget } from './filesRouting';
+import { insertPathText, pinTarget, type SentSelection } from './filesRouting';
 import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
 import { toFontFamily } from './pane';
@@ -89,6 +89,11 @@ export interface FilesPaneOptions {
   onSearchHere: (folder: string) => void;
   /** Insert path on rows: their absolute paths and this pane's root, to make them relative to. */
   onInsertPaths: (paths: string[], baseRoot: string) => void;
+  /**
+   * Send (docs/design/files.md section 4.35) from the preview; `baseRoot` is this pane's root, for
+   * when the target terminal's folder is unknown.
+   */
+  onSend: (sel: SentSelection, baseRoot: string) => void;
   /**
    * A row drag began; the workspace runs the path drag. `move` is set when every dragged entry is
    * a file, so a folder drop can move them out of `folder` through `movePaths`.
@@ -256,6 +261,7 @@ export class FilesPane implements PaneView {
       onSaveFailed: (failed) => this.host.classList.toggle('save-failed', failed),
       onUnsavedEdits: (path, text) => this.opts.onUnsavedEdits?.(path, text),
       onToggleExpand: () => (this.previewExpanded ? this.showList(true) : this.setPreviewExpanded(true)),
+      onSend: (sel) => this.opts.onSend(sel, this.rootPath),
       onShown: (expandable) => {
         const refocus = this.refocusPreview && document.activeElement === document.body;
         this.refocusPreview = false;
@@ -1048,6 +1054,12 @@ export class FilesPane implements PaneView {
   private onKeyDown(e: KeyboardEvent): void {
     const action = lookup(this.opts.keymap(), e);
     if ((action?.type === 'find' && this.preview.openFind()) || (action?.type === 'goToLine' && this.preview.openGoToLine())) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if ((action?.type === 'send' || action?.type === 'sendWithText') && this.preview.canSend && this.preview.el.contains(e.target as Node)) {
+      void this.preview.send(action.type === 'sendWithText');
       e.preventDefault();
       e.stopPropagation();
       return;

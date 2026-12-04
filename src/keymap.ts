@@ -22,6 +22,8 @@ export type Action =
   | { type: 'sendInput'; input: string }
   | { type: 'find' }
   | { type: 'goToLine' }
+  | { type: 'send' }
+  | { type: 'sendWithText' }
   | { type: 'toggleDashboard' }
   | { type: 'focusDashboard' }
   | { type: 'cycleScrim' }

@@ -12,6 +12,8 @@ export function textFieldOwns(action: Action): boolean {
     case 'sendInput':
     case 'find':
     case 'goToLine':
+    case 'send':
+    case 'sendWithText':
       return true;
     default:
       return false;

@@ -248,6 +248,8 @@ Run through this in a `pnpm tauri dev` session or the built app:
   confirm WebView2 does not take Ctrl+Tab
 - Alt+Shift+T opens the shell picker
 - Ctrl+Shift+S opens a scratch pad, and Ctrl+Enter in it sends to the tab's last terminal
+- in a Files or Search preview, Ctrl+Enter sends the file and selected lines to the tab's last
+  terminal and Ctrl+Shift+Enter adds their text; in a terminal both still reach the shell
 - in a Database pane's editor, Ctrl+Enter and F5 run the selection or statement at the cursor,
   Ctrl+Shift+Enter runs everything, and Esc cancels a running query; confirm WebView2 does not
   take F5 or Ctrl+Enter
