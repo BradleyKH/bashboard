@@ -118,6 +118,13 @@ export const ACTION_REGISTRY = [
   { name: 'focusDashboard', arg: 'none', label: 'Move focus to the dashboard and back', section: 'Workspace' },
   { name: 'openLaunch', arg: 'none', label: 'Launch a pane or the editor', section: 'Workspace' },
   { name: 'openKindMenu', arg: 'none', label: "Change the focused pane's kind", section: 'Workspace' },
+  {
+    name: 'openPinMenu',
+    arg: 'none',
+    label: "Open the focused pane's pin menu",
+    section: 'Workspace',
+    note: "A terminal's command pins, or a Files pane's pinned files and folders",
+  },
   { name: 'openFavorite', arg: 'none', label: 'Open a favorite folder', section: 'Workspace' },
   { name: 'openLayout', arg: 'none', label: 'Open a saved layout', section: 'Workspace' },
   { name: 'splitWithProfile', arg: 'none', label: 'Split with a chosen shell', section: 'Workspace' },

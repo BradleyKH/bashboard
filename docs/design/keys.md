@@ -31,6 +31,7 @@ Cmd+Shift+Z, Cmd+X, Cmd+A, Cmd+Q, Cmd+H, Cmd+M), which is why zoom is Cmd+Shift+
 | Ctrl+Shift+R | Cmd+Shift+R | Open a named layout (picker; opens it as a new tab, 4.6) | `openLayout` |
 | Ctrl+Shift+L | Cmd+Shift+L | Open the Launch menu over the focused pane (4.6) | `openLaunch` |
 | Ctrl+Shift+K | Cmd+Shift+K | Open the focused pane's kind menu, to change its kind in place (4.11) | `openKindMenu` |
+| Alt+Shift+P | Cmd+Option+P | Open the focused pane's pin menu, as its title strip's pin button does: a terminal's command pins (4.4) or a Files pane's pinned files and folders (4.12); does nothing in other panes and container shells | `openPinMenu` |
 | Ctrl+Shift+P | Cmd+Shift+P | Open the command palette (below) | `openPalette` |
 | Alt+Shift+T | Cmd+Option+T | Split with a chosen shell (picker of the available profiles; Enter opens a split, Ctrl+Enter opens it collapsed) | `splitWithProfile` |
 | Ctrl+Shift+T | Cmd+T | New tab (4.10) | `newTab` |

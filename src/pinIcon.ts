@@ -41,6 +41,8 @@ export function pinStripButton(title: string, onClick: (anchor: HTMLElement) => 
   b.append(filledPinIcon());
   b.title = title;
   b.setAttribute('aria-label', 'Pins');
+  // TitleStrip.openPinMenu finds the button by this.
+  b.dataset.stripAction = 'pins';
   b.addEventListener('click', (e) => {
     e.stopPropagation();
     onClick(b);

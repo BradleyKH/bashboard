@@ -247,6 +247,7 @@ Run through this in a `pnpm tauri dev` session or the built app:
 - Ctrl+Shift+T, Ctrl+Shift+W, Ctrl+Tab, Ctrl+Shift+Tab, and Ctrl+Alt+1 through 9 work on tabs;
   confirm WebView2 does not take Ctrl+Tab
 - Alt+Shift+T opens the shell picker
+- Alt+Shift+P opens the focused terminal's pin menu, and Enter in it types the pin's command
 - Ctrl+Shift+S opens a scratch pad, and Ctrl+Enter in it sends to the tab's last terminal
 - in a Files or Search preview, Ctrl+Enter sends the file and selected lines to the tab's last
   terminal and Ctrl+Shift+Enter adds their text; in a terminal both still reach the shell

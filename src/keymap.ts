@@ -36,6 +36,7 @@ export type Action =
   | { type: 'openLayout' }
   | { type: 'openLaunch' }
   | { type: 'openKindMenu' }
+  | { type: 'openPinMenu' }
   | { type: 'openPalette' }
   | { type: 'openSessions' }
   | { type: 'nextAttention' }

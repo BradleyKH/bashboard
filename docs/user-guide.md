@@ -377,7 +377,8 @@ of a terminal's title strip, or New pin in the title strip's right-click menu; e
 with Name and Command fields, in the focused pane's or that terminal's folder (the title strip's
 ways fill Command with any selected text). The pin button's menu also lists the repo's command
 pins, then below a line the global ones, so you can run one in that terminal's folder without opening the
-dashboard.
+dashboard. Alt+Shift+P (Cmd+Option+P on macOS) opens that menu on the focused terminal, or the
+Files pane's pin menu on a focused Files pane.
 Clicking the pin types the command into the focused terminal when it is idle and in that folder,
 or into a new terminal opened there, without pressing Enter, so you choose when to run it. A new
 terminal uses the focused terminal's shell, or your default shell when no terminal has focus. The
@@ -1810,6 +1811,7 @@ The splits and pane keys follow iTerm2.
 | Split right, split down | Ctrl+Shift+Right, Ctrl+Shift+Down | Cmd+D, Cmd+Shift+D |
 | Split left, split up | Ctrl+Shift+Left, Ctrl+Shift+Up | None by default; bind them in Shortcuts |
 | Split auto, split with a chosen shell | Alt+Shift+D, Alt+Shift+T | Cmd+Option+D, Cmd+Option+T |
+| Open the focused pane's pin menu | Alt+Shift+P | Cmd+Option+P |
 | Close pane | Ctrl+W | Cmd+W |
 | Move focus | Alt+Arrow | Cmd+Option+Arrow |
 | Next pane, previous pane | Ctrl+Alt+Right, Ctrl+Alt+Left | Cmd+], Cmd+[ |

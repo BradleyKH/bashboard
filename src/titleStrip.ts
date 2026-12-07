@@ -190,6 +190,14 @@ export class TitleStrip {
     kindMenu.open(this.kindButton, this.kind, (k) => this.hooks.onChooseKind?.(k));
   }
 
+  /**
+   * Clicks the pane's own pin button, for the openPinMenu action, so the menu anchors under it
+   * just as a click opens it. Panes without one (and container shells) do nothing.
+   */
+  openPinMenu(): void {
+    this.actionSlot.querySelector<HTMLButtonElement>('[data-strip-action="pins"]')?.click();
+  }
+
   setKind(kind: PaneKind): void {
     this.kind = kind;
     const info = paneKindInfo(kind);

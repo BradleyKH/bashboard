@@ -31,6 +31,7 @@
   { "keys": "cmd+shift+r", "action": "openLayout" },
   { "keys": "cmd+shift+l", "action": "openLaunch" },
   { "keys": "cmd+shift+k", "action": "openKindMenu" },
+  { "keys": "cmd+option+p", "action": "openPinMenu" },
   { "keys": "cmd+shift+p", "action": "openPalette" },
   { "keys": "cmd+option+t", "action": "splitWithProfile" },
   { "keys": "cmd+t", "action": "newTab" },

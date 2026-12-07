@@ -35,6 +35,7 @@
   { "keys": "ctrl+shift+r", "action": "openLayout" },
   { "keys": "ctrl+shift+l", "action": "openLaunch" },
   { "keys": "ctrl+shift+k", "action": "openKindMenu" },
+  { "keys": "alt+shift+p", "action": "openPinMenu" },
   { "keys": "ctrl+shift+p", "action": "openPalette" },
   { "keys": "alt+shift+t", "action": "splitWithProfile" },
   { "keys": "ctrl+shift+t", "action": "newTab" },

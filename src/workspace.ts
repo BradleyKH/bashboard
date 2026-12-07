@@ -228,6 +228,7 @@ export class Workspace {
       requestCloseTab: (id) => this.requestCloseTab(id),
       toggleZoom: () => this.toggleZoom(),
       openKindMenu: (id) => this.status.strip(id)?.openKindMenu(),
+      openPinMenu: (id) => this.status.strip(id)?.openPinMenu(),
       replaceKind: (id, kind) => this.replaceKind(id, kind),
       startDrag: (source, e) => this.startDrag(source, e),
       moveToNewTab: (id) => this.moveToNewTab(id),

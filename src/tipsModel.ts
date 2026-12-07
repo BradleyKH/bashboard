@@ -107,6 +107,10 @@ export const TIPS: readonly Tip[] = [
     text: "Set a command pin's Scope to Everywhere and it lists for every folder, which suits commands like git fetch --prune.",
   },
   {
+    id: 'pin-menu-key',
+    text: "{openPinMenu} drops the focused terminal's pin menu, so you can run a command pin without reaching for the mouse.",
+  },
+  {
     id: 'dashboard-sections',
     text: "Right-click an empty spot on the dashboard, or a section's header, to choose its sections. Clock, System, Wave, and Branch are off until you turn them on.",
   },
