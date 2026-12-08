@@ -212,9 +212,12 @@ draft, and an Update keeps the saved connection's setting), and a proposed `prod
 starts read only. A proposal left alone for 10 minutes is cancelled and its password wiped.
 
 **Agent access is per connection.** `bb db list` and `bb db query` see only connections whose
-`agentAccess` is true, which only the dialog sets, with a warning beside the box. A lookup by name
-or id reaches no other connection, and its errors do not repeat the argument, since an agent may
-pass a connection string there. Each query runs on a session of its own, with `database.rowLimit`
+`agentAccess` is true, which only the dialog sets, with a warning beside the box. A lookup by
+keywords searches no other connection, a lookup by name or id that reaches one fails, and no
+lookup error repeats the argument, since an agent may pass a connection string there. `bb db open`
+reaches every saved connection, but returns only its name, id, and tag: the results show in the
+user's pane, and `--run` takes only what `bb db query` would, so an agent can neither read nor write
+through it. Each query runs on a session of its own, with `database.rowLimit`
 and `database.queryTimeoutSeconds` applied, so it cannot hold or disturb a pane's transaction.
 
 **Read only is enforced by the engine only on SQLite.** A SQLite file opens with

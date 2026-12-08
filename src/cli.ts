@@ -14,7 +14,9 @@ export type CliAction =
   | { kind: 'ports' }
   | { kind: 'containers' }
   | { kind: 'media'; command: 'playPause' | 'next' | 'previous' }
-  | { kind: 'browse'; url?: string | null };
+  | { kind: 'browse'; url?: string | null }
+  /** From `bb db open`, through the core's `/db` route. */
+  | { kind: 'database'; connectionId: string; sql?: string | null; run: boolean };
 
 /** Payload of `cli://command`; `ptyId` is the core's pty id, not a `p<n>` pane id. */
 export interface CliCommand {

@@ -61,6 +61,15 @@ pub enum CliAction {
         #[serde(skip_serializing_if = "Option::is_none")]
         url: Option<String>,
     },
+    /// A Database pane on a saved connection, from `bb db open` through `/db`, not `/cli`. `sql`
+    /// goes into the pane's editor, and `run` runs it once the pane connects.
+    #[serde(rename_all = "camelCase")]
+    Database {
+        connection_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sql: Option<String>,
+        run: bool,
+    },
     Term {
         cwd: String,
         /// Typed into the new shell followed by Enter, as text, so it follows that shell's syntax.

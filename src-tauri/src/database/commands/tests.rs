@@ -844,7 +844,7 @@ fn an_agent_names_a_connection_by_id_or_unique_name() {
         { "id": "Orders", "name": "Other", "engine": "sqlite", "path": "d.db" },
         { "id": "bad" }
     ] });
-    let find = |c: &str| agent_query::find_connection(Some(&file), c);
+    let find = |c: &str| agent_query::find_connection(Some(&file), c, Vec::new);
     assert_eq!(find("a1").unwrap().name, "Orders");
     // An id wins over a name.
     assert_eq!(find("Orders").unwrap().id, "Orders");
@@ -857,7 +857,7 @@ fn an_agent_names_a_connection_by_id_or_unique_name() {
     assert!(!ambiguous.contains("Dup"), "{ambiguous}");
     let missing = find("Server=h;Password=hunter2").unwrap_err();
     assert!(!missing.contains("hunter2"), "{missing}");
-    assert!(agent_query::find_connection(None, "a1").is_err());
+    assert!(agent_query::find_connection(None, "a1", Vec::new).is_err());
 }
 
 struct ScanDir(std::path::PathBuf);

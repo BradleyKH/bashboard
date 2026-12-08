@@ -96,6 +96,8 @@ export function listenAppEvents(deps: AppEventsDeps): void {
     openPorts: () => workspace.openPorts(),
     openContainers: () => workspace.openContainers(),
     openLocalBrowser: (url, paneId, opts) => workspace.openLocalBrowser(url, { ...opts, fromPaneId: paneId }),
+    openDatabase: (connectionId, sql, run, opts) =>
+      workspace.openPane({ kind: 'database', connectionId, ...(sql !== null && { sql, run }) }, opts),
   };
   onCliCommand((cmd) => runCliCommand(cmd, cliTarget)).catch((e) => console.warn('pane CLI unavailable:', e));
   // A proposed connection (bb db add) opens the connection dialog; the startup read catches ones

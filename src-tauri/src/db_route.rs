@@ -9,6 +9,11 @@
 //!   candidates go to the dialog's list and the answer is `add`'s, for the first one saved.
 //! - `list` answers 200 `{ connections }`, those with agent access.
 //! - `query` answers 200 `{ output, truncated, failed }`.
+//! - `open` opens a Database pane on a saved connection beside the calling pane, through
+//!   `cli://command`, and answers 200 `{ opened: { id, name, tag } }` at once. No data comes back.
+//!
+//! `query` and `open` name the connection by id, name, or keywords (`database::resolve`), with
+//! the connection strings in the calling folder's repo settling a keyword that matches several.
 //!
 //! A bad request, or a refused query, is a 400 and an unreadable connections file a 500, each with
 //! `{ error }`. The request may carry a password, so no error or answer repeats request text, and
@@ -20,13 +25,16 @@ use std::thread;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::credential_store::wipe;
-use crate::database::commands::{Outcome, agent_query, register_proposals};
+use crate::cli::{CliAction, CliCommand};
+use crate::database::commands::{Outcome, agent_query, refusal, register_proposals, saved_records};
+use crate::database::classify;
 use crate::database::conn_string::{self, Parsed};
 use crate::database::export::ExportFormat;
 use crate::database::repo_scan::{self, Candidate};
+use crate::database::resolve::{NoMatch, RepoEntry, resolve};
 use crate::database::{ConnectionRecord, Engine, Secret, Tag};
 use crate::files::{find_repo, normalize};
 
@@ -37,6 +45,7 @@ enum DbRequest {
     Import(ImportRequest),
     List(ListRequest),
     Query(QueryRequest),
+    Open(OpenRequest),
 }
 
 #[derive(Deserialize)]
@@ -112,6 +121,24 @@ struct QueryRequest {
     format: String,
     #[serde(default)]
     limit: Option<u64>,
+    /// The calling folder, whose repo settles a keyword; absent from an older `bb`.
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenRequest {
+    cwd: String,
+    connection: String,
+    #[serde(default)]
+    sql: Option<String>,
+    #[serde(default)]
+    run: bool,
+    #[serde(default)]
+    collapsed: bool,
+    #[serde(default)]
+    tab: bool,
 }
 
 fn parse(body: &[u8]) -> Result<DbRequest, String> {
@@ -131,7 +158,7 @@ fn body_error(e: &serde_json::Error) -> String {
         return "invalid request body: an unknown field".into();
     }
     if text.starts_with("unknown variant") {
-        return "invalid request body: op must be add, import, list, or query".into();
+        return "invalid request body: op must be add, import, list, query, or open".into();
     }
     if e.is_syntax() || e.is_eof() {
         return "invalid request body: not JSON".into();
@@ -143,8 +170,9 @@ fn error(code: u16, message: impl Into<String>) -> (u16, Value) {
     (code, json!({ "error": message.into() }))
 }
 
-/// Answers one `/db` request with a status and a JSON body.
-pub fn handle(app: &AppHandle, body: &[u8]) -> (u16, Value) {
+/// Answers one `/db` request with a status and a JSON body. `pty_id` is the calling pane's pty,
+/// which `open` splits beside.
+pub fn handle(app: &AppHandle, pty_id: u32, body: &[u8]) -> (u16, Value) {
     let req = match parse(body) {
         Ok(r) => r,
         Err(msg) => return error(400, msg),
@@ -154,6 +182,7 @@ pub fn handle(app: &AppHandle, body: &[u8]) -> (u16, Value) {
         DbRequest::Import(req) => import(app, req),
         DbRequest::List(_) => list(app),
         DbRequest::Query(req) => query(app, req),
+        DbRequest::Open(req) => open(app, pty_id, req),
     }
 }
 
@@ -386,11 +415,81 @@ fn query(app: &AppHandle, req: QueryRequest) -> (u16, Value) {
         Err(msg) => return error(400, msg),
     };
     let limit = req.limit.map(|l| usize::try_from(l).unwrap_or(usize::MAX));
-    match agent_query(app, &req.connection, &req.sql, format, limit) {
+    let cwd = req.cwd.as_deref();
+    match agent_query(app, &req.connection, &req.sql, format, limit, || repo_entries(cwd)) {
         Ok(out) => (
             200,
             json!({ "output": out.output, "truncated": out.truncated, "failed": out.failed }),
         ),
+        Err(msg) => error(400, msg),
+    }
+}
+
+// ---- open --------------------------------------------------------------------------------------
+
+/// The connection strings in `cwd`'s repo, for settling a keyword; none outside a repo.
+fn repo_entries(cwd: Option<&str>) -> Vec<RepoEntry> {
+    let Some(cwd) = cwd else { return Vec::new() };
+    let Ok(dir) = normalize(cwd) else { return Vec::new() };
+    let Ok(repo) = find_repo(&dir.to_string_lossy()) else { return Vec::new() };
+    repo_scan::scan(Path::new(&repo.root), None).iter().map(RepoEntry::from_candidate).collect()
+}
+
+/// The pane a `bb db open` asks for, checked: the connection it names and the command that opens
+/// it. `--run` takes only SQL that reads, as `bb db query` does, so an agent cannot write through
+/// the user's pane; SQL left in the editor is the user's to run or not.
+fn build_open(
+    records: &[ConnectionRecord],
+    repo: impl FnOnce() -> Vec<RepoEntry>,
+    pty_id: u32,
+    req: OpenRequest,
+) -> Result<(ConnectionRecord, CliCommand), String> {
+    let record = resolve(
+        records,
+        &req.connection,
+        repo,
+        |_| true,
+        NoMatch { hint: "The user saves connections in a Database pane, or `bb db import` offers a repo's." },
+    )?;
+    if req.collapsed && req.tab {
+        return Err("--collapsed and --tab cannot be combined".into());
+    }
+    let sql = req.sql.filter(|s| !s.trim().is_empty());
+    if req.run {
+        let Some(sql) = &sql else {
+            return Err("--run needs SQL to run".into());
+        };
+        // `refusal` lets any SQLite script through, since `bb db query` opens SQLite read-only;
+        // the user's pane does not, so the classifier guards every engine here.
+        let why = if classify::has_write(sql, record.engine) {
+            Some("Agents can only read: this script has a statement that writes.".to_string())
+        } else {
+            refusal(sql, record.engine)
+        };
+        if let Some(why) = why {
+            return Err(format!("{why} Leave off --run to put it in the editor for the user to run."));
+        }
+    }
+    let cmd = CliCommand {
+        pty_id,
+        collapsed: req.collapsed,
+        tab: req.tab,
+        action: CliAction::Database { connection_id: record.id.clone(), sql, run: req.run },
+    };
+    Ok((record, cmd))
+}
+
+fn open(app: &AppHandle, pty_id: u32, req: OpenRequest) -> (u16, Value) {
+    let file = match crate::workspace::connections_load(app.clone()) {
+        Ok(f) => f,
+        Err(msg) => return error(500, msg),
+    };
+    let cwd = req.cwd.clone();
+    match build_open(&saved_records(file.as_ref()), || repo_entries(Some(&cwd)), pty_id, req) {
+        Ok((record, cmd)) => {
+            let _ = app.emit("cli://command", cmd);
+            (200, json!({ "opened": { "id": record.id, "name": record.name, "tag": record.tag } }))
+        }
         Err(msg) => error(400, msg),
     }
 }
@@ -715,6 +814,80 @@ mod tests {
         assert_eq!(export_format("json"), Ok(ExportFormat::Json));
         assert!(export_format("markdown").is_err());
         assert!(export_format("insert").is_err());
+    }
+
+    fn open_req(body: Value) -> OpenRequest {
+        let mut v = json!({ "op": "open", "cwd": cwd() });
+        for (k, val) in body.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        match parse(v.to_string().as_bytes()) {
+            Ok(DbRequest::Open(o)) => o,
+            Ok(_) => panic!("not an open"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn open_records() -> Vec<ConnectionRecord> {
+        serde_json::from_value(json!([
+            { "id": "pg", "name": "Shop QA", "engine": "postgres", "host": "qa", "database": "shop", "tag": "test" },
+            { "id": "lite", "name": "Local", "engine": "sqlite", "path": "app.db", "tag": "dev" },
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn db_route_open_builds_the_pane_command() {
+        let (record, cmd) = build_open(
+            &open_records(),
+            Vec::new,
+            7,
+            open_req(json!({ "connection": "test", "sql": "select * from widgets", "run": true, "tab": true })),
+        )
+        .unwrap();
+        assert_eq!(record.id, "pg");
+        assert_eq!(
+            serde_json::to_value(&cmd).unwrap(),
+            json!({ "ptyId": 7, "collapsed": false, "tab": true, "action": {
+                "kind": "database", "connectionId": "pg", "sql": "select * from widgets", "run": true,
+            } })
+        );
+        // No SQL opens the pane on the connection alone.
+        let (_, cmd) = build_open(&open_records(), Vec::new, 7, open_req(json!({ "connection": "Local" }))).unwrap();
+        assert_eq!(
+            serde_json::to_value(&cmd.action).unwrap(),
+            json!({ "kind": "database", "connectionId": "lite", "run": false })
+        );
+    }
+
+    #[test]
+    fn db_route_open_runs_only_reads() {
+        let e = build_open(
+            &open_records(),
+            Vec::new,
+            1,
+            open_req(json!({ "connection": "pg", "sql": "delete from widgets", "run": true })),
+        )
+        .unwrap_err();
+        assert!(e.contains("Agents can only read") && e.contains("Leave off --run"), "{e}");
+        // SQLite too: the pane, unlike `bb db query`'s session, does not open it read-only.
+        let e = build_open(
+            &open_records(),
+            Vec::new,
+            1,
+            open_req(json!({ "connection": "lite", "sql": "delete from widgets", "run": true })),
+        )
+        .unwrap_err();
+        assert!(e.contains("Agents can only read"), "{e}");
+        assert!(build_open(&open_records(), Vec::new, 1, open_req(json!({ "connection": "lite", "sql": "select 1", "run": true }))).is_ok());
+        // Without --run a write may sit in the editor for the user.
+        assert!(build_open(&open_records(), Vec::new, 1, open_req(json!({ "connection": "pg", "sql": "delete from widgets" }))).is_ok());
+        let e = build_open(&open_records(), Vec::new, 1, open_req(json!({ "connection": "pg", "run": true }))).unwrap_err();
+        assert!(e.contains("--run needs SQL"), "{e}");
+        let e = build_open(&open_records(), Vec::new, 1, open_req(json!({ "connection": "pg", "tab": true, "collapsed": true }))).unwrap_err();
+        assert!(e.contains("cannot be combined"), "{e}");
+        let e = build_open(&open_records(), Vec::new, 1, open_req(json!({ "connection": "postgres://u:hunter2@h/d" }))).unwrap_err();
+        assert!(e.contains("No saved connection") && !e.contains("hunter2"), "{e}");
     }
 
     #[test]

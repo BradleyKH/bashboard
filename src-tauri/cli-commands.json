@@ -182,7 +182,7 @@
       "section": "Database",
       "usage": "bb db list",
       "summary": "List the saved connections you can query",
-      "details": "Prints each connection's name, id, engine, and tag. db query accepts either the name or the id.",
+      "details": "Prints each connection's name, id, engine, and tag. db query accepts the name, the id, or keywords.",
       "examples": ["bb db list"]
     },
     {
@@ -190,8 +190,16 @@
       "section": "Database",
       "usage": "bb db query <connection> \"<sql>\" [options]",
       "summary": "Run SQL through a saved connection without its password",
-      "details": "Only connections whose dialog turned on agent access answer. Each query runs on its own session. SQLite opens read-only; on PostgreSQL and SQL Server a script that looks like a write is refused, and on PostgreSQL so are SET, BEGIN, COMMIT, DO, CALL, set_config, and U& escapes, so a login with only read rights is the real guarantee. The result prints as given, in --format md (the default), csv, or json, and stops at the row limit (database.rowLimit), or --limit <n> when given, with a note on standard error. If the database returns an error, it is the output and the exit code is 1. Put -- before SQL that starts with a dash.",
+      "details": "Only connections whose dialog turned on agent access answer, named as for db open (an id, a name, or keywords such as test). Each query runs on its own session. SQLite opens read-only; on PostgreSQL and SQL Server a script that looks like a write is refused, and on PostgreSQL so are SET, BEGIN, COMMIT, DO, CALL, set_config, and U& escapes, so a login with only read rights is the real guarantee. The result prints as given, in --format md (the default), csv, or json, and stops at the row limit (database.rowLimit), or --limit <n> when given, with a note on standard error. If the database returns an error, it is the output and the exit code is 1. Put -- before SQL that starts with a dash.",
       "examples": ["bb db query orders \"select count(*) from orders\"", "bb db query orders \"select * from users\" --format json --limit 20"]
+    },
+    {
+      "name": "db open",
+      "section": "Database",
+      "usage": "bb db open <connection> [\"<sql>\"] [--run]",
+      "summary": "Open a Database pane on a saved connection, with SQL in its editor",
+      "details": "Opens a Database pane beside this one on any saved connection, with the SQL in its editor, and with --run runs it once the pane connects, asking the user for a password if it needs one. The results show in the pane, never in this terminal, so the connection needs no agent access. --run takes only SQL that reads, refused as db query refuses it and on SQLite as well; without --run any SQL may sit in the editor for the user to run. Takes --tab and --collapsed. The connection, here and in db query, is a saved connection's id or name, or keywords that each match its tag (dev, test, prod, or a synonym such as staging, qa, production, or local), its name, host, database, or SQLite file name, or where this folder's repo names it. Several matches go to the ones this repo's config files point at, then to the strongest match; any left over are listed for you to choose by name or id.",
+      "examples": ["bb db open test \"select * from widgets\" --run", "bb db open \"orders staging\" --tab"]
     },
     {
       "name": "skill install",

@@ -10,7 +10,8 @@ use std::time::Duration;
 use super::{DEFAULT_TIMEOUT, Pane, TIMEOUT, ci_answer, read_stdin};
 
 const USAGE: &str = "usage: bb db add [options] | import [path] [--list] [--no-wait] | list | \
-                     query <connection> \"<sql>\" [--format json|csv|md] [--limit n] (see bb help)";
+                     query <connection> \"<sql>\" [--format json|csv|md] [--limit n] | \
+                     open <connection> [\"<sql>\"] [--run] [--tab|--collapsed] (see bb help)";
 /// Longer than the core's 10-minute idle on a proposal plus its 1-minute sweep interval, so the
 /// core's verdict arrives first.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(12 * 60);
@@ -73,11 +74,21 @@ struct QueryArgs {
 }
 
 #[derive(Debug, PartialEq)]
+struct OpenArgs {
+    connection: String,
+    sql: Option<String>,
+    run: bool,
+    collapsed: bool,
+    tab: bool,
+}
+
+#[derive(Debug, PartialEq)]
 enum Command {
     Add(AddArgs),
     Import(ImportArgs),
     List,
     Query(QueryArgs),
+    Open(OpenArgs),
 }
 
 /// The text before any `=`, so `--password=hunter2` is reported as `--password`.
@@ -216,6 +227,33 @@ fn parse_query(flags: &[String]) -> Result<QueryArgs, String> {
     Ok(QueryArgs { connection, sql, format, limit })
 }
 
+fn parse_open(flags: &[String]) -> Result<OpenArgs, String> {
+    let (mut run, mut collapsed, mut tab) = (false, false, false);
+    let mut words = Vec::new();
+    let mut it = flags.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--run" => run = true,
+            "--collapsed" => collapsed = true,
+            "--tab" | "-t" => tab = true,
+            "--" => words.extend(it.by_ref().cloned()),
+            other if other.starts_with('-') => return Err(unknown_option(other)),
+            word => words.push(word.to_string()),
+        }
+    }
+    if collapsed && tab {
+        return Err(format!("--collapsed and --tab cannot be combined ({USAGE})"));
+    }
+    let mut words = words.into_iter();
+    let (Some(connection), sql, None) = (words.next(), words.next(), words.next()) else {
+        return Err(format!("open takes a connection and at most one SQL string ({USAGE})"));
+    };
+    if run && sql.is_none() {
+        return Err(format!("--run needs SQL to run ({USAGE})"));
+    }
+    Ok(OpenArgs { connection, sql, run, collapsed, tab })
+}
+
 fn parse(rest: &[String]) -> Result<Command, String> {
     let Some((sub, flags)) = rest.split_first() else {
         return Err(USAGE.into());
@@ -226,6 +264,7 @@ fn parse(rest: &[String]) -> Result<Command, String> {
         "list" if flags.is_empty() => Ok(Command::List),
         "list" => Err(format!("list takes no arguments ({USAGE})")),
         "query" => parse_query(flags).map(Command::Query),
+        "open" => parse_open(flags).map(Command::Open),
         s if super::is_help(s) => Err(USAGE.into()),
         other => Err(format!("unknown db command \"{other}\" ({USAGE})")),
     }
@@ -274,10 +313,20 @@ fn body(command: &Command, cwd: &str, input: Option<&str>) -> serde_json::Value 
         Command::List => json!({ "op": "list" }),
         Command::Query(q) => json!({
             "op": "query",
+            "cwd": cwd,
             "connection": q.connection,
             "sql": q.sql,
             "format": q.format,
             "limit": q.limit,
+        }),
+        Command::Open(o) => json!({
+            "op": "open",
+            "cwd": cwd,
+            "connection": o.connection,
+            "sql": o.sql,
+            "run": o.run,
+            "collapsed": o.collapsed,
+            "tab": o.tab,
         }),
     }
 }
@@ -286,7 +335,8 @@ fn timeout(command: &Command) -> Duration {
     match command {
         Command::Add(a) if a.wait => WAIT_TIMEOUT,
         Command::Import(i) if i.wait && !i.list => WAIT_TIMEOUT,
-        Command::Query(_) => DEFAULT_TIMEOUT,
+        // A keyword search scans the repo's files, which a large repo can take a while over.
+        Command::Query(_) | Command::Open(_) => DEFAULT_TIMEOUT,
         _ => TIMEOUT,
     }
 }
@@ -345,6 +395,20 @@ fn render(answer: &serde_json::Value) -> Result<Rendered, String> {
     if let Some(saved) = answer.get("saved").filter(|s| s.is_object()) {
         return Ok(Rendered {
             out: format!("Saved {} ({})\n", text(saved, "name"), text(saved, "id")),
+            ..Rendered::default()
+        });
+    }
+    if let Some(opened) = answer.get("opened").filter(|o| o.is_object()) {
+        let tag = match text(opened, "tag") {
+            "" | "none" => String::new(),
+            t => format!(", tag {t}"),
+        };
+        return Ok(Rendered {
+            out: format!(
+                "Opened {} ({}{tag}) in a Database pane; its results show there, not here\n",
+                text(opened, "name"),
+                text(opened, "id"),
+            ),
             ..Rendered::default()
         });
     }
@@ -569,8 +633,8 @@ mod tests {
         assert_eq!(
             body(&c, "/r", None),
             json!({
-                "op": "query", "connection": "orders", "sql": "select 1", "format": "md",
-                "limit": null,
+                "op": "query", "cwd": "/r", "connection": "orders", "sql": "select 1",
+                "format": "md", "limit": null,
             })
         );
         let c = parse(&strings(&[
@@ -608,7 +672,47 @@ mod tests {
     }
 
     #[test]
+    fn open_arguments() {
+        let open = |args: &[&str]| parse(&strings(&[&["open"][..], args].concat()));
+        let c = open(&["test", "select * from widgets", "--run", "--tab"]).unwrap();
+        assert_eq!(
+            body(&c, "/r", None),
+            json!({
+                "op": "open", "cwd": "/r", "connection": "test", "sql": "select * from widgets",
+                "run": true, "collapsed": false, "tab": true,
+            })
+        );
+        let c = open(&["orders", "--collapsed"]).unwrap();
+        assert_eq!(
+            c,
+            Command::Open(OpenArgs {
+                connection: "orders".into(),
+                sql: None,
+                run: false,
+                collapsed: true,
+                tab: false,
+            })
+        );
+        // `--` lets SQL start with a dash.
+        let c = open(&["orders", "--", "-- note\nselect 1"]).unwrap();
+        assert!(matches!(c, Command::Open(OpenArgs { sql: Some(ref s), .. }) if s.starts_with("--")));
+        assert!(open(&[]).unwrap_err().contains("a connection and at most one SQL"));
+        assert!(open(&["a", "b", "c"]).is_err());
+        assert!(open(&["a", "--run"]).unwrap_err().contains("--run needs SQL"));
+        assert!(open(&["a", "--tab", "--collapsed"]).unwrap_err().contains("cannot be combined"));
+        let e = open(&["a", "--password=hunter2"]).unwrap_err();
+        assert!(!e.contains("hunter2"), "{e}");
+    }
+
+    #[test]
     fn renders_each_answer() {
+        let r = render(&json!({"opened": {"id": "c1", "name": "Shop QA", "tag": "test"}})).unwrap();
+        assert_eq!(
+            r.out,
+            "Opened Shop QA (c1, tag test) in a Database pane; its results show there, not here\n"
+        );
+        let r = render(&json!({"opened": {"id": "c2", "name": "Local", "tag": "none"}})).unwrap();
+        assert!(r.out.starts_with("Opened Local (c2) in"), "{}", r.out);
         let r = render(&json!({"saved": {"id": "c1", "name": "orders"}})).unwrap();
         assert_eq!(r.out, "Saved orders (c1)\n");
         assert!(render(&json!({"opened": true})).unwrap().out.contains("dialog"));

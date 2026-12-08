@@ -225,7 +225,8 @@ Settings tab's Text size, through the `--text-scale` property (`font.size` over 
   (3.25) only counts the changed lines of the caller's own repo, its `/worktree` path (3.27)
   creates a worktree only of the caller's own repo and runs a setup script only after the user
   approves it, its `/db` path (3.36) only proposes connections (the user saves them in the
-  connection dialog) and queries only connections the user marked for agents, and its `/usage` path
+  connection dialog), queries only connections the user marked for agents, and opens a pane whose
+  results the agent never sees, and its `/usage` path
   (3.28) only records an agent's usage report.
 - `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, and a
   database password never leaves the core for the page, a log, an error, or `bb`'s output. Only

@@ -1414,6 +1414,20 @@ use `set_config`, or use `U&` escapes are refused too, and so are MySQL scripts 
 `START`, `BEGIN`, `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, or `EXECUTE`. Whatever the agent reads goes into its
 conversation, so tick the box only for databases you are happy to show it.
 
+**Showing you the data.** Ask an agent "show me what's in the widgets table in test" and it can run
+`bb db open test "select * from widgets" --run`: a Database pane opens beside the agent's pane on
+that connection, with the query in its editor, and runs it, asking for the password if Bashboard
+does not hold it. The results are in your pane, not the agent's conversation, so this works on any
+saved connection, agent access or not. `--run` runs only SQL that reads, as `bb db query` does;
+without it the SQL just waits in the editor for you.
+
+Either command takes a connection's name or id, or a few words that describe it. Each word must
+match the connection's tag (`test` also matches staging, qa, and uat; `prod` matches production
+and live; `dev` matches development and local), its name, host, database, or SQLite file name. When
+several match, the ones the current repo's config files point at win, and a connection a repo file
+names (`appsettings.Staging.json`, `.env.test`) also matches that file's name and environment. If
+it is still a tie, the agent gets the list and picks by name.
+
 ### Opening a database from elsewhere
 
 - In the Files pane, a `.db`, `.sqlite`, `.sqlite3`, or `.db3` file's menu has **Open in Database**,
@@ -1700,7 +1714,8 @@ apply to them. `bb edit` opens a pane only when your editor is Vim or Neovim.
 | `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver\|mysql] [--save-password] [--no-wait]` | Reads a connection string from standard input and opens the connection dialog filled in (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds it from those, with `--password-stdin` for the password); prints the saved name and id, or exits 1 when you cancel |
 | `bb db import [path] [--list] [--no-wait]` | Offers the connection strings found in the repo's config files in the Import from repo list; `--list` prints them instead, never a password |
 | `bb db list`                  | Lists the connections that allow agents: name, id, engine, and tag            |
-| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs read-only SQL on a connection that allows agents, by name or id, and prints the result (Markdown by default) |
+| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs read-only SQL on a connection that allows agents, by name, id, or keywords, and prints the result (Markdown by default) |
+| `bb db open <connection> ["<sql>"] [--run]` | Opens a Database pane on a saved connection with the SQL in its editor; `--run` runs it there (reads only) |
 | `bb pr size [--json]`         | Prints how many lines and files the branch changes, against the size limit; exits 0 at or under it, 1 over it |
 | `bb skill install`            | Installs a Claude Code skill that teaches agents these commands               |
 | `bb help`                     | Lists the commands (`bb`, `bb -h`, and `bb --help` do the same)               |
@@ -1766,7 +1781,10 @@ most), print `Saved <name> (<id>)` or exit 1 with "cancelled", and return at onc
 `--no-wait`. `bb db import` outside a git repo scans the folder itself, and says "No candidates
 found" with `--list` or when there is nothing to offer. `bb db query` prints the result text and,
 when it stopped at the row limit, a note on standard error; if the database returned an error, the
-error is the output and the exit code is 1. Put `--` before SQL that starts with a dash.
+error is the output and the exit code is 1. Put `--` before SQL that starts with a dash. `bb db
+open` prints `Opened <name> (<id>, tag <tag>) in a Database pane` and returns at once; the
+connection words work as **Showing you the data** under [Database pane](#database-pane) describes,
+and a tie prints the matches.
 
 `bb auth bitbucket` and `bb auth azure-devops <org>` never talk to Bashboard, so they work in any
 terminal. They ask for the token with the input hidden (or read it from standard input) and save it
@@ -1790,6 +1808,7 @@ bb worktree new spike --agent claude --prompt "try the new parser"
 echo "$DATABASE_URL" | bb db add --name orders --tag dev
 bb db import --list
 bb db query orders "select count(*) from orders" --format json
+bb db open test "select * from widgets" --run
 ```
 
 `bb` works in every pane's shell because Bashboard puts its own folder first on the pane's

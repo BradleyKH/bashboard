@@ -478,6 +478,7 @@ export class PaneFactory {
         ...(spec.treeWidth !== undefined ? { treeWidth: spec.treeWidth } : {}),
       },
       ...(spec.draft ? { draft: spec.draft } : {}),
+      ...(spec.sql ? { initialSql: spec.sql, runOnOpen: spec.run === true } : {}),
       repoRoot: () => ctx.hooks.getRepoFolder?.() ?? null,
     });
   }

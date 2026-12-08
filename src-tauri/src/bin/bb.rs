@@ -1395,6 +1395,7 @@ mod tests {
             "db import",
             "db list",
             "db query",
+            "db open",
             "skill install",
             "help",
             "--collapsed",

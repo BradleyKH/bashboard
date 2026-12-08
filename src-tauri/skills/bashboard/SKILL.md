@@ -1,6 +1,6 @@
 ---
 name: bashboard
-description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, measuring how big the current branch is against its size threshold before committing, opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser), and offering database connections to the Database pane or querying the ones the user opened to agents. Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, showing something in a pane, or database credentials found in a repo.
+description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, measuring how big the current branch is against its size threshold before committing, opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser), offering database connections to the Database pane, querying the ones the user opened to agents, and opening a Database pane that runs a query for the user to see. Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, showing something in a pane, showing what is in a table or database, or database credentials found in a repo.
 bashboard-skill: true
 ---
 
@@ -133,8 +133,8 @@ yourself, and you never see a password.
   others, and "No connections" means none is open to you; tell the user they can tick **Allow
   agents to query** in a connection's dialog, and do not look for another way in.
 - `bb db query <connection> "<sql>" [--format md|csv|json] [--limit n]`: run SQL on one of those,
-  by name or id, only when the user has asked you to look at the data or opened the connection for
-  that purpose. Each query reads only: a script that writes is refused, and so are `SET`,
+  only when the user has asked you to look at the data or opened the connection for that purpose.
+  `<connection>` is a name, an id, or words that describe it, as for `bb db open` below. Each query reads only: a script that writes is refused, and so are `SET`,
   `BEGIN`, `COMMIT`, `DO`, `CALL`, `set_config`, and `U&` escapes on PostgreSQL, and `SET`,
   `START`, `BEGIN`, `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, and `EXECUTE` on MySQL. SQLite is
   read only in the engine; on PostgreSQL, SQL Server, and MySQL only the refusal guards, so keep
@@ -144,6 +144,22 @@ yourself, and you never see a password.
   `--` ends the options, for SQL that starts with a dash. A connection whose password Bashboard
   does not hold fails and says to connect to it once in a Database pane; ask the user to, and
   never ask for the password.
+- `bb db open <connection> ["<sql>"] [--run] [--tab|--collapsed]`: when the user wants to *see*
+  data ("show me what's in the widgets table in test"), open a Database pane on the connection with
+  the SQL in its editor, and pass `--run` to run it there: `bb db open test "select * from widgets"
+  --run`. It works on any saved connection, agent access or not, because the results go to the
+  user's pane and nothing comes back to you but `Opened <name> (<id>, tag <tag>)`; tell the user
+  which connection opened. `--run` takes only SQL that reads, refused as `bb db query` refuses it;
+  for anything else, leave off `--run` so the SQL waits in the editor for the user. Prefer this over
+  `bb db query` piped to `bb scratch` whenever the user asked to see rows rather than for your
+  analysis of them.
+  For `<connection>`, pass the user's own words ("test", "orders staging"): each word must match
+  the connection's tag (`test` also matches staging, qa, uat; `prod` matches production, live;
+  `dev` matches development, local), its name, host, database, or SQLite file name, and ties go to
+  the connections the current repo's config files point at. If several still match, the error
+  lists them; pick by name or id only when the user's words make the choice clear, and otherwise
+  ask which one. A "not saved" note means the repo has the connection string but the user has not
+  saved it; offer `bb db import`.
 
 Treat query results as the user's data: summarize what is needed rather than pasting whole tables.
 

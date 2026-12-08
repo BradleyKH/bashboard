@@ -9,6 +9,7 @@ pub mod history;
 mod mysql;
 mod postgres;
 pub mod repo_scan;
+pub mod resolve;
 mod sqlite;
 mod sqlserver;
 mod tls;

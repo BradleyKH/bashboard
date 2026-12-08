@@ -236,6 +236,10 @@ export type PaneSpec =
       treeCollapsed?: boolean;
       treeWidth?: number;
       draft?: Connection;
+      /** A new pane's query text, from `bb db open`; never saved in the spec. */
+      sql?: string;
+      /** Runs `sql` once the pane connects. */
+      run?: boolean;
     }
   /** No `url` opens the start page. */
   | { kind: 'browser'; url?: string | null; devtools?: Partial<DevtoolsState>; device?: string };

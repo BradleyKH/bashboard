@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 use super::super::classify;
 use super::super::export::ExportFormat;
 use super::super::history::{self, Persist, Recorder, Source};
+use super::super::resolve::{NoMatch, RepoEntry, resolve};
 use super::super::{ConnectionRecord, Engine, RunEvent, RunOptions};
 use super::auth::{AUTH_FAILED_PREFIX, NEEDS_PASSWORD};
 use super::state::{DatabaseState, Emit};
@@ -45,7 +46,8 @@ pub struct AgentOutput {
     pub failed: bool,
 }
 
-/// Runs `sql` on the saved connection named or identified by `connection`, for `bb db query`.
+/// Runs `sql` on the saved connection `connection` names, for `bb db query`. `repo` is the
+/// calling folder's repo's connection strings, which settle a keyword that matches several.
 /// `limit` defaults to, and is capped at, `database.rowLimit`.
 pub(crate) fn agent_query(
     app: &AppHandle,
@@ -53,9 +55,10 @@ pub(crate) fn agent_query(
     sql: &str,
     format: ExportFormat,
     limit: Option<usize>,
+    repo: impl FnOnce() -> Vec<RepoEntry>,
 ) -> Result<AgentOutput, String> {
     let file = crate::workspace::connections_load(app.clone())?;
-    let record = find_connection(file.as_ref(), connection)?;
+    let record = find_connection(file.as_ref(), connection, repo)?;
     let database = app.state::<SettingsState>().current().database;
     let timeout = (database.query_timeout_seconds > 0)
         .then(|| Duration::from_secs(database.query_timeout_seconds.into()));
@@ -73,48 +76,37 @@ pub(crate) fn agent_query(
     )
 }
 
-/// The saved connection whose id is `connection`, else the one whose name is exactly
-/// `connection`. Entries that do not parse are skipped, as the pane skips them. No error repeats
-/// `connection`: an agent may pass a connection string, password and all, where a name belongs.
+/// The saved connections in `connections.json`. Entries that do not parse are skipped, as the
+/// pane skips them.
+pub(crate) fn saved_records(file: Option<&Value>) -> Vec<ConnectionRecord> {
+    file.and_then(|f| f.get("connections"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|c| serde_json::from_value(c.clone()).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// The saved connection `connection` names, by id, name, or keywords (`resolve`). Keywords
+/// search only the connections with agent access; an id or name finds any, so the run can say
+/// agent access is off.
 pub(super) fn find_connection(
     file: Option<&Value>,
     connection: &str,
+    repo: impl FnOnce() -> Vec<RepoEntry>,
 ) -> Result<ConnectionRecord, String> {
-    let records: Vec<ConnectionRecord> = file
-        .and_then(|f| f.get("connections"))
-        .and_then(Value::as_array)
-        .map(|list| {
-            list.iter()
-                .filter_map(|c| serde_json::from_value(c.clone()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    if let Some(record) = records.iter().find(|r| r.id == connection) {
-        return Ok(record.clone());
-    }
-    let named: Vec<&ConnectionRecord> = records.iter().filter(|r| r.name == connection).collect();
-    match named.as_slice() {
-        [] => Err(
-            "No saved connection has that name or id. `bb db list` shows the ones agents can use."
-                .into(),
-        ),
-        [one] => Ok((*one).clone()),
-        many => {
-            let ids: Vec<&str> = many.iter().map(|r| r.id.as_str()).collect();
-            Err(format!(
-                "{} saved connections have that name; use one of their ids: {}.",
-                many.len(),
-                ids.join(", ")
-            ))
-        }
-    }
+    resolve(
+        &saved_records(file),
+        connection,
+        repo,
+        |r| r.agent_access,
+        NoMatch { hint: "`bb db list` shows the ones agents can use." },
+    )
 }
 
 /// Why a script may not run for an agent before any connection is made, if it may not. Only
 /// SQLite's read-only open is enforced by the engine; a Postgres or MySQL script can switch its
 /// session's read-only mode off, and SQL Server has no read-only mode at all, so all three rely
 /// on the classifier.
-pub(super) fn refusal(sql: &str, engine: Engine) -> Option<String> {
+pub(crate) fn refusal(sql: &str, engine: Engine) -> Option<String> {
     if engine == Engine::Sqlite {
         return None;
     }

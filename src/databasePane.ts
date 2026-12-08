@@ -103,6 +103,10 @@ export interface DatabasePaneOptions {
   draft?: Connection;
   /** The open repo's folder, or null with none; Import from repo and the unsaved-connections banner scan it. */
   repoRoot: () => string | null;
+  /** A new pane's query text (`bb db open`), in place of an empty editor. */
+  initialSql?: string;
+  /** Runs `initialSql` once the pane is first shown and its connection known, asking for a password if it needs one. */
+  runOnOpen?: boolean;
 }
 
 const DIVIDER_MIN = 0.15;
@@ -230,6 +234,7 @@ export class DatabasePane implements PaneView {
   private current: Shown = { kind: 'messages' };
   private textLoaded = false;
   private edited = false;
+  private runOnOpen: boolean;
   private saveCancelled = false;
   private jsonColored = true;
   /** The results' zoom, which every grid, the JSON view, and Messages share. */
@@ -253,6 +258,7 @@ export class DatabasePane implements PaneView {
     this.database = typeof opts.restore?.database === 'string' && opts.restore.database ? opts.restore.database : null;
     this.draft = opts.draft ?? null;
     this.autoConnect = this.connectionId !== null;
+    this.runOnOpen = opts.runOnOpen === true && !!opts.initialSql;
 
     this.host.style.display = 'flex';
     this.host.style.flexDirection = 'column';
@@ -343,7 +349,7 @@ export class DatabasePane implements PaneView {
     results.append(head, this.panels, footer);
 
     this.editor = new QueryEditor({
-      text: '',
+      text: opts.initialSql ?? '',
       settings: opts.settings,
       keymap: opts.keymap,
       dispatch: opts.dispatch,
@@ -395,6 +401,8 @@ export class DatabasePane implements PaneView {
     this.unsubscribe = connectionsStore.onChange(() => this.connectionsChanged());
 
     this.loadText(opts.restore?.queryId !== undefined);
+    // Text given at construction is no edit, but it is the query to keep.
+    if (opts.initialSql) this.saver.schedule();
     void connectionsStore.load().then(() => {
       if (this.disposed) return;
       this.storeLoaded = true;
@@ -561,8 +569,15 @@ export class DatabasePane implements PaneView {
   private maybeAutoConnect(): void {
     if (!this.autoConnect || !this.shown || !this.storeLoaded) return;
     this.autoConnect = false;
+    if (!this.connection()) return;
+    if (this.runOnOpen) {
+      // Someone asked to see these results, so run (which connects) may ask for a password.
+      this.runOnOpen = false;
+      this.runAll();
+      return;
+    }
     // Quiet: a password the core remembers from earlier still connects, but nothing is asked.
-    if (this.connection()) void this.connect(false);
+    void this.connect(false);
   }
 
   private async pick(id: string | null): Promise<void> {

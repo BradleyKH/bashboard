@@ -221,7 +221,7 @@ pub fn init(app: &AppHandle) {
                     let (code, json) = match route(&req) {
                         "/size" => size_route::handle(&app, &body),
                         "/worktree" => worktree_route::handle(&app, pty_id, &body),
-                        "/db" => db_route::handle(&app, &body),
+                        "/db" => db_route::handle(&app, pty_id, &body),
                         _ => ci::handle(&app, &body),
                     };
                     respond_json(req, code, &json);

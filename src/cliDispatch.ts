@@ -22,6 +22,8 @@ export interface CliTarget {
   openContainers(): void;
   /** A Local Browser pane on `url` (its start page for null), split beside the calling pane. */
   openLocalBrowser(url: string | null, paneId: string, opts: OpenPaneOptions): void;
+  /** A Database pane on a saved connection with `sql` in its editor, run once it connects when `run`. */
+  openDatabase(connectionId: string, sql: string | null, run: boolean, opts: OpenPaneOptions): void;
 }
 
 export function runCliCommand(cmd: CliCommand, target: CliTarget): void {
@@ -73,6 +75,9 @@ export function runCliCommand(cmd: CliCommand, target: CliTarget): void {
       break;
     case 'browse':
       target.openLocalBrowser(action.url ?? null, paneId, opts);
+      break;
+    case 'database':
+      target.openDatabase(action.connectionId, action.sql ?? null, action.run, opts);
       break;
   }
 }

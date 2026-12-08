@@ -25,6 +25,7 @@ function fake(paneId: string | null = 'p3') {
     openPorts: rec('openPorts'),
     openContainers: rec('openContainers'),
     openLocalBrowser: rec('openLocalBrowser'),
+    openDatabase: rec('openDatabase'),
   };
   return { target, calls };
 }
@@ -165,6 +166,16 @@ describe('runCliCommand', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     runCliCommand(cmd({ kind: 'browse', url: 'http://localhost:1/' }), target);
     expect(calls.some((c) => c[0] === 'openLocalBrowser')).toBe(false);
+  });
+
+  it('opens a Database pane beside the calling pane with its SQL and run flag', () => {
+    const { target, calls } = fake();
+    runCliCommand(cmd({ kind: 'database', connectionId: 'c1', sql: 'select 1', run: true }, false, true), target);
+    runCliCommand(cmd({ kind: 'database', connectionId: 'c2', run: false }, true), target);
+    expect(calls.filter((c) => c[0] === 'openDatabase')).toEqual([
+      ['openDatabase', 'c1', 'select 1', true, { tab: true }],
+      ['openDatabase', 'c2', null, false, { collapsed: true }],
+    ]);
   });
 
   it('still runs edit when the pty is unknown', () => {

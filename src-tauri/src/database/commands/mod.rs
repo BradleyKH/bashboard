@@ -28,7 +28,7 @@ use super::{CellValue, ConnectionRecord, RunEvent, RunOptions, SchemaNode, Secre
 use crate::credential_store;
 use crate::settings::{expand_env, SettingsState};
 
-pub(crate) use agent_query::agent_query;
+pub(crate) use agent_query::{agent_query, refusal, saved_records};
 pub use proposals::{Outcome, ProposalView, Proposals};
 pub use state::{DatabaseState, Emit};
 

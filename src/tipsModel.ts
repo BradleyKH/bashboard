@@ -242,6 +242,10 @@ export const TIPS: readonly Tip[] = [
     text: "A Database pane's Export copies rows as Markdown, ready for an agent's prompt. Tick Allow agents to query on a connection, and agents can read it with bb db query without seeing its password.",
   },
   {
+    id: 'database-open',
+    text: 'Ask an agent to show you a table, such as "the widgets table in test", and it can open a Database pane that runs the query with bb db open, on any saved connection. The rows show in your pane, never in the agent\'s conversation.',
+  },
+  {
     id: 'ship',
     text: "A Ship pane shows your repos' CI runs and pull requests. Pin repos to its Overview, and their failures and review requests join Needs you.",
   },

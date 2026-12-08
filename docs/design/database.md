@@ -488,10 +488,9 @@ string both drivers could read. It emits no event, and it rejects with the parse
 names keywords and never values.
 
 **Agent queries.** `bb db query` runs one script on a connection the user marked `agentAccess`
-(`commands/agent_query.rs`). `find_connection` takes the saved record whose id is the argument,
-else the one whose name is exactly it; several with one name fail listing their ids, and no error
-repeats the argument, since an agent may pass a connection string where a name belongs. A record
-with `agentAccess` off fails ("Agent access is off for ..."). The script then goes through
+(`commands/agent_query.rs`). `find_connection` finds the record as **Finding the connection**
+below describes, with the keyword search limited to records with `agentAccess`; an id or name still
+finds any record, and one with `agentAccess` off fails ("Agent access is off for ..."). The script then goes through
 `refusal` before anything connects, and runs on a session of its own: a pane id `agent:N`, the
 record forced to `readOnly`, credentials resolved as for a pane (a saved or typed password, a token
 command, `integrated`), and closed when the run ends. A password the core does not hold is an
@@ -572,7 +571,34 @@ appear), and no answer carries a password.
 | `add` | `cwd`; exactly one of `connectionString` and `fields` (`host`, `port`, `database`, `user`, `path`); `password` only with `fields`; `engine` (`postgres`, `sqlserver`, or `mysql`); `name`; `tag` (`dev`, `test`, `prod`); `savePassword`; `wait` | `{ saved: { id, name } }`, `{ cancelled: true }`, or with no `wait` `{ opened: true }` |
 | `import` | `cwd`; `path`; `list`; `wait` | with `list`, or when the scan finds nothing, `{ candidates: [{ name, engine, host?, database?, source, tag, passwordFound }] }`; else as `add` |
 | `list` | none | `{ connections: [{ id, name, engine, tag }] }`, those with `agentAccess` |
-| `query` | `connection`; `sql`; `format` (`json`, `csv`, `md`); `limit` | `{ output, truncated, failed }`; every runner error is a 400 |
+| `query` | `connection`; `sql`; `format` (`json`, `csv`, `md`); `limit`; `cwd` (absent from an older `bb`) | `{ output, truncated, failed }`; every runner error is a 400 |
+| `open` | `cwd`; `connection`; `sql`; `run`; `collapsed`; `tab` | `{ opened: { id, name, tag } }`, at once; a refusal is a 400 |
+
+For `open`, the record is found as **Finding the connection** describes, over every saved record,
+and the core emits `cli://command` (app.md 3.13) with the `/db` request's calling pty and a
+`database` action, `{ connectionId, sql?, run }`, which the page opens as `bb db open`'s pane
+(4.33). No result reaches `bb`, so the record needs no `agentAccess`. `run` needs `sql`, and goes
+through the agent refusal above with the write classifier applied on SQLite as well, since the
+pane, unlike the agent's session, does not open SQLite read-only, so an agent cannot write through
+the user's pane; SQL without
+`run` only fills the editor, where the pane's write confirmations apply when the user runs it.
+
+**Finding the connection.** `resolve.rs` turns `query`'s and `open`'s `connection` into one saved
+record. The record whose id it is wins, then the one named exactly it (several fail, listing their
+ids), then the one named it ignoring case. Anything else is keywords, split on spaces and commas,
+with filler (`the`, `db`, `database`, `in`, ...) dropped unless nothing else is left. Each keyword
+must match the record: its tag, through synonyms (`dev`, `development`, `local`, `localhost`;
+`test`, `testing`, `qa`, `uat`, `staging`, `stage`, `stg`; `prod`, `production`, `prd`, `live`),
+scores 8; a whole word of its name 6, part of its name 4; its database or its SQLite file name
+(never the folders, whose user and project names would match nearly anything) 3; its host 2. The
+repo of `cwd` is scanned as `import` scans it, only once keywords are in play, and a candidate
+pointing at the record (the page's duplicate rule, `matchSaved`: engine, host ignoring case, port
+with the engine's default, database, and user, or the same SQLite file) lends its tag and its
+source, key, and project (score 2) to the record. Of several matches, those the repo points at are
+kept when there are any, then those with the highest total; one left wins, and several fail listing
+up to eight (name, id, engine, tag, database, and "in this repo"). No match fails saying so, adding
+that the repo holds a matching connection string that is not saved, and that `bb db import` offers
+it, when one is. No error repeats the argument.
 
 For `add`, a connection string goes through `conn_string::parse` with `engine` as the hint. Fields
 build a record without one: a `path` makes a SQLite connection (the path resolved against `cwd`,
@@ -1004,6 +1030,14 @@ remembers, a token command, `integrated`, or `none`; when a password is needed, 
 needs a password; Connect asks for it." and the pane stays unconnected until Connect, which opens
 the prompt. A layout keeps the connection id, `database`, `treeCollapsed`, and `treeWidth` and saves a null
 `queryId`, so it opens a fresh query.
+
+**Opened by `bb db open`.** The `database` CLI action (3.36, the `/db` route) opens a new pane
+through `openPane` beside the calling terminal, or in a tab or collapsed, with the connection
+selected and the SQL as its editor's text (saved to a fresh query file like typing, though not an
+edit). Without `run` the pane makes the restored pane's quiet connect. With `run` it runs the whole
+editor instead when first shown, which connects with the password prompt, since the user asked to
+see the results; the write confirmations apply as to any run. The SQL and `run` are not part of the
+saved state.
 
 **Closing.** Closing the pane disconnects its session and deletes its query file once a pending
 save has been cancelled, as for a scratch pad (4.15). Ctrl+W on a pane with text asks first

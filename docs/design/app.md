@@ -50,7 +50,8 @@ outside it.
 | `bb db add [--name n] [--tag dev\|test\|prod] [--engine postgres\|sqlserver\|mysql] [--save-password] [--no-wait]` | Reads a connection string from standard input (or, with `--host`, `--port`, `--database`, `--user`, or `--path`, builds the connection from those, and `--password-stdin` reads the password alone) and proposes it in the connection dialog (3.36, 4.33); prints the saved name and id, or exits 1 with "cancelled" |
 | `bb db import [path] [--list] [--no-wait]` | Scans the folder's repo (or `path`) for connection strings and offers them in the dialog's candidate list; `--list` prints them (never a password) and opens nothing |
 | `bb db list` | Lists the saved connections with agent access: name, id, engine, and tag |
-| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs SQL on a connection with agent access, by name or id, without its password, and prints the result (3.36) |
+| `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs SQL on a connection with agent access, by id, name, or keywords, without its password, and prints the result (3.36) |
+| `bb db open <connection> ["<sql>"] [--run]` | Opens a Database pane on any saved connection with the SQL in its editor, running it with `--run` (SQL that reads only); nothing comes back but the connection's name, id, and tag (3.36, 4.33) |
 | `bb skill install` | Writes the Claude Code skill that teaches `bb` to `~/.claude/skills/bashboard/SKILL.md` |
 | `bb help` | Lists the commands |
 
@@ -177,7 +178,8 @@ from the command; for the other commands the words after it are ordinary argumen
   from the Accounts tab.
 - The core emits `cli://command` with the pane id and the resolved request; the front end's
   `Workspace` carries it out exactly as the matching dashboard or keyboard action would, so `bb`
-  can do nothing the UI cannot.
+  can do nothing the UI cannot. The `/db` route emits the same event for `bb db open`, with a
+  `database` action (3.36), since only it reads the saved connections.
 
 ## 3.14 Shell integration install (`src-tauri/src/shell_integration.rs`)
 
