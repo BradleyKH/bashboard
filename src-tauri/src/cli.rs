@@ -3,6 +3,7 @@
 //! Pure: no Tauri types. The hook receiver passes the body and the calling pty id to [`parse`]
 //! and emits the resolved [`CliCommand`] as `cli://command`; an `Err` becomes a 400.
 
+use crate::containers::Engine;
 use crate::files::{display, find_repo, normalize};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,13 @@ pub struct CliCommand {
     pub action: CliAction,
 }
 
+/// A 1-based, inclusive span of lines; `start <= end`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct LineRange {
+    pub start: u32,
+    pub end: u32,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CliAction {
@@ -27,6 +35,9 @@ pub enum CliAction {
         path: String,
         is_dir: bool,
         root: String,
+        /// Lines to mark in a file's preview, from `bb open <file>:<start>-<end>` or `:<line>`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        range: Option<LineRange>,
     },
     Edit {
         path: String,
@@ -36,21 +47,47 @@ pub enum CliAction {
     Git {
         root: String,
     },
+    /// The Git pane's log narrowed to one file's history; `path` is absolute.
+    GitLog {
+        root: String,
+        path: String,
+    },
+    /// The Git pane on one commit; `hash` is 4 to 40 lowercase hex digits.
+    GitShow {
+        root: String,
+        hash: String,
+    },
     Search {
         root: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         query: Option<String>,
     },
+    /// Text for a scratch pad. `bb scratch` sends it through `/pane`, which fills `to` (the pane
+    /// id of the pad to append to; none opens a new pad) and `title` (a pane name for the pad).
     Scratch {
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     /// The working directory's repo root, or none for the Overview outside a repo.
     Ship {
         #[serde(skip_serializing_if = "Option::is_none")]
         root: Option<String>,
     },
+    /// One pull request in the repo's Ship pane, from `bb ship pr` through `/pane`, not `/cli`.
+    ShipPull {
+        root: String,
+        number: u32,
+    },
     Ports,
     Containers,
+    /// One container's logs in the Containers pane, from `bb containers logs` through `/pane`.
+    ContainerLogs {
+        engine: Engine,
+        id: String,
+    },
     /// `playPause`, `next`, or `previous`, sent to the app playing media.
     Media {
         command: &'static str,
@@ -139,6 +176,8 @@ pub fn parse(body: &[u8], pty_id: u32) -> Result<CliCommand, String> {
             } else {
                 args.join(" ")
             },
+            to: None,
+            title: None,
         },
         "term" => term(&cwd, &args, command_words)?,
         "ship" => {
@@ -164,7 +203,12 @@ pub fn parse(body: &[u8], pty_id: u32) -> Result<CliCommand, String> {
     // keyboard does; they never split the calling pane, so there is nothing to collapse.
     let app_wide = matches!(
         action,
-        CliAction::Ship { .. } | CliAction::Ports | CliAction::Containers | CliAction::Media { .. }
+        CliAction::Ship { .. }
+            | CliAction::ShipPull { .. }
+            | CliAction::Ports
+            | CliAction::Containers
+            | CliAction::ContainerLogs { .. }
+            | CliAction::Media { .. }
     );
     if collapsed && app_wide {
         return Err(format!("--collapsed does not apply to bb {}", req.command));
@@ -189,10 +233,14 @@ fn resolve_existing(cwd: &Path, arg: &str) -> Result<PathBuf, String> {
 
 fn open(cwd: &Path, args: &[String]) -> Result<CliAction, String> {
     let [arg] = args else {
-        return Err("usage: bb open <path>".into());
+        return Err("usage: bb open <path>[:<line>[-<line>]]".into());
     };
-    let path = resolve_existing(cwd, arg)?;
+    let (target, range) = split_range(arg)?;
+    let path = resolve_existing(cwd, target)?;
     let is_dir = path.is_dir();
+    if is_dir && range.is_some() {
+        return Err("a line range needs a file, not a folder".into());
+    }
     // A file's repo is found from its folder; the fallback root of find_repo would be the file.
     let start = if is_dir {
         Some(path.as_path())
@@ -207,7 +255,39 @@ fn open(cwd: &Path, args: &[String]) -> Result<CliAction, String> {
         path: display(&path),
         is_dir,
         root,
+        range,
     })
+}
+
+/// Splits a trailing `:<line>` or `:<start>-<end>` off `arg`, leaving a bare drive letter (`C:`)
+/// alone. The errors match the page's `rangeError` wording.
+fn split_range(arg: &str) -> Result<(&str, Option<LineRange>), String> {
+    let Some((head, tail)) = arg.rsplit_once(':') else {
+        return Ok((arg, None));
+    };
+    let bare_drive = head.len() == 1 && head.chars().all(|c| c.is_ascii_alphabetic());
+    let (first, second) = match tail.split_once('-') {
+        Some((a, b)) => (a, Some(b)),
+        None => (tail, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if head.is_empty() || bare_drive || !digits(first) || !second.map_or(true, digits) {
+        return Ok((arg, None));
+    }
+    let line = |s: &str| match s.parse::<u32>() {
+        Ok(n) if n >= 1 => Ok(n),
+        Ok(_) => Err("line numbers start at 1".to_string()),
+        Err(_) => Err("a line number is too large".to_string()),
+    };
+    let start = line(first)?;
+    let end = match second {
+        Some(s) => line(s)?,
+        None => start,
+    };
+    if end < start {
+        return Err("the range ends before it starts".into());
+    }
+    Ok((head, Some(LineRange { start, end })))
 }
 
 /// Splits a trailing `:<digits>` off `arg`, leaving a bare drive letter (`C:`) alone.
@@ -238,15 +318,52 @@ fn edit(cwd: &Path, args: &[String]) -> Result<CliAction, String> {
     })
 }
 
+const GIT_USAGE: &str = "usage: bb git [log <path> | show <commit>]";
+
 fn git(cwd: &Path, args: &[String]) -> Result<CliAction, String> {
-    if !args.is_empty() {
-        return Err("usage: bb git".into());
+    match args {
+        [] => Ok(CliAction::Git {
+            root: git_root(cwd)?,
+        }),
+        [sub, arg] if sub == "log" => git_log(cwd, arg),
+        [sub, arg] if sub == "show" => {
+            let hash = arg.trim();
+            if !(4..=40).contains(&hash.len()) || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("a commit hash is 4 to 40 hex digits".into());
+            }
+            Ok(CliAction::GitShow {
+                root: git_root(cwd)?,
+                hash: hash.to_ascii_lowercase(),
+            })
+        }
+        _ => Err(GIT_USAGE.into()),
     }
-    let info = find_repo(&display(cwd))?;
+}
+
+fn git_root(dir: &Path) -> Result<String, String> {
+    let info = find_repo(&display(dir))?;
     if !info.is_git {
         return Err("not a git repository".into());
     }
-    Ok(CliAction::Git { root: info.root })
+    Ok(info.root)
+}
+
+/// A path that still exists finds its repo from its own folder, as `bb open` does; a deleted
+/// one, whose history is still worth reading, from the working directory.
+fn git_log(cwd: &Path, arg: &str) -> Result<CliAction, String> {
+    let path = normalize(&display(&cwd.join(arg)))?;
+    let from = if path.is_dir() {
+        Some(path.as_path())
+    } else if path.exists() {
+        path.parent()
+    } else {
+        None
+    };
+    let root = git_root(from.unwrap_or(cwd))?;
+    Ok(CliAction::GitLog {
+        root,
+        path: display(&path),
+    })
 }
 
 fn no_args(command: &str, args: &[String]) -> Result<(), String> {
@@ -293,6 +410,15 @@ fn browse(cwd: &Path, args: &[String]) -> Result<CliAction, String> {
         _ => return Err(BROWSE_USAGE.into()),
     };
     Ok(CliAction::Browse { url })
+}
+
+/// `bb browse <url> --shot`'s address, read as `bb browse` reads it from the folder `bb` ran in.
+pub fn browse_url(cwd: &str, text: &str) -> Result<String, String> {
+    let cwd = normalize(cwd)?;
+    if !cwd.is_dir() {
+        return Err("The working directory does not exist.".into());
+    }
+    normalize_browse_url(&cwd, text.trim())
 }
 
 fn normalize_browse_url(cwd: &Path, text: &str) -> Result<String, String> {
@@ -457,6 +583,7 @@ mod tests {
                 path: abs(&dir.join("src")),
                 is_dir: true,
                 root: abs(&dir),
+                range: None,
             }
         );
         let _ = fs::remove_dir_all(&dir);
@@ -472,6 +599,7 @@ mod tests {
                 path: abs(&dir.join("src").join("a.rs")),
                 is_dir: false,
                 root: abs(&dir),
+                range: None,
             }
         );
 
@@ -625,6 +753,15 @@ mod tests {
         let _ = fs::remove_dir_all(&plain);
     }
 
+    /// A scratch action as `/cli` builds it: text only, for a new pad.
+    fn scratch(text: &str) -> CliAction {
+        CliAction::Scratch {
+            text: text.into(),
+            to: None,
+            title: None,
+        }
+    }
+
     #[test]
     fn scratch_prefers_args_over_stdin() {
         let dir = temp_dir("scratch");
@@ -637,17 +774,13 @@ mod tests {
         };
         assert_eq!(
             with(&["hello", "world"], Some("piped")),
-            CliAction::Scratch {
-                text: "hello world".into()
-            }
+            scratch("hello world")
         );
         assert_eq!(
             with(&[], Some("piped")),
-            CliAction::Scratch {
-                text: "piped".into()
-            }
+            scratch("piped")
         );
-        assert_eq!(with(&[], None), CliAction::Scratch { text: String::new() });
+        assert_eq!(with(&[], None), scratch(""));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -696,7 +829,7 @@ mod tests {
         );
         let cmd = run("scratch", &["-t", "--", "-t", "x"], &dir).unwrap();
         assert!(cmd.tab);
-        assert_eq!(cmd.action, CliAction::Scratch { text: "-t x".into() });
+        assert_eq!(cmd.action, scratch("-t x"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -955,6 +1088,7 @@ mod tests {
                 path: "p".into(),
                 is_dir: false,
                 root: "r".into(),
+                range: Some(LineRange { start: 2, end: 9 }),
             },
         };
         assert_eq!(
@@ -963,7 +1097,10 @@ mod tests {
                 "ptyId": 3,
                 "collapsed": true,
                 "tab": false,
-                "action": { "kind": "open", "path": "p", "isDir": false, "root": "r" }
+                "action": {
+                    "kind": "open", "path": "p", "isDir": false, "root": "r",
+                    "range": { "start": 2, "end": 9 }
+                }
             })
         );
         let edit = CliAction::Edit {
@@ -984,8 +1121,17 @@ mod tests {
         );
         let git = serde_json::to_value(CliAction::Git { root: "r".into() }).unwrap();
         assert_eq!(git, json!({ "kind": "git", "root": "r" }));
-        let scratch = serde_json::to_value(CliAction::Scratch { text: "t".into() }).unwrap();
+        let scratch = serde_json::to_value(scratch("t")).unwrap();
         assert_eq!(scratch, json!({ "kind": "scratch", "text": "t" }));
+        let aimed = CliAction::Scratch {
+            text: "t".into(),
+            to: Some("v2".into()),
+            title: Some("Draft".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(aimed).unwrap(),
+            json!({ "kind": "scratch", "text": "t", "to": "v2", "title": "Draft" })
+        );
         let term = CliAction::Term {
             cwd: "c".into(),
             command: None,
@@ -1000,5 +1146,95 @@ mod tests {
             serde_json::to_value(CliAction::Containers).unwrap(),
             json!({ "kind": "containers" })
         );
+        let log = CliAction::GitLog { root: "r".into(), path: "r/a".into() };
+        assert_eq!(serde_json::to_value(log).unwrap(), json!({ "kind": "gitLog", "root": "r", "path": "r/a" }));
+        let show = CliAction::GitShow { root: "r".into(), hash: "abc1".into() };
+        assert_eq!(serde_json::to_value(show).unwrap(), json!({ "kind": "gitShow", "root": "r", "hash": "abc1" }));
+        let pull = CliAction::ShipPull { root: "r".into(), number: 12 };
+        assert_eq!(serde_json::to_value(pull).unwrap(), json!({ "kind": "shipPull", "root": "r", "number": 12 }));
+        let logs = CliAction::ContainerLogs { engine: Engine::Podman, id: "abc".into() };
+        assert_eq!(
+            serde_json::to_value(logs).unwrap(),
+            json!({ "kind": "containerLogs", "engine": "podman", "id": "abc" })
+        );
+    }
+
+    fn open_range(arg: &str, cwd: &Path) -> Result<Option<LineRange>, String> {
+        match run("open", &[arg], cwd)?.action {
+            CliAction::Open { range, .. } => Ok(range),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn open_takes_a_line_or_a_range() {
+        let dir = repo("open-range");
+        assert_eq!(open_range("src/a.rs:10-20", &dir), Ok(Some(LineRange { start: 10, end: 20 })));
+        assert_eq!(open_range("src/a.rs:7", &dir), Ok(Some(LineRange { start: 7, end: 7 })));
+        assert_eq!(open_range("src/a.rs:5-5", &dir), Ok(Some(LineRange { start: 5, end: 5 })));
+        assert_eq!(open_range("src/a.rs", &dir), Ok(None));
+        let with_drive = format!("{}:3-4", abs(&dir.join("src").join("a.rs")));
+        assert_eq!(open_range(&with_drive, &dir), Ok(Some(LineRange { start: 3, end: 4 })));
+        let CliAction::Open { path, .. } = run("open", &["src/a.rs:1-2"], &dir).unwrap().action else {
+            panic!("expected open");
+        };
+        assert_eq!(path, abs(&dir.join("src").join("a.rs")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_rejects_bad_ranges_in_the_page_wording() {
+        let dir = repo("open-range-bad");
+        assert_eq!(open_range("src/a.rs:20-10", &dir), Err("the range ends before it starts".into()));
+        assert_eq!(open_range("src/a.rs:0", &dir), Err("line numbers start at 1".into()));
+        assert_eq!(open_range("src/a.rs:0-3", &dir), Err("line numbers start at 1".into()));
+        assert_eq!(open_range("src/a.rs:1-99999999999", &dir), Err("a line number is too large".into()));
+        assert_eq!(open_range("src:1-2", &dir), Err("a line range needs a file, not a folder".into()));
+        // Not a range, so part of a name that does not exist.
+        for arg in ["src/a.rs:1-", "src/a.rs:-3", "src/a.rs:a-b", "src/a.rs:1-2-3"] {
+            assert!(open_range(arg, &dir).unwrap_err().contains("no such"), "{arg}");
+        }
+        assert_eq!(split_range("C:12-13").unwrap(), ("C:12-13", None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_log_takes_a_path_in_its_repo() {
+        let dir = repo("git-log");
+        let sub = dir.join("src");
+        assert_eq!(
+            run("git", &["log", "a.rs"], &sub).unwrap().action,
+            CliAction::GitLog { root: abs(&dir), path: abs(&sub.join("a.rs")) }
+        );
+        // A deleted file still has a history; its repo comes from the working directory.
+        assert_eq!(
+            run("git", &["log", "gone.rs"], &sub).unwrap().action,
+            CliAction::GitLog { root: abs(&dir), path: abs(&sub.join("gone.rs")) }
+        );
+        assert!(run("git", &["log", "-t", "a.rs"], &sub).unwrap().tab);
+        assert_eq!(run("git", &["log"], &dir).unwrap_err(), GIT_USAGE);
+        assert_eq!(run("git", &["log", "a", "b"], &dir).unwrap_err(), GIT_USAGE);
+        assert_eq!(run("git", &["blame", "a"], &dir).unwrap_err(), GIT_USAGE);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_show_checks_the_hash() {
+        let dir = repo("git-show");
+        assert_eq!(
+            run("git", &["show", "ABCDEF12"], &dir).unwrap().action,
+            CliAction::GitShow { root: abs(&dir), hash: "abcdef12".into() }
+        );
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        assert!(run("git", &["show", full], &dir).is_ok());
+        for bad in ["abc", "xyz123", &format!("{full}8"), "12 34"] {
+            assert_eq!(run("git", &["show", bad], &dir).unwrap_err(), "a commit hash is 4 to 40 hex digits", "{bad}");
+        }
+        let plain = temp_dir("git-show-plain");
+        if !find_repo(&display(&plain)).unwrap().is_git {
+            assert_eq!(run("git", &["show", "abcd"], &plain).unwrap_err(), "not a git repository");
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&plain);
     }
 }

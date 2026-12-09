@@ -98,6 +98,8 @@ export class ContainersPane implements PaneView {
   private shownKey: string | null = null;
   /** The rendered row element for each container key. */
   private readonly rows = new Map<string, HTMLElement>();
+  /** A `showLogs` call made before the first snapshot; it runs when the snapshot arrives. */
+  private pendingLogs: { engine: Engine; id: string; settle: (opened: boolean) => void } | null = null;
   private disposed = false;
   private windowShown = true;
   private readonly unsubscribe: () => void;
@@ -134,6 +136,7 @@ export class ContainersPane implements PaneView {
       this.snapshot = s;
       this.pruneStats();
       this.render();
+      this.runPendingLogs();
     });
     this.listen(this.host, 'focusin', () => opts.onFocus());
     this.listen(this.host, 'keydown', (e) => this.onKeyDown(e as KeyboardEvent));
@@ -155,6 +158,35 @@ export class ContainersPane implements PaneView {
     this.expandedGroups.add(key);
     this.render();
     void this.pollStats();
+  }
+
+  /**
+   * Opens and follows one container's logs, expanding its group so its row shows. Safe right after
+   * construction: until the first snapshot arrives the call waits for it. Resolves true once the
+   * logs are open, false when the container is not in the list (or the pane is disposed first).
+   */
+  showLogs(engine: Engine, id: string): Promise<boolean> {
+    this.pendingLogs?.settle(false);
+    return new Promise((settle) => {
+      this.pendingLogs = { engine, id, settle };
+      if (this.opts.store.ready) this.runPendingLogs();
+    });
+  }
+
+  private runPendingLogs(): void {
+    const want = this.pendingLogs;
+    if (!want || this.disposed) return;
+    this.pendingLogs = null;
+    const key = containerKey(want);
+    const c = this.snapshot.containers.find((x) => containerKey(x) === key);
+    if (!c) {
+      want.settle(false);
+      return;
+    }
+    const group = groupContainers(this.snapshot.containers).find((g) => g.containers.some((x) => containerKey(x) === key));
+    if (group) this.expandGroup(group.key);
+    this.openLogs(c);
+    want.settle(true);
   }
 
   focus(): void {
@@ -196,6 +228,8 @@ export class ContainersPane implements PaneView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.pendingLogs?.settle(false);
+    this.pendingLogs = null;
     this.unsubscribe();
     this.unwatchWindow();
     this.syncStats();

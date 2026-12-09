@@ -165,7 +165,10 @@ off. `restore.resumeSessions` covers every agent; a settings file that holds the
 
 Opening a named layout (4.6) rebuilds one tab the same way, appended as a new tab with the
 layout's terminals in their saved directories and profiles. Session ids are always null in a
-layout, so no agent session is resumed.
+layout, so no agent session is resumed. Each pane's name (4.4) is saved and restored with the
+workspace and with layouts. A terminal's `openedByCli` and `agentsAllowed` (9.3) come back
+with a restored workspace, where its shells are the ones the user and agents had, and not with a
+layout, which opens shells the user starts.
 
 ## 4.10 Tabs
 
@@ -328,7 +331,12 @@ folder another pane was opened for. A pane's repo is the repo (3.8) of its folde
   which for other kinds is the folder's name, a scratch pad's first line, "Containers", "Ports", or
   a Database pane's connection name ("Database" with none);
   a Ship pane shows its repo's folder name ("Ship" on the Overview), and a Local Browser pane its
-  page title, else the URL's host, else "Local Browser".
+  page title, else the URL's host, else "Local Browser". A pane's user-given name (4.4) replaces
+  its title in all of these, and so in a tab that follows it.
+- **Names and the pane registry.** `Workspace` holds each named pane's name (`setPaneName`,
+  `paneName`, `paneTitle`) and the terminals' access flags (`cliOpened`, `agentsAllowed`), and
+  pushes the list of panes, with them, to the core on every change (3.37), so `bb` can find a pane
+  by its name or its place. `registryEntry` in `paneRegistryModel.ts` builds each entry.
 - **Restore.** Each kind saves its state with the workspace (section 7): a Files pane's folder,
   selected file, sort, view, open tree folders, and whether its preview is expanded (4.12), a Git
   pane's repo and tab, a Ship pane's repo, tab, and filters (or the Overview), a Search pane's

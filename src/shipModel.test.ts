@@ -10,12 +10,14 @@ import {
   duration,
   finishedSince,
   finishToast,
+  findPull,
   groupPulls,
   isActive,
   noticeFor,
   pollSecs,
   splitLogAtLine,
   pullLimitNote,
+  pullMissingText,
   prNounOf,
   pullPollSecs,
   relativeTime,
@@ -241,6 +243,22 @@ describe('pullLimitNote', () => {
     expect(pullLimitNote(50, 50, 'pull request')).toBeNull();
     expect(pullLimitNote(3, 3, 'pull request')).toBeNull();
     expect(pullLimitNote(50, null, 'pull request')).toBeNull();
+  });
+});
+
+describe('findPull', () => {
+  it('finds a pull request by its number, not its id or position', () => {
+    const pulls = [pr({ number: 7 }), pr({ number: 12, title: 'twelve' })];
+    expect(findPull(pulls, 12)?.title).toBe('twelve');
+    expect(findPull(pulls, 8)).toBeNull();
+    expect(findPull([], 7)).toBeNull();
+  });
+});
+
+describe('pullMissingText', () => {
+  it('says the number is out of the latest list, with the host noun, and never calls it nonexistent', () => {
+    expect(pullMissingText(12, 'pull request')).toBe('#12 is not in the 50 most recent pull requests.');
+    expect(pullMissingText(3, 'merge request')).toBe('#3 is not in the 50 most recent merge requests.');
   });
 });
 

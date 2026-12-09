@@ -46,6 +46,8 @@ export interface PaneFactoryContext {
   readonly hosts: Map<string, HTMLElement>;
   /** Container shell pane ids to their container's name. */
   readonly containerShells: Map<string, string>;
+  /** Terminals a `bb` command opened. */
+  readonly cliOpened: Set<string>;
   /** Where Fix with agent delivers its prompt. */
   readonly fixAgentHost: FixAgentHost;
   paneStatus(): PaneStatus;
@@ -70,6 +72,11 @@ export interface PaneFactoryContext {
   moveToNewTab(id: string): void;
   /** False for a pane alone in its tab. */
   canMoveToNewTab(id: string): boolean;
+  /** An inline rename on the pane's strip ended with the box's text, or null when canceled. */
+  paneRenamed(id: string, value: string | null): void;
+  /** Whether agents may read and type into the terminal, and why. */
+  agentAccess(id: string): { openedByCli: boolean; allowed: boolean };
+  setAgentsAllowed(id: string, on: boolean): boolean;
   startPathDrag(paths: string[], e: PointerEvent, move?: PathDrag['move']): void;
   insertPathIntoTab(id: string, paths: string[], baseRoot: string): void;
   insertTextIntoTab(id: string, text: string): void;
@@ -112,6 +119,7 @@ export class PaneFactory {
     strip.setActions(
       pane.stripActions ?? terminalActions(this.pinPickerHandler(id, spec), this.sessionsHandler(id, spec)),
     );
+    if (spec.kind === 'terminal') strip.setAgentAccess(this.ctx.agentAccess(id));
     this.ctx.paneStatus().register(id, strip);
     this.ctx.paneStatus().refresh(id);
     return pane;
@@ -218,6 +226,11 @@ export class PaneFactory {
         onNewPin: this.newPinHandler(id, spec),
         onMoveToNewTab: () => ctx.moveToNewTab(id),
         canMoveToNewTab: () => ctx.canMoveToNewTab(id),
+        onRename: (value) => ctx.paneRenamed(id, value),
+        ...(spec.kind === 'terminal' && {
+          agentAccess: () => ctx.agentAccess(id),
+          onToggleAgentAccess: () => void ctx.setAgentsAllowed(id, !ctx.agentAccess(id).allowed),
+        }),
       },
       spec.kind,
     );
@@ -267,6 +280,7 @@ export class PaneFactory {
   ): TerminalPane {
     const { ctx } = this;
     if (spec.container) ctx.containerShells.set(id, spec.container.name);
+    if (spec.openedByCli) ctx.cliOpened.add(id);
     return new TerminalPane({
       host,
       paneId: id,

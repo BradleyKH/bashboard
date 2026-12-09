@@ -82,6 +82,20 @@ mod tests {
     }
 
     #[test]
+    fn skill_names_every_command() {
+        let reference: serde_json::Value =
+            serde_json::from_str(include_str!("../cli-commands.json")).unwrap();
+        let commands = reference["commands"].as_array().unwrap();
+        assert!(!commands.is_empty());
+        let missing: Vec<&str> = commands
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .filter(|name| !SKILL.contains(&format!("bb {name}")))
+            .collect();
+        assert!(missing.is_empty(), "SKILL.md never mentions: {missing:?}");
+    }
+
+    #[test]
     fn install_writes_updates_and_refuses_foreign_files() {
         let home = std::env::temp_dir().join(format!("bb-skill-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);

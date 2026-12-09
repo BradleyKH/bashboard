@@ -13,6 +13,7 @@ import type { SavedPane, SavedTab } from './savedWorkspace';
 import type { ShipTab } from './shipModel';
 import { ShipPane } from './shipPane';
 import type { TabState } from './tabs';
+import { showToast } from './toast';
 import type { TabStore } from './tabStore';
 import type { LaunchTarget, OpenPaneOptions, PaneSpec } from './workspaceTypes';
 
@@ -26,7 +27,8 @@ export interface PaneRoutingContext {
   containerRect(): Rect;
   focusPane(id: string): void;
   expandPane(id: string): void;
-  openPane(spec: PaneSpec, opts?: OpenPaneOptions): void;
+  /** The new pane's id, or undefined when it could not be opened. */
+  openPane(spec: PaneSpec, opts?: OpenPaneOptions): string | undefined;
   openLayout(saved: SavedTab, name: string): void;
 }
 
@@ -92,7 +94,7 @@ export function launchTarget(ctx: PaneRoutingContext, kind: PaneKind, root: stri
 
 /**
  * Design 4.12: shows the folder in the active tab's Files pane for that repo, or opens one as
- * a split of the focused pane.
+ * a split of the focused pane. A `range` marks those lines of the selected file.
  */
 export function showFiles(ctx: PaneRoutingContext, req: FilesRequest, opts: OpenPaneOptions): void {
   const route = routeFilesRequest(filesPanes(ctx), req);
@@ -100,23 +102,36 @@ export function showFiles(ctx: PaneRoutingContext, req: FilesRequest, opts: Open
   if ('reuse' in route && !opts.tab) {
     const pane = ctx.paneViews.get(route.reuse) as FilesPane;
     show(ctx, route.reuse);
-    void pane.showFolder(req.folder, req.select);
+    if (req.range && req.select) showFileRange(pane, req.select, req);
+    else void pane.showFolder(req.folder, req.select);
     return;
   }
-  ctx.openPane({ kind: 'files', folder: req.folder, selected: req.select ?? null, root: req.root }, opts);
+  const id = ctx.openPane({ kind: 'files', folder: req.folder, selected: req.select ?? null, root: req.root }, opts);
+  const pane = id === undefined ? undefined : ctx.paneViews.get(id);
+  // A new pane takes the range like a reused one; its first listing, already started, is superseded.
+  if (pane instanceof FilesPane && req.range && req.select) showFileRange(pane, req.select, req);
+}
+
+function showFileRange(pane: FilesPane, path: string, req: FilesRequest): void {
+  pane
+    .showFile(path, req.range ?? null)
+    .then((shown) => {
+      if (!shown) showToast('That file is not in the Files pane listing, so its lines are not marked.');
+    })
+    .catch((e: unknown) => showToast(e instanceof Error ? e.message : String(e)));
 }
 
 /**
  * Design 4.13: focuses the active tab's Git pane for that repo, or opens one as a split of the
- * focused pane.
+ * focused pane. Returns the pane, or null when none could be opened.
  */
-export function showGit(ctx: PaneRoutingContext, root: string, opts: OpenPaneOptions): void {
+export function showGit(ctx: PaneRoutingContext, root: string, opts: OpenPaneOptions): GitPane | null {
   const route = routeGitRequest(gitPanes(ctx), root);
-  if ('reuse' in route && !opts.tab) {
-    show(ctx, route.reuse);
-    return;
-  }
-  ctx.openPane({ kind: 'git', root }, opts);
+  const id = 'reuse' in route && !opts.tab ? route.reuse : undefined;
+  if (id !== undefined) show(ctx, id);
+  const shown = id ?? ctx.openPane({ kind: 'git', root }, opts);
+  const pane = shown === undefined ? undefined : ctx.paneViews.get(shown);
+  return pane instanceof GitPane ? pane : null;
 }
 
 /**
@@ -143,23 +158,25 @@ function showOrAppendTab(
  * Design 4.16: shows the first Containers pane in tab order, or appends a Containers tab, then
  * expands the groups with those `ContainerGroup` keys.
  */
-export function openContainers(ctx: PaneRoutingContext, groupKeys: string[]): void {
+export function openContainers(ctx: PaneRoutingContext, groupKeys: string[]): ContainersPane | null {
   const id = showOrAppendTab(ctx, (v) => v instanceof ContainersPane, 'Containers', {
     key: 'c',
     kind: 'containers',
     collapsed: false,
   });
   const pane = id ? ctx.paneViews.get(id) : undefined;
-  if (pane instanceof ContainersPane) for (const key of groupKeys) pane.expandGroup(key);
+  if (!(pane instanceof ContainersPane)) return null;
+  for (const key of groupKeys) pane.expandGroup(key);
+  return pane;
 }
 
 /**
  * Design 4.20: shows a Ship pane already drilled into `target` (a repo root or
  * `remote:<repo>`), else the first Ship pane in tab order drilled into it, else appends a
  * Ship tab on it. A null target shows the first Ship pane as it is, or a new one on the
- * Overview.
+ * Overview. Returns the pane, or null when none could be shown.
  */
-export function openShip(ctx: PaneRoutingContext, target: string | null, tab?: ShipTab): void {
+export function openShip(ctx: PaneRoutingContext, target: string | null, tab?: ShipTab): ShipPane | null {
   // samePath because a pane rewrites a folder inside the repo to the repo's root.
   const drilledTo = (v: PaneView | undefined) => {
     const root = v instanceof ShipPane ? v.root() : null;
@@ -175,8 +192,10 @@ export function openShip(ctx: PaneRoutingContext, target: string | null, tab?: S
     collapsed: false,
   });
   const pane = id ? ctx.paneViews.get(id) : undefined;
+  if (!(pane instanceof ShipPane)) return null;
   // A null target means the Overview, so an existing pane drilled into a repo backs out to it.
-  if (pane instanceof ShipPane) pane.drill(target, tab);
+  pane.drill(target, tab);
+  return pane;
 }
 
 /**
@@ -197,16 +216,17 @@ export function openPorts(ctx: PaneRoutingContext, key: string | undefined, show
 
 /**
  * Design 4.21: a Local Browser pane on `url` (null for its start page), split beside `fromPaneId`
- * or the focused pane; `tab` opens it alone in a new tab, `collapsed` opens it collapsed.
+ * or the focused pane; `tab` opens it alone in a new tab, `collapsed` opens it collapsed. Returns
+ * the new pane's id, or undefined when there was no room for it.
  */
 export function openLocalBrowser(
   ctx: PaneRoutingContext,
   url: string | null,
   opts: { tab?: boolean; collapsed?: boolean; fromPaneId?: string },
-): void {
+): string | undefined {
   const { fromPaneId, ...place } = opts;
   if (fromPaneId && !place.tab && !ctx.store.isCollapsed(fromPaneId) && ctx.paneViews.has(fromPaneId)) {
     ctx.focusPane(fromPaneId);
   }
-  ctx.openPane({ kind: 'browser', url }, place);
+  return ctx.openPane({ kind: 'browser', url }, place);
 }

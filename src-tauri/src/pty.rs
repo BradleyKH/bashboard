@@ -126,6 +126,8 @@ struct Pane {
     pid: u32,
     started_at: u64,
     stream: Arc<Mutex<Stream>>,
+    /// Columns and rows as last spawned or resized, for `bb term read` to model wrapping.
+    size: (u16, u16),
 }
 
 type DataSink = Box<dyn FnMut(&[u8]) -> bool + Send>;
@@ -136,6 +138,8 @@ type ExitSink = Box<dyn FnOnce(u32) + Send>;
 /// never blocks on a full pipe while no page reads it.
 struct Stream {
     tail: OutputTail,
+    /// Every byte the pty has written, so a tail shorter than this has lost its start.
+    written: u64,
     on_data: Option<DataSink>,
     on_exit: Option<ExitSink>,
 }
@@ -231,13 +235,22 @@ impl Ptys {
         let started_at = now_ms();
         let stream = Arc::new(Mutex::new(Stream {
             tail: OutputTail::new(TAIL_BYTES),
+            written: 0,
             on_data: Some(Box::new(on_data)),
             on_exit: Some(Box::new(on_exit)),
         }));
         // Registered before the exit watcher starts, so a shell that dies at once is still removed.
         self.inner.panes.lock_or_recover().insert(
             id,
-            Pane { master: pair.master, writer, killer, pid, started_at, stream: Arc::clone(&stream) },
+            Pane {
+                master: pair.master,
+                writer,
+                killer,
+                pid,
+                started_at,
+                stream: Arc::clone(&stream),
+                size: (cols, rows),
+            },
         );
 
         let reading = Arc::clone(&stream);
@@ -251,6 +264,7 @@ impl Ptys {
                         // tail it replays and the next live chunk.
                         let mut s = reading.lock_or_recover();
                         s.tail.push(&buf[..n]);
+                        s.written += n as u64;
                         if let Some(sink) = s.on_data.as_mut() {
                             // A sink that panics is dropped rather than ending this thread, so
                             // the tail keeps filling and a reattached page still gets output.
@@ -310,9 +324,17 @@ impl Ptys {
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+        let mut panes = self.inner.panes.lock_or_recover();
+        let pane = panes.get_mut(&id).ok_or("no such pty")?;
+        pane.master.resize(size(cols, rows)).map_err(|e| e.to_string())?;
+        pane.size = (cols, rows);
+        Ok(())
+    }
+
+    /// The pty's columns and rows, as last spawned or resized.
+    pub fn size(&self, id: u32) -> Result<(u16, u16), String> {
         let panes = self.inner.panes.lock_or_recover();
-        let pane = panes.get(&id).ok_or("no such pty")?;
-        pane.master.resize(size(cols, rows)).map_err(|e| e.to_string())
+        Ok(panes.get(&id).ok_or("no such pty")?.size)
     }
 
     pub fn kill(&self, id: u32) -> Result<(), String> {
@@ -326,6 +348,18 @@ impl Ptys {
 
     pub fn contains(&self, id: u32) -> bool {
         self.inner.panes.lock_or_recover().contains_key(&id)
+    }
+
+    /// The pty's recent raw output, as a reattaching page would replay it, for `bb term read`, and
+    /// whether it is all the pty wrote, so it began on a blank screen.
+    pub fn tail(&self, id: u32) -> Result<(Vec<u8>, bool), String> {
+        let stream = {
+            let panes = self.inner.panes.lock_or_recover();
+            Arc::clone(&panes.get(&id).ok_or("no such pty")?.stream)
+        };
+        let s = stream.lock_or_recover();
+        let replay = s.tail.replay();
+        Ok((replay.to_vec(), replay.len() as u64 == s.written))
     }
 
     pub fn list(&self) -> Vec<PtyInfo> {
@@ -527,6 +561,66 @@ impl Ptys {
                             orphans.iter().any(|o| o.pid != p.pid && o.busy && o.host == host && o.start >= spawned_secs(p.started_at))
                         }));
                 PtyActivity { id: p.id, busy }
+            })
+            .collect()
+    }
+}
+
+/// A process name as `bb panes` shows it, without Windows' `.exe`.
+fn job_label(name: &str) -> String {
+    let cut = name.len().checked_sub(4).filter(|&i| name.get(i..).is_some_and(|e| e.eq_ignore_ascii_case(".exe")));
+    cut.map_or(name, |i| &name[..i]).to_string()
+}
+
+/// The foreground job under the shell at `pty_pid`: the newest non-shell child of the deepest
+/// shell in its shell-only chain (as `shell_busy` descends), else the newest of `orphans`, the
+/// pane's jobs MSYS left without a parent. A job's own children are not the job, so a dev server
+/// started by `pnpm` reads as `pnpm`'s process rather than a worker it spawned.
+fn foreground_job(pty_pid: u32, procs: &ProcNames, start: &impl Fn(u32) -> u64, orphans: &[u32]) -> Option<String> {
+    procs.get(&pty_pid)?;
+    let children_of = |pid: u32| -> Vec<u32> {
+        procs.iter().filter(|(_, p)| p.parent == Some(pid)).map(|(&c, _)| c).collect()
+    };
+    let mut current = pty_pid;
+    let mut seen = HashSet::from([current]);
+    let kids = loop {
+        let kids = children_of(current);
+        match kids.as_slice() {
+            [only] if is_shell(&procs[only].name) && seen.insert(*only) => current = *only,
+            _ => break kids,
+        }
+    };
+    let newest = |pids: &mut dyn Iterator<Item = u32>| {
+        pids.filter(|pid| procs.get(pid).is_some_and(|p| !is_shell(&p.name)))
+            .max_by_key(|&pid| (start(pid), pid))
+            .map(|pid| job_label(&procs[&pid].name))
+    };
+    newest(&mut kids.into_iter()).or_else(|| newest(&mut orphans.iter().copied()))
+}
+
+impl Ptys {
+    /// The foreground job's process name per live pty that runs one, for `bb panes`. Reads the
+    /// whole process table, so it runs on the caller's thread and belongs off the main one.
+    pub fn jobs(&self) -> HashMap<u32, String> {
+        let list = self.list();
+        if list.is_empty() {
+            return HashMap::new();
+        }
+        let mut probe = ActivityProbe::default();
+        let procs = proc_names(&mut probe.sys);
+        let since = list.iter().map(|p| spawned_secs(p.started_at)).min().unwrap_or(0);
+        let orphans = probe.orphans(&procs, since);
+        let sys = &probe.sys;
+        let start = |pid: u32| sys.process(sysinfo::Pid::from_u32(pid)).map_or(0, |p| p.start_time());
+        list.into_iter()
+            .filter_map(|p| {
+                let host = console_host(p.pid);
+                let mine: Vec<u32> = orphans
+                    .iter()
+                    .filter(|o| o.pid != p.pid && host.is_some_and(|h| o.host == h) && o.start >= spawned_secs(p.started_at))
+                    .map(|o| o.pid)
+                    .collect();
+                foreground_job(p.pid, &procs, &start, &mine).map(|job| (p.id, job))
             })
             .collect()
     }
@@ -1008,6 +1102,22 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_size_and_whether_the_tail_is_whole() {
+        let Some(sh) = shell() else { return };
+        let ptys = Ptys::default();
+        let run = start(&ptys, spec(&sh, &["-c", "echo ready; sleep 30"], None));
+        assert_eq!(ptys.size(run.id), Ok((200, 24)));
+        ptys.resize(run.id, 20, 30).unwrap();
+        assert_eq!(ptys.size(run.id), Ok((20, 30)));
+        run.wait_for("ready");
+        let (bytes, whole) = ptys.tail(run.id).unwrap();
+        assert!(whole && !bytes.is_empty());
+        ptys.kill(run.id).unwrap();
+        run.wait_exit();
+        assert!(ptys.size(run.id).is_err());
+    }
+
+    #[test]
     fn strips_inherited_session_vars() {
         let cmd = build_command(&spec("bash", &[], None), 1);
         assert!(cmd.get_env("CLAUDECODE").is_none());
@@ -1123,6 +1233,38 @@ mod tests {
     }
 
     #[test]
+    fn foreground_job_is_the_deepest_shells_newest_child() {
+        let starts: HashMap<u32, u64> = HashMap::from([(3, 10), (4, 20), (5, 30), (6, 40)]);
+        let start = |pid: u32| starts.get(&pid).copied().unwrap_or(0);
+        let mut procs: ProcNames = HashMap::from([(1, proc(Some(0), BASH)), (2, proc(Some(1), BASH))]);
+        assert_eq!(foreground_job(1, &procs, &start, &[]), None);
+        procs.insert(3, proc(Some(2), "PING.EXE"));
+        assert_eq!(foreground_job(1, &procs, &start, &[]).as_deref(), Some("PING"));
+        procs.insert(4, proc(Some(2), "node.exe"));
+        assert_eq!(foreground_job(1, &procs, &start, &[]).as_deref(), Some("node"));
+        // A job's own child is not the job.
+        procs.insert(5, proc(Some(4), "esbuild.exe"));
+        assert_eq!(foreground_job(1, &procs, &start, &[]).as_deref(), Some("node"));
+        // A missing pane process has no job.
+        assert_eq!(foreground_job(9, &procs, &start, &[]), None);
+    }
+
+    #[test]
+    fn foreground_job_falls_back_to_the_panes_orphans() {
+        let start = |pid: u32| u64::from(pid);
+        let procs: ProcNames = HashMap::from([
+            (1, proc(Some(0), BASH)),
+            (7, proc(Some(99), "sleep.exe")),
+            (8, proc(Some(99), BASH)),
+            (9, proc(Some(99), "vim")),
+        ]);
+        assert_eq!(foreground_job(1, &procs, &start, &[7]).as_deref(), Some("sleep"));
+        // Shells among the orphans are not jobs; the newest job wins.
+        assert_eq!(foreground_job(1, &procs, &start, &[7, 8, 9]).as_deref(), Some("vim"));
+        assert_eq!(foreground_job(1, &procs, &start, &[8]), None);
+    }
+
+    #[test]
     fn launcher_chain_with_idle_shell_is_idle() {
         let procs: ProcNames = HashMap::from([
             (1, proc(Some(0), BASH)),
@@ -1228,23 +1370,33 @@ mod tests {
         let ptys = Ptys::default();
         let run = start(&ptys, spec(&sh, &["--login", "-i"], None));
         let mut activity = ActivityProbe::default();
+        let text = || run.text();
         let mut probe = || ptys.activity(&mut activity).iter().find(|a| a.id == run.id).map(|a| a.busy);
-        fn until(probe: &mut impl FnMut() -> Option<bool>, want: bool) -> bool {
-            let deadline = Instant::now() + TIMEOUT;
-            while Instant::now() < deadline {
-                if probe() == Some(want) {
-                    return true;
+        // Every wait here is on a state rather than a duration, so a loaded machine only makes it
+        // longer; but a shell starved of CPU has been seen to take 40 seconds to run one line, so
+        // the deadline is far past TIMEOUT. A miss reports what the probe last saw and the pane.
+        const PATIENCE: Duration = Duration::from_secs(120);
+        fn until(probe: &mut impl FnMut() -> Option<bool>, want: bool, what: &str, pane: &dyn Fn() -> String) {
+            let (begin, mut samples, mut slowest) = (Instant::now(), 0, Duration::ZERO);
+            let mut seen = None;
+            while begin.elapsed() < PATIENCE {
+                let at = Instant::now();
+                seen = probe();
+                (samples, slowest) = (samples + 1, slowest.max(at.elapsed()));
+                if seen == Some(want) {
+                    return;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
-            false
+            panic!("{what}: last probe {seen:?} of {samples}, slowest {slowest:?}; pane {:?}", pane());
         }
         // A user's prompt hooks (starship, __git_ps1, cygpath) spawn children while each prompt
         // renders, which correctly reads as busy and races the samples below; swap in a prompt
         // that spawns nothing. A shell that is still starting can drop typed input, so resend
-        // until the marker shows; it is computed so the echoed command line cannot match it.
+        // until the marker shows (spaced out, since a starved shell runs every resend, late); it
+        // is computed so the echoed command line cannot match it.
         let ready = |cmd: &[u8], marker: &str| {
-            let deadline = Instant::now() + TIMEOUT;
+            let deadline = Instant::now() + PATIENCE;
             while !run.text().contains(marker) {
                 assert!(
                     Instant::now() < deadline,
@@ -1252,32 +1404,34 @@ mod tests {
                     run.text()
                 );
                 ptys.write(run.id, cmd).unwrap();
-                let resend = Instant::now() + Duration::from_secs(1);
+                let resend = Instant::now() + Duration::from_secs(3);
                 while !run.text().contains(marker) && Instant::now() < resend {
                     thread::sleep(Duration::from_millis(20));
                 }
             }
         };
+        // INNER is set but not exported, so only the outer shell has it: the nested shell's marker
+        // below cannot be produced by the outer shell if `bash --norc` is slow to start.
         ready(
-            b"trap - DEBUG; PS0=; PROMPT_COMMAND=; PS1='$ '; echo outer-ready-$((6*7))\r",
+            b"trap - DEBUG; PS0=; PROMPT_COMMAND=; PS1='$ '; INNER=1; echo outer-ready-$((6*7))\r",
             "outer-ready-42",
         );
-        assert!(until(&mut probe, false), "shell never went idle");
+        until(&mut probe, false, "shell never went idle", &text);
         ptys.write(run.id, b"sleep 2\r").unwrap();
-        assert!(until(&mut probe, true), "never reported busy");
-        assert!(until(&mut probe, false), "never returned to idle");
+        until(&mut probe, true, "never reported busy", &text);
+        until(&mut probe, false, "never returned to idle", &text);
 
         // A nested shell sitting at its prompt is idle; a job inside it is busy. The prompt
         // settings above are not exported, so the nested shell's default prompt spawns nothing.
         ptys.write(run.id, b"bash --norc\r").unwrap();
-        ready(b"echo nested-ready-$((6*7))\r", "nested-ready-42");
+        ready(b"echo nested-ready-${INNER:-yes}\r", "nested-ready-yes");
         for _ in 0..5 {
             assert_eq!(probe(), Some(false), "idle nested shell reported busy");
             thread::sleep(Duration::from_millis(100));
         }
         ptys.write(run.id, b"sleep 2\r").unwrap();
-        assert!(until(&mut probe, true), "job in nested shell never reported busy");
-        assert!(until(&mut probe, false), "nested shell never returned to idle");
+        until(&mut probe, true, "job in nested shell never reported busy", &text);
+        until(&mut probe, false, "nested shell never returned to idle", &text);
         ptys.kill(run.id).unwrap();
         run.wait_exit();
     }

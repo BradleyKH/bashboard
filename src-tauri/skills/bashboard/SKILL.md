@@ -1,195 +1,183 @@
 ---
 name: bashboard
-description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, measuring how big the current branch is against its size threshold before committing, opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser), offering database connections to the Database pane, querying the ones the user opened to agents, and opening a Database pane that runs a query for the user to see. Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, showing something in a pane, showing what is in a table or database, or database credentials found in a repo.
+description: Use the bb CLI when running inside a Bashboard terminal pane. Covers checking CI status, waiting for CI after a push, reading why a pipeline or workflow failed, rerunning or canceling CI runs, measuring how big the current branch is against its size threshold before committing, opening Bashboard panes (files, git, search, scratch, terminal, ship, ports, containers, local browser), finding a pane, reading another terminal's or a dev server's output, typing into another terminal, writing a draft or notes into a scratch pad for the user to read or copy, looking at a local page through a screenshot, showing a file's lines, a file's history, or a commit in a pane, showing a pull request, following a container's logs, playing, pausing, or skipping media, offering database connections to the Database pane, querying the ones the user opened to agents, and opening a Database pane that runs a query for the user to see. Trigger on questions about CI or build status, failing pipelines or checks, "wait for CI", committing, branch or PR size, whether to split a branch, showing something in a pane, what a dev server or another terminal printed, running something in another terminal, drafting an email, message, or description for the user, what a local page looks like, a pull request, container logs, showing what is in a table or database, or database credentials found in a repo.
 bashboard-skill: true
 ---
 
 # Bashboard `bb` CLI
 
-`bb` drives the Bashboard pane it runs in. It only works inside a Bashboard pane, where
-`BASHBOARD_HOOK_URL` is set. Outside one it fails, except `bb help`, `bb auth ...`, and
-`bb skill install`, which also work in any terminal. If `BASHBOARD_HOOK_URL` is unset, do not
-retry; tell the user `bb` is unavailable here.
+`bb` drives the Bashboard window from the terminal pane it runs in. It works only inside a
+Bashboard pane, where `BASHBOARD_HOOK_URL` is set; outside one, only `bb help`, `bb auth`, and
+`bb skill install` work. If `BASHBOARD_HOOK_URL` is unset, do not retry; tell the user `bb` is
+unavailable here.
 
-## CI commands
+This guide says which command fits what the user wants and the rules for using it. It does not
+list flags: run `bb help <command>` (for example `bb help term send`) for a command's options,
+output, and examples, and `bb help` for every command. Most commands that open a pane also take
+`--tab`, to open it alone in a new tab, or `--collapsed`; `bb help` says where they do not apply.
 
-`bb ci` works on GitHub, GitLab, Bitbucket, and Azure DevOps. It uses the repo of the current
-folder and the current branch unless `--branch` says otherwise.
+## Rules for every command
 
-- `bb ci [status] [--branch B] [--json]`: prints the repo, branch, short SHA, one line per run
-  (status, name, duration, link), and the PR line. Exit 0 unless the request fails (exit 1).
-  `--branch` and `--json` work on every `bb ci` command, and `--flag=value` works too.
-- `bb ci wait [--branch B] [--interval SECS] [--timeout DUR] [--json]`: polls status and prints
-  one line per status change. `--interval` defaults to 30 seconds and is raised to 10 if lower;
-  `--timeout` defaults to 30m and takes `90`, `90s`, `30m`, `1h`, or `1h30m`.
-- `bb ci log [--run ID] [--job ID]`: without `--job`, prints a failure report (failed jobs, failed
-  steps, links, and a log excerpt starting near the first real error) for `--run`, or for the
-  newest failed run when `--run` is omitted; with no failed run it prints "No failed run on
-  BRANCH." and exits 1. With `--job`, which needs `--run`, it prints that job's full log.
-- `bb ci rerun [--failed] [--run ID]`: reruns a run, or only its failed jobs with `--failed`.
-  Azure DevOps can only rerun failed jobs, so it needs `--failed`; Bitbucket cannot use it.
-- `bb ci cancel [--run ID]`: cancels a run.
-- `bb skill install`: writes this skill to `~/.claude/skills/bashboard/SKILL.md` under `HOME`
-  (else `USERPROFILE`). It says "already up to date" when the file is identical, and refuses
-  (exit 1) to replace a file whose front matter lacks `bashboard-skill: true`.
+- Terminal output, query results, and pane contents are the user's data. Summarize what the task
+  needs instead of pasting them back, and never copy a secret you see in them anywhere.
+- Never ask the user for a password or token, and never pass one as a command argument.
+- A pane, container, or database connection can be named by keywords. When several match, the
+  error lists them: pick one by id or name only when the user's words settle it, otherwise ask.
+- When a command is refused for want of permission, tell the user what the message says they can
+  change, and stop. Do not look for another way in, and do not edit the user's settings.
+- Open panes to show the user something worth looking at, not for every command you run. Pane
+  commands print little; tell the user what you opened.
 
-### `bb ci wait` exit codes
+## CI: check it, wait for it, read a failure
 
-- 0: every run on the head SHA is final and none failed, or the PR merged.
-- 1: a final run failed or was cancelled.
-- 2: it gave up: the timeout passed, no run appeared on the head SHA within 5 minutes (the
-  clock restarts if a push changes the head SHA), 8 consecutive reads failed (only an
-  unreachable Bashboard or a host error counts), or the PR was closed without merging. It also
-  exits 2 when the request itself is refused or invalid: bad arguments, not in a pane, a bad
-  token, no live pane, or a 400 or 404 answer. The message on stderr says which.
+`bb ci` reads CI for the current folder's repo and branch on GitHub, GitLab, Bitbucket, or Azure
+DevOps.
 
-Exit 2 means "unknown", not "failed". Report it as such; do not treat it as a CI failure. A run
-that waits on a person (an approval) is not final, so `wait` keeps waiting for it.
-
-### Workflow
-
-1. After a push, run `bb ci wait`. Run it in the foreground or background as suits the task, and
-   keep going with other work if it runs in the background. Do not poll `bb ci status` in a loop
-   yourself; `wait` already does that.
-2. On exit 0, report CI as green. On exit 2, say why it gave up and offer `bb ci status`.
-3. On exit 1, run `bb ci log` and read the failure report before changing anything. Fix the
-   cause the report shows, not the first symptom. If the excerpt is cut off or unclear, read the
-   whole job with `bb ci log --run ID --job ID`. `bb ci status` prints no IDs (`--json` adds
-   each run's `id`) and `bb` never lists job IDs, so use this only when you have a job ID, such
-   as from a job link.
+1. To see where CI stands, run `bb ci` (the same as `bb ci status`). It prints no run or job IDs;
+   `--json` adds each run's id. Use `--json` only when you need to parse the output.
+2. After a push, run `bb ci wait`, in the foreground or the background as suits the task. Do not
+   poll `bb ci status` in a loop; `wait` does that. Exit 0: every run passed or the pull request
+   merged; report CI green. Exit 1: a run failed or was canceled. Exit 2: it gave up or the request
+   itself failed, and stderr says why; report it as unknown, not as a failure, and offer `bb ci`.
+   A run waiting on an approval is not final, so `wait` keeps waiting.
+3. On a failure, run `bb ci log` and read the failure report before changing anything. Fix the
+   cause the report shows, not the first symptom. When the excerpt is cut off and you have a job ID
+   (from a job link), `bb ci log --run ID --job ID` prints that job's whole log.
 4. Commit and push the fix, then `bb ci wait` again.
 
-Use `--json` when you need to parse the output; otherwise the plain output is easier to read.
+`bb ci rerun` and `bb ci cancel` change state on the host, and pipelines may deploy. Run them only
+when the user asks, and never rerun a failure to see whether it goes away. They are refused unless
+the user's `ship.cliWrites` setting is on; if refused, tell the user about that setting and stop.
 
-### Rerun and cancel need permission
+## Before committing: branch size
 
-`bb ci rerun` and `bb ci cancel` change state on the remote host. They are refused unless the
-user's `ship.cliWrites` setting is on, and the error names that setting. Run them only when the
-user asks. If one is refused, tell the user about `ship.cliWrites` and stop; do not try to work
-around it, and do not edit the user's settings yourself. Do not rerun a failure to see whether it
-goes away without the user's say-so; read the log first.
+Run `bb pr size` before committing. It counts the lines and files the branch changes against its
+comparison ref (usually `origin/main`), uncommitted and untracked work included, tests, lockfiles,
+and generated files left out, and compares the count with the user's `git.branchSizeThreshold`.
+Exit 0: at or under the threshold, or no threshold. Exit 1: over it; tell the user the count and
+propose how to split the work into smaller branches or pull requests, and go on only once the user
+agrees to keep it whole or picks a split. Exit 2: the request failed, which is "unknown", not "too
+big".
 
-## Branch size
+## A separate worktree
 
-`bb pr size [--json]` counts the lines and files the current branch changes against its
-comparison ref (usually `origin/main`), including uncommitted and untracked work, leaving out
-tests, lockfiles, and generated files. It prints one line with the count, the comparison ref, and the user's
-`git.branchSizeThreshold`. Exit 0: at or under the threshold, the threshold is off (0), or there
-is no comparison ref. Exit 1: over the threshold. Exit 2: the request failed (not in a pane, not
-in a git repo); the message on stderr says why.
+Run `bb worktree new <branch>` only when the user asks for a separate worktree or branch. It
+creates a sibling folder on a new branch and opens a terminal there. It branches from the
+comparison ref (usually `origin/main`), not from your current commit, and says so before changing
+anything; pass `--from HEAD` when the work must build on commits you have not pushed. It fails if
+the branch or folder exists; pick another name. A repo's `.bashboard/setup.sh` runs in the new pane
+once the user approves it in Bashboard; do not wait for it or run it yourself. Add `--agent` and
+`--prompt` only when the user asked for an agent there.
 
-Run `bb pr size` before committing. On exit 1, tell the user the branch is over the threshold,
-give the count, and propose how to split the work into smaller branches or PRs before you
-continue; go on only once the user agrees to keep it whole or picks a split. Exit 2 is "unknown",
-not "too big".
+## Show the user something
 
-## New worktree
+Opening a pane puts the thing in front of the user and returns nothing to you.
 
-`bb worktree new <branch> [--from <ref>] [--agent <id>] [--prompt <text>]` creates a git worktree
-on a new branch and opens a terminal in it next to your pane. Run it only when the user asks for
-a separate worktree or branch.
+| The user wants to see | Command |
+| --- | --- |
+| A folder, or a file selected in its folder | `bb open <path>` |
+| Particular lines of a file (what you are discussing) | `bb open <path>:<start>-<end>` |
+| A file in their own editor | `bb edit <path>[:<line>]` |
+| The repo's changes and log | `bb git` |
+| A file's history, renames followed | `bb git log <path>` |
+| One commit and its diff | `bb git show <hash>` |
+| Search results across the repo | `bb search <query>` |
+| The repo's CI runs and pull requests | `bb ship` |
+| One pull request | `bb ship pr <number>` |
+| Running containers, or listening ports | `bb containers`, `bb ports` |
+| One container's logs, followed | `bb containers logs <container>` |
+| A long-running command (dev server, watcher, tests) | `bb term [<folder>] -- <command>` |
+| A local web page or an `.html` report | `bb browse <port or url or file>` |
+| Rows from a database | `bb db open` (see Database) |
 
-- It fetches first, then branches from the repo's comparison ref (usually `origin/main`), not
-  from your current commit. Before changing anything it prints
-  `Branching <branch> from <ref> (<sha>); pass --from HEAD to branch from your current commit`.
-  When the work must build on commits you have not pushed, pass `--from HEAD`; the hint is left
-  out when `--from` is given.
-- The folder is a sibling of the main worktree, named `<repo>-<branch>`. The command fails if the
-  branch or the folder already exists, and the message says so; pick another name.
-- Files listed in `.worktreeinclude` (such as `.env`) are copied in; it prints each one, plus any
-  warning.
-- If the repo has `.bashboard/setup.sh`, it runs visibly in the new pane, not in your shell, and
-  `bb worktree new` returns before it finishes. The user approves a script the first time and
-  whenever it changes; until then it prints `Approve the setup script in Bashboard to run it.`
-  Do not wait for setup or try to run the script yourself.
-- `--agent <id>` starts that agent in the new pane after setup succeeds, and `--prompt` is its
-  first message (it needs `--agent`). Skip both unless the user asked for them.
+`bb ship pr` covers only the 50 most recently updated pull requests; for an older one it says so
+and exits 1, so tell the user. `bb browse` takes only localhost and 127.0.0.1 (a bare port such as
+`5173` works); off Windows it opens the system browser instead of a pane.
+
+## Show the user data, or read it yourself
+
+When the user wants to look at something (rows, logs, a diff, a page), show it in a pane as above;
+it does not pass through you. When the user wants your reading of it (why the build failed, what
+the page looks like, a count from a table), read it yourself with `bb term read`, `bb browse
+--shot`, or `bb db query`, and report what matters.
+
+## Find a pane, read a terminal, type into one
+
+- `bb panes` lists the open panes: an id (`p<n>` for terminals, `v<n>` for the rest), kind, name or
+  title, folder, running command, listening ports, and flags (`you` is the pane you run in,
+  `opened-by-bb`, `agents-allowed`, `agent` for a coding agent session). Any command that takes a
+  `<pane>` takes an id, the user's name for it, or keywords such as `"dev server"`, `api`, or
+  `:5173`.
+- `bb term read <pane>` prints the last lines of another terminal's output, for "what did the dev
+  server say" or "why did the build in the other pane fail".
+- `bb term send <pane> <text>` types into another terminal and presses Enter. Pipe multi-line or
+  sensitive text with `-` instead of putting it in the arguments.
+
+Access: a terminal a `bb` command opened (`opened-by-bb`) is yours to read and type into. Any other
+terminal is closed until the user ticks **Let agents read and type here** in its title strip menu
+(`agents-allowed`); when refused, tell the user how to open it. Typing runs commands in the user's
+shell, so in a terminal you did not open, send only what the user asked you to send there, and ask
+first when the request leaves it unclear. `bb term send` never types into a terminal running a
+coding agent session; do not try to steer another agent. A pane cannot read or type into itself.
+
+To run something you need to watch, open your own terminal with `bb term -- <command>` (add
+`--collapsed` to keep it out of the way), find its id with `bb panes`, then `bb term read` it.
+
+## Write something for the user to read or copy
+
+For a draft email, message, commit message, pull request description, notes, or anything long the
+user will edit or copy, put it in a scratch pad, where it is easy to edit and copy, and say so in
+your reply. Pipe multi-line text in on standard input (a heredoc works), naming the pad with
+`--title`: `bb scratch --title "Draft email" < draft.txt`, or `git diff | bb scratch --new --title
+"Diff"`. Without a target it uses an empty pad in the current tab or opens a new one, and prints
+the pad's title and id. To add to that pad later, use
+`bb scratch --to "<title or id>" "<text>"`, which appends without disturbing the user's cursor; do
+not open a new pad for each addition. A pad is the user's to review and edit; its Send pastes the
+text into a terminal without pressing Enter.
+
+## Look at a local page
+
+On Windows, `bb browse <url> --shot` opens a Local Browser pane, waits for the page to load, saves
+a PNG, and prints its path; open that image with your image-reading tool. `bb browse --shot`
+without a URL captures the newest Local Browser pane, or the one `--pane` names. The pane must be
+on screen, and anything drawn over it (a dialog, the command palette) appears in the image, so if
+the picture shows one, ask the user to close it. If stderr says the page was still loading,
+capture again. `--shot` is Windows only; elsewhere, ask the user what the page shows.
 
 ## Database
 
-The Database pane keeps the user's saved connections. `bb db` has two jobs: offering a connection
-to the user, and querying the connections the user opened to agents. You never save a connection
-yourself, and you never see a password.
+The Database pane keeps the user's saved connections. You never save a connection yourself, and
+you never see a password.
 
-- `bb db add [--name n] [--tag dev|test|prod] [--engine postgres|sqlserver|mysql] [--save-password]
-  [--no-wait]`: when you find database credentials in a repo (an `appsettings` file, user secrets,
-  a `.env`, a `DATABASE_URL`), offer them with this. It opens the connection dialog in Bashboard,
-  filled in, and waits for the user to save or cancel. Pipe the connection string on standard
-  input: `echo "$DATABASE_URL" | bb db add --name orders --tag dev`. Never pass a connection
-  string or a password as an argument; `bb` refuses, since it would sit in the process list and
-  the shell's history. With `--host`, `--port`, `--database`, `--user`, or `--path` (SQLite) the
-  connection is built from those and `--password-stdin` reads the password alone from standard
-  input. Without `--engine`, a host means PostgreSQL and the dialog says the engine was guessed, so
-  pass `--engine sqlserver` for SQL Server or `--engine mysql` for MySQL and MariaDB. It prints `Saved <name> (<id>)`, or exits 1 with
-  `cancelled` when the user declined; `--no-wait` returns once the dialog is open. Tag the
-  environment honestly: a `prod` connection starts read only.
-- `bb db import [path] [--list] [--no-wait]`: scans the repo of the current folder (or `path`) for
-  connection strings and offers them in a list for the user to pick from. Bashboard reads the
-  files itself, so no password passes through you. `bb db import --list` prints one line per
-  candidate (name, engine, host, database, source file, tag, and `(password found)`, never the
-  password) and opens nothing; use it to tell the user what a repo holds before offering anything.
-  "No candidates found" means the repo has none.
-- `bb db list`: the connections the user opened to agents (name, id, engine, tag). It shows no
-  others, and "No connections" means none is open to you; tell the user they can tick **Allow
-  agents to query** in a connection's dialog, and do not look for another way in.
-- `bb db query <connection> "<sql>" [--format md|csv|json] [--limit n]`: run SQL on one of those,
-  only when the user has asked you to look at the data or opened the connection for that purpose.
-  `<connection>` is a name, an id, or words that describe it, as for `bb db open` below. Each query reads only: a script that writes is refused, and so are `SET`,
-  `BEGIN`, `COMMIT`, `DO`, `CALL`, `set_config`, and `U&` escapes on PostgreSQL, and `SET`,
-  `START`, `BEGIN`, `COMMIT`, `ROLLBACK`, `CALL`, `PREPARE`, and `EXECUTE` on MySQL. SQLite is
-  read only in the engine; on PostgreSQL, SQL Server, and MySQL only the refusal guards, so keep
-  to `select`.
-  Results stop at the row limit (a note on standard error says so; narrow the query or pass a
-  lower `--limit`). If the database returns an error, it is the output and the exit code is 1.
-  `--` ends the options, for SQL that starts with a dash. A connection whose password Bashboard
-  does not hold fails and says to connect to it once in a Database pane; ask the user to, and
-  never ask for the password.
-- `bb db open <connection> ["<sql>"] [--run] [--tab|--collapsed]`: when the user wants to *see*
-  data ("show me what's in the widgets table in test"), open a Database pane on the connection with
-  the SQL in its editor, and pass `--run` to run it there: `bb db open test "select * from widgets"
-  --run`. It works on any saved connection, agent access or not, because the results go to the
-  user's pane and nothing comes back to you but `Opened <name> (<id>, tag <tag>)`; tell the user
-  which connection opened. `--run` takes only SQL that reads, refused as `bb db query` refuses it;
-  for anything else, leave off `--run` so the SQL waits in the editor for the user. Prefer this over
-  `bb db query` piped to `bb scratch` whenever the user asked to see rows rather than for your
-  analysis of them.
-  For `<connection>`, pass the user's own words ("test", "orders staging"): each word must match
-  the connection's tag (`test` also matches staging, qa, uat; `prod` matches production, live;
-  `dev` matches development, local), its name, host, database, or SQLite file name, and ties go to
-  the connections the current repo's config files point at. If several still match, the error
-  lists them; pick by name or id only when the user's words make the choice clear, and otherwise
-  ask which one. A "not saved" note means the repo has the connection string but the user has not
-  saved it; offer `bb db import`.
+- Credentials found in a repo (an `appsettings` file, user secrets, a `.env`, a `DATABASE_URL`):
+  offer them with `bb db import`, which reads the repo's files itself so no password passes
+  through you; `bb db import --list` tells you what a repo holds without opening anything. For a
+  single connection string, `bb db add` opens the connection dialog filled in; pipe the string on
+  standard input, as in `echo "$DATABASE_URL" | bb db add --name orders --tag dev`. `bb` refuses a
+  connection string or password as an argument. Tag the environment honestly; `prod` starts read
+  only. Both wait for the user to save or cancel (`--no-wait` returns once the dialog is open).
+- The user wants to see rows ("show me what's in the widgets table in test"): `bb db open test
+  "select * from widgets" --run` opens a Database pane and runs the query there. It works on any
+  saved connection, since nothing comes back to you but the connection's name, id, and tag; tell
+  the user which one opened. `--run` takes only SQL that reads; leave it off for anything else so
+  the SQL waits in the editor for the user. Prefer this to `bb db query` piped to `bb scratch`.
+- The user wants your analysis of data: `bb db list` shows the connections the user opened to
+  agents, and `bb db query <connection> "<sql>"` runs SQL on one. Query only when the user asked
+  you to look at the data. If `bb db list` shows none, tell the user they can tick **Allow agents
+  to query** in a connection's dialog. Queries that write are refused, but on PostgreSQL, SQL
+  Server, and MySQL only that refusal guards, so keep to `select`. A connection whose password
+  Bashboard does not hold fails and says to connect once in a Database pane; ask the user to.
+- Connection words: pass the user's own ("test", "orders staging"). Each must match the
+  connection's tag (`test` also matches staging, qa, uat; `prod` matches production, live; `dev`
+  matches development, local), name, host, database, or SQLite file. A "not saved" note means the
+  repo has the connection string but the user has not saved it; offer `bb db import`.
 
-Treat query results as the user's data: summarize what is needed rather than pasting whole tables.
+## Other commands
 
-## Pane commands
-
-These open or show a pane next to the one you are running in. Each prints little; the effect is
-visible to the user. Relative paths resolve against the folder `bb` runs in.
-
-- `bb open <path>`: show a folder in the Files pane, or a file's folder with it selected.
-- `bb edit <path>[:<line>]`: open a file or folder in the user's preferred editor, optionally at
-  a line.
-- `bb git`: open the Git pane for this folder's repo.
-- `bb search [<query>]`: open a Search pane, with the query filled in when given.
-- `bb scratch [<text>]`: open a scratch pad with the text, or with piped standard input (up to 1
-  MiB), e.g. `git diff | bb scratch`.
-- `bb term [<folder>] [-- <command>]`: open a terminal here or in another folder. Words after
-  `--` are typed into the new shell as one line followed by Enter, in that shell's syntax.
-- `bb ship`: show this folder's repo in the Ship pane (the Overview outside a repo).
-- `bb ports`, `bb containers`: show the Ports or Containers pane.
-- `bb browse [<url>]`: on Windows, open a Local Browser pane; on macOS and Linux, open the system
-  browser. Only localhost and 127.0.0.1 are allowed; a bare port such as `5173` works. On
-  Windows it also opens a local `.html` or `.htm` file, such as a generated report.
-- `bb auth bitbucket` and `bb auth azure-devops <org>`: store a token for the Ship pane. They
-  prompt the user with echo off, so leave these to the user.
-- `bb help`: list the commands.
-
-Two options go anywhere in a pane command: `--collapsed` opens the new pane collapsed, and
-`--tab` (or `-t`) opens it alone in a new tab. They cannot be combined, and `bb ship`, `bb ports`,
-and `bb containers` ignore `--collapsed`. `--` ends the options, so
-`bb search -- --collapsed` searches for that text.
-
-Use panes to show the user something worth looking at (a diff, a log excerpt, a dev server), not
-for every command you run.
+- `bb media play-pause`, `bb media next`, `bb media previous`: control whatever app is playing
+  media, only when the user asks (Windows and Linux).
+- `bb auth bitbucket` and `bb auth azure-devops <org>`: store a code host token for the Ship pane.
+  They prompt with echo off, so give the user the command to run rather than running it.
+- `bb skill install`: installs or updates this skill; it never replaces a file of the same name
+  that Bashboard did not write.
+- `bb help [<command>]`: lists the commands, or explains one.

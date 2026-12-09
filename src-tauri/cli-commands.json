@@ -4,10 +4,10 @@
     {
       "name": "open",
       "section": "Panes",
-      "usage": "bb open <path>",
+      "usage": "bb open <path>[:<line>[-<line>]]",
       "summary": "Show a folder in the Files pane, or a file's folder with it selected",
-      "details": "The path must exist. Relative paths resolve against the folder bb runs in.",
-      "examples": ["bb open .", "bb open docs", "bb open src/main.ts"]
+      "details": "The path must exist. Relative paths resolve against the folder bb runs in. A trailing :<line> or :<start>-<end> marks those lines in the file's preview, for a code file. A range needs a file, not a folder, and a bad one (a line below 1, or an end before its start) is refused. A range that runs past the end of the file stops at its last line. A file the Files listing does not show gets a notice in the pane.",
+      "examples": ["bb open .", "bb open docs", "bb open src/main.ts", "bb open src/main.ts:40-60"]
     },
     {
       "name": "edit",
@@ -26,6 +26,22 @@
       "examples": ["bb git", "bb git --collapsed"]
     },
     {
+      "name": "git log",
+      "section": "Panes",
+      "usage": "bb git log <path>",
+      "summary": "Show one file's history in the Git pane",
+      "details": "Opens the Git pane for the repo that holds the path and narrows its log to the commits that touched that file, following it across renames (git log --follow). The file may have been deleted. A filter chip in the pane names the file, and clearing it returns to the full log. A failure shows as a notice in the pane.",
+      "examples": ["bb git log src/main.ts", "bb git log docs/user-guide.md"]
+    },
+    {
+      "name": "git show",
+      "section": "Panes",
+      "usage": "bb git show <hash>",
+      "summary": "Show one commit in the Git pane",
+      "details": "Takes 4 to 40 hex digits. Opens the Git pane for this folder's repo, selects that commit, and shows its diff, loading further back in the log (up to 5000 commits) when the commit is older than what the pane has loaded. A failure shows as a notice in the pane.",
+      "examples": ["bb git show 3f9c2a1", "bb git show 3f9c2a1d8b7e4c5a6f0b1d2e3a4c5b6d7e8f9a0b"]
+    },
+    {
       "name": "search",
       "section": "Panes",
       "usage": "bb search [<query>]",
@@ -36,18 +52,42 @@
     {
       "name": "scratch",
       "section": "Panes",
-      "usage": "bb scratch [<text>]",
-      "summary": "Open a scratch pad holding the text, or piped standard input",
-      "details": "Without arguments it reads standard input, up to 1 MiB.",
-      "examples": ["bb scratch \"remember to rebase\"", "git diff | bb scratch", "ls -la | bb scratch --collapsed"]
+      "usage": "bb scratch [<text>] [--to <pad>|--new] [--title <name>]",
+      "summary": "Write text into a scratch pad, or open one holding it",
+      "details": "The text is the words given, or standard input (up to 1 MiB) when there are none. With no target it writes into an empty, expanded scratch pad in the active tab (the focused one first), and opens a new pad when there is none. --new always opens a new pad, and so do --tab and --collapsed, which place it. --to <pad> appends the text at the end of an existing pad, given as an id, its name, or keywords, without moving the user's cursor or selection; it cannot be combined with --new, --tab, or --collapsed, and needs text or --title. --title <name> names the pad, which with --to renames it. It prints \"Wrote to <title> (<id>)\", \"Opened <title> (<id>)\" when no text went in, or \"Using <title> (<id>)\" when an empty pad was shown.",
+      "examples": ["bb scratch \"remember to rebase\"", "git diff | bb scratch --new --title \"Diff\"", "ls -la | bb scratch --collapsed", "bb scratch --to \"Draft email\" \"one more point\""]
     },
     {
       "name": "term",
       "section": "Panes",
       "usage": "bb term [<folder>] [-- <command>]",
       "summary": "Open a terminal in this folder or another, optionally running a command",
-      "details": "The terminal uses the default shell profile. The words after -- are typed into it as one line, followed by Enter, so they follow that shell's syntax.",
+      "details": "The terminal uses the default shell profile. The words after -- are typed into it as one line, followed by Enter, so they follow that shell's syntax. A folder named read or send is reached as ./read, since bb term read and bb term send are commands of their own.",
       "examples": ["bb term", "bb term ../api", "bb term -- pnpm dev", "bb term --tab -- pnpm test --watch"]
+    },
+    {
+      "name": "term read",
+      "section": "Panes",
+      "usage": "bb term read <pane> [--lines <n>]",
+      "summary": "Print the last lines of another terminal's output",
+      "details": "Prints the last n lines of the pane's output (default 200, at least 1 and at most 2000, --lines or -n), with colors and cursor codes removed and redrawn lines applied as the terminal shows them. <pane> is an id (p3), the pane's name, or keywords from its name, title, folder, running command, a port (3000 or :3000), or a kind word such as terminal; quote it when it has spaces. When several panes match, they are listed so you can pick one by id. A terminal opened by a bb command can be read freely. Any other terminal is closed to agents until the user turns on Let agents read and type here in its title strip menu; the toggle is off by default, is saved with the workspace, and shows an agents marker on the strip while on. A terminal running a coding agent session can be read when it is open. A pane cannot read itself. A refusal never repeats the pane you gave.",
+      "examples": ["bb term read p3", "bb term read \"dev server\" --lines 50", "bb term read :5173 -n 20"]
+    },
+    {
+      "name": "term send",
+      "section": "Panes",
+      "usage": "bb term send <pane> <text>|- [--no-enter]",
+      "summary": "Type text into another terminal",
+      "details": "Types the words after the pane, joined by single spaces, into the terminal and then presses Enter; --no-enter leaves the line unsent. A lone - reads the text from standard input instead (one trailing newline is dropped), and -- ends the options, so text that starts with a dash goes after it. <pane> is named as in bb term read. A terminal opened by a bb command accepts text freely. Any other terminal is closed to agents until the user turns on Let agents read and type here in its title strip menu (off by default, saved with the workspace, and marked agents on the strip while on). A terminal running a coding agent session is never typed into, even with that toggle on. A pane cannot send to itself. A refusal never repeats the pane or the text.",
+      "examples": ["bb term send p3 pnpm test", "echo \"git status\" | bb term send \"dev server\" -", "bb term send p3 --no-enter -- --help"]
+    },
+    {
+      "name": "panes",
+      "section": "Panes",
+      "usage": "bb panes [--json]",
+      "summary": "List the open panes",
+      "details": "Prints one row per pane: id (p<n> for terminals, v<n> for every other kind), kind, tab, name or title, folder, running command, listening ports, and flags. The flags are you (the pane bb runs in), focused, collapsed, agent (a coding agent session runs there), opened-by-bb, agents-allowed (the user turned on Let agents read and type here), and empty (a scratch pad with no text). The ids and names work wherever a command takes a <pane>. --json prints the raw answer.",
+      "examples": ["bb panes", "bb panes --json"]
     },
     {
       "name": "ship",
@@ -56,6 +96,14 @@
       "summary": "Show this folder's repo in the Ship pane",
       "details": "Outside a repo it shows the Overview. Like ports and containers, it shows the existing pane wherever it is or opens a tab of its own, so --collapsed does not apply.",
       "examples": ["bb ship"]
+    },
+    {
+      "name": "ship pr",
+      "section": "Panes",
+      "usage": "bb ship pr <number>",
+      "summary": "Select a pull request in the Ship pane",
+      "details": "Takes the number, with or without a leading #. Opens or shows this folder's repo in the Ship pane (expanding it when collapsed) and selects that pull request on the Pull requests tab, widening the filters to closed and merged pull requests and all branches when needed. It prints \"#<n> <title>\". Only the 50 most recently updated pull requests are listed, so for an older one it prints \"bb: #N is not in the 50 most recent pull requests.\" and exits 1.",
+      "examples": ["bb ship pr 123", "bb ship pr #123"]
     },
     {
       "name": "ports",
@@ -74,6 +122,14 @@
       "examples": ["bb containers"]
     },
     {
+      "name": "containers logs",
+      "section": "Panes",
+      "usage": "bb containers logs <container>",
+      "summary": "Follow a container's logs in the Containers pane",
+      "details": "Opens the Containers pane on that container's logs, following them, and prints \"Showing the logs of <name>\". <container> is a container id, an id prefix of 4 or more hex digits that is unique, a name, or keywords from its name, compose service and project, image, or published port. When several containers match, they are listed (running ones first) so you can pick one by name or id.",
+      "examples": ["bb containers logs api", "bb containers logs 3f9c", "bb containers logs postgres 5432"]
+    },
+    {
       "name": "media",
       "section": "Other",
       "usage": "bb media <play-pause|next|previous>",
@@ -84,10 +140,10 @@
     {
       "name": "browse",
       "section": "Panes",
-      "usage": "bb browse [<url or .html file>]",
+      "usage": "bb browse [<url or .html file>] [--shot [--pane <pane>]]",
       "summary": "Open a Local Browser pane on a localhost address",
-      "details": "Accepts a bare port (5173 or :5173), host:port/path, or a full http URL; a missing scheme means http. Only localhost and 127.0.0.1 are allowed, plus, on Windows, a path to a local .html or .htm file. Without a URL it opens the start page. Off Windows there is no Local Browser pane, so the address opens in the system browser.",
-      "examples": ["bb browse 5173", "bb browse localhost:3000/docs", "bb browse --tab 8080", "bb browse"]
+      "details": "Accepts a bare port (5173 or :5173), host:port/path, or a full http URL; a missing scheme means http. Only localhost and 127.0.0.1 are allowed, plus, on Windows, a path to a local .html or .htm file. Without a URL it opens the start page. Off Windows there is no Local Browser pane, so the address opens in the system browser. --shot (Windows only) captures a page to a PNG for you to look at and prints its path, under %TEMP%\\bashboard\\screenshots, where files older than a day are deleted. With a URL it opens a fresh Local Browser pane, waits up to about 20 seconds for the page to load, and captures it; if it was still loading, bb says so on standard error. Without a URL it captures the pane --pane names (an id, a name, or keywords), or else the newest Local Browser pane. The pane must be on screen, and anything drawn over it, such as a dialog or the palette, appears in the image. --collapsed is refused with --shot, --pane does not combine with a URL, and --tab needs a URL.",
+      "examples": ["bb browse 5173", "bb browse localhost:3000/docs", "bb browse --tab 8080", "bb browse", "bb browse 5173 --shot", "bb browse --shot --pane docs"]
     },
     {
       "name": "auth",
@@ -237,8 +293,8 @@
       "name": "--",
       "usage": "-- <arguments>",
       "summary": "End the options; everything after is an argument",
-      "details": "Lets a command, search, or scratch text hold words like --tab. For bb term, the words after it are the command to run.",
-      "examples": ["bb term -- pnpm test -- --watch", "bb search -- --collapsed"]
+      "details": "Lets a command, search, or scratch text hold words like --tab. For bb term, the words after it are the command to run; for bb term send, it ends the options so the text can start with a dash.",
+      "examples": ["bb term -- pnpm test -- --watch", "bb search -- --collapsed", "bb term send p3 -- --version"]
     }
   ]
 }

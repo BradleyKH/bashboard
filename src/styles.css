@@ -19,7 +19,7 @@
    ancestor, or zoom applies the scale twice; that includes the button a customizable <select>
    draws inside itself. */
 button:not(.launch-button, .dashboard-reveal, .app-dialog-link, .ship-repo, .ports-head-cell, select > button),
-input:not([type='checkbox'], [type='radio'], [type='range'], .tab-rename, .file-rename-field, .git-rename-field, .favorite-rename, .picker-rename),
+input:not([type='checkbox'], [type='radio'], [type='range'], .tab-rename, .strip-rename, .file-rename-field, .git-rename-field, .favorite-rename, .picker-rename),
 select,
 .pane-strip .status-dot,
 .tab-item .status-dot {
@@ -326,6 +326,24 @@ body.agent-glow .pane.agent-working::after {
   white-space: nowrap;
 }
 
+/* Stands in for the title while renaming, at the title's own text size. */
+.strip-rename {
+  flex: 0 1 16em;
+  min-width: 6em;
+  box-sizing: border-box;
+  height: calc(16px * var(--ui-scale));
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  outline: none;
+  background: rgba(6, 12, 18, 0.9);
+  color: #eef3f5;
+  font: inherit;
+  font-size: calc(11px * var(--ui-scale));
+  cursor: text;
+  user-select: text;
+}
+
 /* Takes the free width, so the title shortens before the pane's buttons are pushed out. */
 .strip-actions {
   flex: 1 0 auto;
@@ -361,6 +379,25 @@ body.agent-glow .pane.agent-working::after {
 }
 
 .strip-clouds:empty {
+  display: none;
+}
+
+/* Marks a terminal agents may read and type into with `bb term read` and `send`
+   (docs/design/app.md section 3.13). */
+.strip-agent-access {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: #d6e2e7;
+  font-size: calc(10px * var(--ui-scale));
+  line-height: calc(14px * var(--ui-scale));
+  cursor: default;
+}
+
+.strip-agent-access[hidden] {
   display: none;
 }
 

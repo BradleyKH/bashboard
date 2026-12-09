@@ -109,6 +109,15 @@ describe('parseLayouts', () => {
     expect(out[0].tab.panes[0]).not.toHaveProperty('scrollbackId');
   });
 
+  it('keeps pane names, saved from the snapshot and parsed back', () => {
+    const saved = mixed('abc-1', 'f00d-1');
+    const named: SavedTab = { ...saved, panes: saved.panes.map((p) => ({ ...p, name: `pane ${p.key}` })) };
+    const snapshot: SavedWorkspace = { version: 3, tabs: [named], activeTab: 0, collapsedSections: [] };
+    const layout = layoutFromSnapshot('Dev', snapshot);
+    expect(layout.tab.panes.map((p) => p.name)).toEqual(['pane a', 'pane b']);
+    expect(parseLayouts([layout])[0].tab.panes.map((p) => p.name)).toEqual(['pane a', 'pane b']);
+  });
+
   it('keeps scratch pads empty', () => {
     const out = parseLayouts([{ name: 'Dev', tab: mixed('abc-1', 'f00d-1') }]);
     expect(out).toEqual([{ name: 'Dev', tab: mixed(null, null) }]);

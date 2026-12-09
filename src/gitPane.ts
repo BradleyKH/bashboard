@@ -47,13 +47,19 @@ import {
   canCommit,
   changesList,
   commitPushKind,
+  findCommit,
   lastFetchText,
+  LOG_COUNT,
+  LOG_LOOKUP_MAX,
   mergeUndoMessage,
+  nextLogCount,
   remoteButtons,
+  repoRelativePath,
   shortHash,
   stagedList,
   togglePaths,
   undoTarget,
+  type CommitLookup,
   type GitRow,
   type RemoteOp,
 } from './gitModel';
@@ -106,8 +112,6 @@ export interface GitPaneOptions {
   /** The tab the pane opens on; absent means Changes. */
   tab?: GitTab;
 }
-
-const LOG_COUNT = 20;
 
 type Selection =
   | { type: 'file'; key: string; staged: boolean }
@@ -168,6 +172,16 @@ export class GitPane implements PaneView {
   private ready = false;
   private status: GitStatus | null = null;
   private log: GitCommit[] = [];
+  /** How many commits the log reads; a lookup by hash raises it, and refreshes keep it. */
+  private logCount = LOG_COUNT;
+  /** The repo-relative file whose history the log shows, or null for the whole repo. */
+  private logPath: string | null = null;
+  /** Bumped when the log's window or filter changes, so a read for an older one is dropped. */
+  private logGen = 0;
+  /** Runs `showFileHistory` and `showCommit` in call order, each after the first load. */
+  private actions: Promise<void> = Promise.resolve();
+  private firstLoad: Promise<void>;
+  private finishFirstLoad: () => void = () => {};
   private selection: Selection = null;
   private undoHash: string | null = null;
   /** A refusal outlives the refresh that follows it, while HEAD stays put. */
@@ -197,6 +211,9 @@ export class GitPane implements PaneView {
     this.rootPath = opts.root;
     this.expanded = opts.expanded;
     this.tab = opts.tab ?? 'changes';
+    this.firstLoad = new Promise((resolve) => {
+      this.finishFirstLoad = resolve;
+    });
 
     this.host.style.display = 'flex';
     this.host.style.flexDirection = 'column';
@@ -238,6 +255,7 @@ export class GitPane implements PaneView {
     });
     this.logList = new GitLogList({
       onSelect: (hash) => this.selectCommit(hash),
+      onClearFilter: () => void this.readLog(this.logCount, null),
       menuItems: (commit) =>
         gitCommitMenuItems(
           commit,
@@ -581,6 +599,8 @@ export class GitPane implements PaneView {
 
   private async load(): Promise<void> {
     const root = this.rootPath;
+    const logGen = this.logGen;
+    const { logCount, logPath } = this;
     let status: GitStatus;
     let log: GitCommit[];
     let lastFetch: GitLastFetch | null;
@@ -588,7 +608,7 @@ export class GitPane implements PaneView {
     try {
       [status, log, lastFetch, branches] = await Promise.all([
         gitStatus(root),
-        gitLog(root, LOG_COUNT),
+        gitLog(root, logCount, logPath),
         gitLastFetch(root).catch(() => null),
         // A failed branch read keeps the last list rather than blanking the tab.
         gitBranches(root).catch(() => this.branches),
@@ -602,7 +622,8 @@ export class GitPane implements PaneView {
     if (this.disposed) return;
     this.hideNotice();
     this.status = status;
-    this.log = log;
+    // A log read that began while this one ran has already applied its own window or filter.
+    if (logGen === this.logGen) this.log = log;
     this.lastFetch = lastFetch;
     this.branches = branches;
     if (branches !== null) this.branchesView.setList(branches);
@@ -615,17 +636,109 @@ export class GitPane implements PaneView {
     const changes = changesList(status);
     this.stagedList.setRows(staged);
     this.changesList.setRows(changes);
-    this.logList.setCommits(log);
-
-    const undo = undoTarget(log, status)?.hash ?? null;
-    if (undo !== this.undoHash) {
-      this.undoHash = undo;
-      if (this.undoError && !undo) showToast(this.undoError);
-      this.undoError = null;
-      this.updateUndo();
-    }
+    this.logList.setCommits(this.log);
+    this.syncUndo();
     this.updateCommitEnabled();
     this.restoreSelection(staged, changes);
+    this.finishFirstLoad();
+  }
+
+  private syncUndo(): void {
+    if (this.status === null) return;
+    const undo = undoTarget(this.log, this.status)?.hash ?? null;
+    if (undo === this.undoHash) return;
+    this.undoHash = undo;
+    if (this.undoError && !undo) showToast(this.undoError);
+    this.undoError = null;
+    this.updateUndo();
+  }
+
+  /**
+   * Switches the log to `count` commits of `path`'s history (null for the whole repo) and shows
+   * it. Resolves to the commits, or null when the read failed or a newer one replaced it.
+   */
+  private async readLog(count: number, path: string | null): Promise<GitCommit[] | null> {
+    const gen = ++this.logGen;
+    const previous = { count: this.logCount, path: this.logPath };
+    // Set before the read so a refresh that starts meanwhile asks for the same window.
+    this.logCount = count;
+    this.logPath = path;
+    try {
+      const log = await gitLog(this.rootPath, count, path);
+      if (gen !== this.logGen || this.disposed) return null;
+      this.log = log;
+      this.logList.setFilter(path);
+      this.logList.setCommits(log);
+      this.syncUndo();
+      const sel = this.selection;
+      if (sel?.type === 'commit' && !log.some((c) => c.hash === sel.hash)) this.clearSelection();
+      return log;
+    } catch (e) {
+      if (gen !== this.logGen || this.disposed) return null;
+      this.logCount = previous.count;
+      this.logPath = previous.path;
+      showToast(`Could not read the log: ${errorText(e)}`);
+      return null;
+    }
+  }
+
+  /** Runs `run` after the pane's first load, and after any earlier call made the same way. */
+  private whenLoaded(run: () => Promise<void>): void {
+    if (this.disposed) return;
+    this.actions = this.actions
+      .then(() => this.firstLoad)
+      .then(() => (this.disposed ? undefined : run()))
+      .catch(() => {});
+  }
+
+  /** Narrows the log to one file's history (renames followed); `path` may be absolute inside the repo. */
+  showFileHistory(path: string): void {
+    this.whenLoaded(async () => {
+      const rel = repoRelativePath(this.rootPath, path);
+      if (rel === null) {
+        showToast('That file is not inside this repo');
+        return;
+      }
+      this.setTab('changes');
+      await this.readLog(LOG_COUNT, rel);
+    });
+  }
+
+  /** Selects a commit by full or abbreviated hash and shows its diff, reading further back if needed. */
+  showCommit(hash: string): void {
+    this.whenLoaded(async () => {
+      this.setTab('changes');
+      let found = await this.findInLog(hash);
+      if (found?.kind === 'missing' && this.logPath !== null) {
+        // The commit may simply not touch the filtered file.
+        if ((await this.readLog(this.logCount, null)) !== null) found = await this.findInLog(hash);
+      }
+      if (found === null) return;
+      if (found.kind === 'found') {
+        this.logList.reveal(found.hash);
+        this.selectCommit(found.hash);
+      } else if (found.kind === 'ambiguous') {
+        showToast('That hash matches more than one commit; give more digits');
+      } else if (found.kind === 'invalid') {
+        showToast('That is not a commit hash');
+      } else {
+        showToast(`No commit with that hash in the last ${LOG_LOOKUP_MAX} commits`);
+      }
+    });
+  }
+
+  /** Looks for a commit in the log, reading further back until it is found, the log ends, or the bound is hit. */
+  private async findInLog(query: string): Promise<CommitLookup | null> {
+    let log: GitCommit[] | null = this.log;
+    for (;;) {
+      const found = findCommit(log, query);
+      // Fewer commits than asked for means the log has no more.
+      if (found.kind !== 'missing' || log.length < this.logCount) return found;
+      const next = nextLogCount(this.logCount);
+      if (next === null) return found;
+      log = await this.readLog(next, this.logPath);
+      if (log === null) return null;
+    }
   }
 
   private sizeKey(): string {

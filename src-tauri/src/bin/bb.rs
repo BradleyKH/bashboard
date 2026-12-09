@@ -30,6 +30,14 @@ mod skill_install;
 #[path = "bb/db.rs"]
 mod db;
 
+// `bb panes`, `bb term read`, `bb term send`, `bb ship pr`, and `bb containers logs`.
+#[path = "bb/panes.rs"]
+mod panes;
+
+// `bb browse --shot`, also through `/pane`.
+#[path = "bb/browse.rs"]
+mod browse;
+
 use credential_store::{
     AZURE_DEVOPS_USER, BITBUCKET_TARGET, BITBUCKET_USER, STORE_NAME, clean_token,
 };
@@ -49,6 +57,15 @@ struct Entry {
     name: String,
     usage: String,
     summary: String,
+    details: String,
+    examples: Vec<String>,
+}
+
+/// Columns `bb help <command>` wraps its details and examples at.
+const HELP_WIDTH: usize = 100;
+
+fn reference() -> Reference {
+    serde_json::from_str(REFERENCE).expect("cli-commands.json is valid")
 }
 
 /// The summary `bb help` prints. Off Windows there is no Local Browser pane, so `bb browse`
@@ -62,7 +79,7 @@ fn summary_for(e: &Entry) -> &str {
 }
 
 fn help_text() -> String {
-    let r: Reference = serde_json::from_str(REFERENCE).expect("cli-commands.json is valid");
+    let r = reference();
     // Pads to the longest usage, so a long one never runs into its summary.
     let width = r.commands.iter().chain(&r.options).map(|e| e.usage.len()).max().unwrap_or(0) + 2;
     let line = |e: &Entry| format!("  {:<width$}{}\n", e.usage, summary_for(e));
@@ -71,6 +88,96 @@ fn help_text() -> String {
     text.push_str("\nOptions:\n");
     r.options.iter().for_each(|e| text.push_str(&line(e)));
     text
+}
+
+/// The entries whose name starts with `words`, a word at a time: `db` matches every `db`
+/// command and `db open` only one. Options take part too, so `bb help --tab` works.
+fn matching_entries<'a>(r: &'a Reference, words: &[String]) -> Vec<&'a Entry> {
+    r.commands
+        .iter()
+        .chain(&r.options)
+        .filter(|e| {
+            let name: Vec<&str> = e.name.split_whitespace().collect();
+            name.len() >= words.len() && words.iter().zip(&name).all(|(w, n)| w == n)
+        })
+        .collect()
+}
+
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.len() + 1 + word.len() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// One command's help: usage, then its summary, details, and examples.
+fn entry_help(e: &Entry) -> String {
+    let indented = |text: &str| {
+        wrap(text, HELP_WIDTH - 2)
+            .into_iter()
+            .map(|l| format!("  {l}"))
+            .collect::<Vec<_>>()
+    };
+    let mut lines = vec![e.usage.clone()];
+    lines.extend(indented(summary_for(e)));
+    if !e.details.is_empty() {
+        lines.push(String::new());
+        lines.extend(indented(&e.details));
+    }
+    if !e.examples.is_empty() {
+        lines.push(String::new());
+        lines.push("Examples:".into());
+        lines.extend(e.examples.iter().map(|x| format!("  {x}")));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// `bb help <words>`. The `--help` form (`lenient`) takes the arguments after a command too,
+/// so `bb db open conn --help` falls back to the longest leading run of words that names a
+/// command, `db open`.
+fn command_help(words: &[String], lenient: bool) -> Result<String, String> {
+    if words.is_empty() {
+        return Ok(help_text());
+    }
+    let r = reference();
+    let mut found = matching_entries(&r, words);
+    if found.is_empty() && lenient {
+        found = (1..words.len())
+            .rev()
+            .map(|n| matching_entries(&r, &words[..n]))
+            .find(|m| !m.is_empty())
+            .unwrap_or_default();
+    }
+    if found.is_empty() {
+        return Err(format!("no command \"{}\"; bb help lists them", words.join(" ")));
+    }
+    Ok(found.iter().map(|e| entry_help(e)).collect::<Vec<_>>().join("\n"))
+}
+
+/// The words before a `--help` or `-h`, when one comes before any `--` separator, so that
+/// `bb term -- pnpm test --help` still runs the command rather than printing help.
+fn help_flag_prefix(args: &[String]) -> Option<&[String]> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    args[..end]
+        .iter()
+        .position(|a| a == "--help" || a == "-h")
+        .map(|i| &args[..i])
+}
+
+fn print_help(words: &[String], lenient: bool) -> Result<ExitCode, String> {
+    print!("{}", command_help(words, lenient)?);
+    Ok(ExitCode::SUCCESS)
 }
 
 const MAX_STDIN: u64 = 1024 * 1024;
@@ -103,8 +210,14 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     if is_help(command) {
-        print!("{}", help_text());
-        return Ok(ExitCode::SUCCESS);
+        return match help_flag_prefix(rest) {
+            Some(words) => print_help(words, true),
+            None => print_help(rest, false),
+        };
+    }
+    // Ahead of each command's own parsing, so `bb db open --help` never reaches the database.
+    if let Some(words) = help_flag_prefix(args) {
+        return print_help(words, true);
     }
     // Talks only to the OS credential store, so it works outside a pane too.
     if command == "auth" {
@@ -125,13 +238,36 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if command == "db" {
         return db::run(rest);
     }
+    if command == "panes" {
+        return panes::panes(rest);
+    }
+    // Ahead of the `/cli` path, which reads any other `bb term` as a folder and a command.
+    if command == "term" {
+        if let Some(result) = panes::term(rest) {
+            return result;
+        }
+    }
+    // Ahead of `/cli` too: these wait for the window to say what it found.
+    if command == "ship" {
+        if let Some(result) = panes::ship(rest) {
+            return result;
+        }
+    }
+    if command == "containers" {
+        if let Some(result) = panes::containers(rest) {
+            return result;
+        }
+    }
+    // Every scratch goes through `/pane`: the default pad comes from the page's pane registry.
+    if command == "scratch" {
+        return panes::scratch(rest);
+    }
+    // A capture waits for the page to load, then reports the file it wrote.
+    if command == "browse" && browse::wants_shot(rest) {
+        return browse::shot(rest);
+    }
     let pane = Pane::from_env()?;
-    let stdin = if wants_stdin(command, rest) && !io::stdin().is_terminal() {
-        Some(read_stdin()?)
-    } else {
-        None
-    };
-    let body = request_body(command, rest, &pane.cwd, stdin.as_deref());
+    let body = request_body(command, rest, &pane.cwd, None);
     let response = pane
         .post("/cli", &body, TIMEOUT)
         .map_err(|e| format!("could not reach Bashboard: {e}"))?;
@@ -965,14 +1101,6 @@ fn is_help(command: &str) -> bool {
     matches!(command, "help" | "-h" | "--help")
 }
 
-/// Standard input feeds `scratch` only when no text was given on the command line.
-fn wants_stdin(command: &str, rest: &[String]) -> bool {
-    command == "scratch"
-        && rest
-            .iter()
-            .all(|a| matches!(a.as_str(), "--collapsed" | "--tab" | "-t" | "--"))
-}
-
 fn read_stdin() -> Result<String, String> {
     let mut bytes = Vec::new();
     io::stdin()
@@ -1375,12 +1503,19 @@ mod tests {
             "open",
             "edit",
             "git",
+            "git log",
+            "git show",
             "search",
             "scratch",
             "term",
+            "term read",
+            "term send",
+            "panes",
             "ship",
+            "ship pr",
             "ports",
             "containers",
+            "containers logs",
             "media",
             "browse",
             "auth",
@@ -1461,14 +1596,64 @@ mod tests {
     }
 
     #[test]
-    fn stdin_only_for_bare_scratch() {
-        assert!(wants_stdin("scratch", &[]));
-        assert!(wants_stdin("scratch", &strings(&["--collapsed"])));
-        assert!(wants_stdin("scratch", &strings(&["-t", "--tab", "--"])));
-        assert!(!wants_stdin("scratch", &strings(&["--", "hello"])));
-        assert!(!wants_stdin("scratch", &strings(&["hello"])));
-        assert!(!wants_stdin("scratch", &strings(&["--collapsed", "hello"])));
-        assert!(!wants_stdin("git", &[]));
+    fn command_help_exact_and_prefix() {
+        let exact = command_help(&strings(&["db", "query"]), false).unwrap();
+        assert!(exact.starts_with("bb db query <connection>"));
+        assert!(exact.contains("\nExamples:\n"));
+        assert!(!exact.contains("bb db open"));
+        // A first word naming several entries prints each of them.
+        let listed = command_help(&strings(&["ci"]), false).unwrap();
+        for name in ["bb ci [status]", "bb ci wait", "bb ci log", "bb ci rerun", "bb ci cancel"] {
+            assert!(listed.contains(name), "{name} missing from bb help ci");
+        }
+        // Matching is by whole words, so a partial word matches nothing.
+        assert!(command_help(&strings(&["d"]), false).is_err());
+        assert!(command_help(&strings(&["--tab"]), false).unwrap().contains("--tab, -t"));
+        // Nothing after help is the full reference.
+        assert_eq!(command_help(&[], false).unwrap(), help_text());
+    }
+
+    #[test]
+    fn command_help_unknown_command() {
+        assert_eq!(
+            command_help(&strings(&["frobnicate"]), false).unwrap_err(),
+            "no command \"frobnicate\"; bb help lists them"
+        );
+        // The strict form does not fall back to a shorter match.
+        assert!(command_help(&strings(&["db", "open", "conn"]), false).is_err());
+    }
+
+    #[test]
+    fn help_flag_forms() {
+        // `--help` after a command gives its help, and the lenient form takes the arguments
+        // after the command name too.
+        let ci = strings(&["ci", "--help"]);
+        let flagged = help_flag_prefix(&ci).unwrap();
+        assert_eq!(flagged, &strings(&["ci"])[..]);
+        assert!(command_help(flagged, true).unwrap().contains("bb ci wait"));
+        let open = strings(&["db", "open", "conn", "-h"]);
+        let short = help_flag_prefix(&open).unwrap();
+        assert!(command_help(short, true).unwrap().starts_with("bb db open"));
+        assert!(
+            command_help(&strings(&["db", "open", "conn"]), true)
+                .unwrap()
+                .starts_with("bb db open")
+        );
+        assert!(help_flag_prefix(&strings(&["frobnicate", "--help"])).is_some());
+        assert!(command_help(&strings(&["frobnicate"]), true).is_err());
+        // A `--help` after the separator is an argument for the command to run.
+        assert_eq!(help_flag_prefix(&strings(&["term", "--", "pnpm", "test", "--help"])), None);
+        assert_eq!(help_flag_prefix(&strings(&["term", "--help", "--", "x"])).unwrap(), &strings(&["term"])[..]);
+        assert_eq!(help_flag_prefix(&strings(&["term", "folder"])), None);
+    }
+
+    #[test]
+    fn wrap_breaks_at_width() {
+        assert_eq!(wrap("aaa bb cc", 6), vec!["aaa bb", "cc"]);
+        assert!(wrap("", 10).is_empty());
+        for line in wrap(&"word ".repeat(60), HELP_WIDTH - 2) {
+            assert!(line.len() <= HELP_WIDTH - 2);
+        }
     }
 
     #[test]

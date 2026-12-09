@@ -206,6 +206,38 @@ export class ShipStore {
     }
   }
 
+  /**
+   * Resolves once the pull request list has loaded for the current filters ('ready'), a poll fails
+   * after this call ('error', so an old failure is not mistaken for the answer), or `timeoutMs`
+   * passes ('timeout'). A filter change resets the loaded flag, so call it after the change.
+   */
+  waitForPulls(timeoutMs: number): Promise<'ready' | 'error' | 'timeout'> {
+    const startError = this.errors.pulls ?? this.errors.repo;
+    return new Promise((resolve) => {
+      const state = (): 'ready' | 'error' | null => {
+        if (this.disposed) return 'error';
+        if (this.pullsLoaded) return 'ready';
+        const err = this.errors.pulls ?? this.errors.repo;
+        return err && err !== startError ? 'error' : null;
+      };
+      const now = state();
+      if (now) {
+        resolve(now);
+        return;
+      }
+      const finish = (result: 'ready' | 'error' | 'timeout'): void => {
+        clearTimeout(timer);
+        off();
+        resolve(result);
+      };
+      const off = this.subscribe(() => {
+        const result = state();
+        if (result) finish(result);
+      });
+      const timer = setTimeout(() => finish('timeout'), timeoutMs);
+    });
+  }
+
   /** Polls everything wanted now, as after a Retry, rather than waiting out the interval. */
   async refresh(): Promise<void> {
     await Promise.all(this.activeStreams().map((stream) => this.poll(stream)));

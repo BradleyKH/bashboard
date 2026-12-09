@@ -797,22 +797,29 @@ impl Git {
         self.capped(&args, &[])
     }
 
-    fn log(&self, count: u32) -> Result<Vec<GitCommit>, String> {
+    /// With a `path`, the log is that file's history across renames. The push markers still come
+    /// from the unfiltered rev-list, since a commit's pushed state does not depend on the file.
+    fn log(&self, count: u32, path: Option<&str>) -> Result<Vec<GitCommit>, String> {
         if count == 0 || !self.has_head()? {
             return Ok(Vec::new());
         }
         let n = count.to_string();
-        let log = Self::ok(self.read([
-            "log",
-            "-n",
-            &n,
-            "-z",
-            "--format=%H%x1f%s%x1f%an%x1f%ct",
-            "HEAD",
-            "--",
-        ])?)?;
-        let unpushed =
-            Self::ok(self.read(["rev-list", "-n", &n, "HEAD", "--not", "--remotes", "--"])?)?;
+        let mut args: Vec<&str> = vec!["log", "-n", &n, "-z", "--format=%H%x1f%s%x1f%an%x1f%ct"];
+        if let Some(p) = path {
+            check_paths(&[p.to_string()])?;
+            args.push("--follow");
+        }
+        args.extend(["HEAD", "--"]);
+        args.extend(path);
+        let log = Self::ok(self.read(args)?)?;
+        // A file's commits can sit anywhere in history, so the newest `count` unpushed commits
+        // would miss them; unfiltered, the same window as the log is enough.
+        let mut rev_list = vec!["rev-list"];
+        if path.is_none() {
+            rev_list.extend(["-n", &n]);
+        }
+        rev_list.extend(["HEAD", "--not", "--remotes", "--"]);
+        let unpushed = Self::ok(self.read(rev_list)?)?;
         let unpushed: Vec<&str> = unpushed.lines().map(str::trim).collect();
         Ok(parse_log(log.as_bytes(), &unpushed))
     }
@@ -952,8 +959,9 @@ pub async fn git_log(
     settings: State<'_, SettingsState>,
     root: String,
     count: u32,
+    path: Option<String>,
 ) -> Result<Vec<GitCommit>, String> {
-    run(settings, root, move |g| g.log(count)).await
+    run(settings, root, move |g| g.log(count, path.as_deref())).await
 }
 
 #[tauri::command]
@@ -1241,7 +1249,7 @@ mod tests {
             .unwrap();
         assert!(marker.exists(), "plain git log should run gpg.program");
         fs::remove_file(&marker).unwrap();
-        g.log(5).unwrap();
+        g.log(5, None).unwrap();
         g.show(&hash).unwrap();
         assert!(!marker.exists(), "the app's git ran the repo's gpg.program");
     }
@@ -1351,7 +1359,7 @@ mod tests {
         let s = g.status().unwrap();
         assert_eq!(paths(&s.staged), ["b c.txt"]);
         assert_eq!(paths(&s.untracked), ["a.txt"]);
-        assert!(g.log(20).unwrap().is_empty());
+        assert!(g.log(20, None).unwrap().is_empty());
     }
 
     #[test]
@@ -1437,7 +1445,7 @@ mod tests {
         let first = commit_file(&g, "a.txt", "1\n", "first");
         sh(&g.root, &["push", "-q", "origin", "main"]);
         let second = commit_file(&g, "a.txt", "2\n", "second subject");
-        let log = g.log(20).unwrap();
+        let log = g.log(20, None).unwrap();
         assert_eq!(log.len(), 2);
         assert_eq!(
             (log[0].hash.as_str(), log[0].pushed),
@@ -1450,7 +1458,64 @@ mod tests {
             (log[1].hash.as_str(), log[1].pushed),
             (first.as_str(), true)
         );
-        assert_eq!(g.log(1).unwrap().len(), 1);
+        assert_eq!(g.log(1, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn git_log_of_one_file_follows_renames_and_keeps_push_markers() {
+        let g = repo("logpath");
+        with_bare_remote(&g);
+        let first = commit_file(&g, "a.txt", "one
+two
+three
+four
+", "add a");
+        sh(&g.root, &["push", "-q", "origin", "main"]);
+        commit_file(&g, "other.txt", "x
+", "unrelated");
+        sh(&g.root, &["mv", "a.txt", "b.txt"]);
+        sh(&g.root, &["commit", "-q", "-m", "rename a to b"]);
+        let edit = commit_file(&g, "b.txt", "one
+two
+three
+four
+five
+", "edit b");
+        let log = g.log(20, Some("b.txt")).unwrap();
+        let subjects: Vec<&str> = log.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["edit b", "rename a to b", "add a"]);
+        assert_eq!(log[0].hash, edit);
+        assert_eq!((log[2].hash.as_str(), log[2].pushed), (first.as_str(), true));
+        assert!(!log[0].pushed && !log[1].pushed);
+        // The window bounds the filtered log, and unfiltered stays unchanged.
+        assert_eq!(g.log(2, Some("b.txt")).unwrap().len(), 2);
+        assert_eq!(g.log(20, None).unwrap().len(), 4);
+        assert!(g.log(20, Some("nothing.txt")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn git_log_marks_old_unpushed_commits_of_a_file() {
+        let g = repo("logpathold");
+        // No remote: every commit is unpushed, including ones far outside the count window.
+        commit_file(&g, "a.txt", "1
+", "touch a");
+        for i in 0..5 {
+            commit_file(&g, "other.txt", &format!("{i}
+"), "filler");
+        }
+        let log = g.log(1, Some("a.txt")).unwrap();
+        assert_eq!(log.len(), 1);
+        assert!(!log[0].pushed);
+    }
+
+    #[test]
+    fn git_log_rejects_paths_outside_the_repo() {
+        let g = repo("logbad");
+        commit_file(&g, "a.txt", "1
+", "first");
+        assert!(g.log(20, Some("../a.txt")).is_err());
+        assert!(g.log(20, Some("")).is_err());
+        assert!(g.log(20, Some("-n")).unwrap().is_empty());
     }
 
     #[test]

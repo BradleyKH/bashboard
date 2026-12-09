@@ -4,6 +4,7 @@
 
 import { samePath } from './favorites';
 import { relativeWithin } from './filesModel';
+import type { LineRange } from './lineRange';
 
 export interface FilesPaneInfo {
   paneId: string;
@@ -16,6 +17,8 @@ export interface FilesRequest {
   folder: string;
   /** Absolute path of the entry to select. */
   select?: string;
+  /** Lines to mark in the selected file's preview. */
+  range?: LineRange;
 }
 
 /**

@@ -3,7 +3,7 @@ import { CLI_COMMANDS, CLI_OPTIONS, CLI_SECTIONS, entryFor } from './cliReferenc
 
 describe('the bb reference', () => {
   it('covers every command the core dispatches, plus help', () => {
-    expect(CLI_COMMANDS.map((c) => c.name)).toEqual(['open', 'edit', 'git', 'search', 'scratch', 'term', 'ship', 'ports', 'containers', 'media', 'browse', 'auth', 'auth', 'ci', 'ci wait', 'ci log', 'ci rerun', 'ci cancel', 'pr size', 'worktree new', 'db add', 'db import', 'db list', 'db query', 'db open', 'skill install', 'help']);
+    expect(CLI_COMMANDS.map((c) => c.name)).toEqual(['open', 'edit', 'git', 'git log', 'git show', 'search', 'scratch', 'term', 'term read', 'term send', 'panes', 'ship', 'ship pr', 'ports', 'containers', 'containers logs', 'media', 'browse', 'auth', 'auth', 'ci', 'ci wait', 'ci log', 'ci rerun', 'ci cancel', 'pr size', 'worktree new', 'db add', 'db import', 'db list', 'db query', 'db open', 'skill install', 'help']);
     expect(CLI_OPTIONS.map((o) => o.name)).toEqual(['--collapsed', '--tab', '--']);
   });
 
@@ -30,6 +30,7 @@ describe('the bb reference', () => {
       expect(e.details).not.toContain('start page');
       expect(e.examples).not.toContain('bb browse');
       expect(e.examples.length).toBeGreaterThan(0);
+      expect([e.usage, e.details, ...e.examples].join(' ')).not.toContain('--shot');
     }
     const ports = CLI_COMMANDS.find((c) => c.name === 'ports')!;
     expect(entryFor(ports, 'linux')).toBe(ports);

@@ -146,6 +146,14 @@ container row has Logs and Shell, so its three buttons sit over its containers' 
   panel's cleaned text, with the container's name, image, engine, and compose service, to an
   agent in that folder, as the Ship pane's Fix with agent does (4.20, which describes the
   delivery).
+- **Opening logs from `bb containers logs <container>`** (`ContainersPane.showLogs`, 3.13,
+  3.37). The core finds the container in the snapshot by id, a unique id prefix of four or more
+  hex digits, name, or keywords over its name, Compose service and project, image, and published
+  ports, preferring a running container among ties, and lists the matches when several remain. The
+  page then shows the Containers pane (the first one, expanded, else a new Containers tab), expands the
+  container's group so its row shows, and opens and follows its logs as the Logs button does.
+  A call made before the pane's first snapshot waits for it, and a container the snapshot does not
+  list, because it was just removed, is reported as not found.
 - **Shell**, which opens a terminal running a shell in the container (3.10) as a split beside
   the pane, titled with the container's name. Container shells are not saved by restore or in
   layouts.

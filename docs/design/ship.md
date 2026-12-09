@@ -676,6 +676,17 @@ pull requests.", leaving out "open" while Open is cleared (with "merge requests"
 uses that noun); `src/shipModel.ts` builds the text. Changing Open empties the list and asks
 again, dropping any reply to the other question still in flight.
 
+**Selecting a pull request for `bb ship pr <n>`** (`ShipPane.showPull`, 3.13, 3.37). `bb` shows
+the repo's Ship pane (expanding it, since a collapsed pane does not poll), and `showPull` waits
+for the pane's repo to resolve, switches to the Pull requests tab, and refreshes the list. When
+the number is not in the list, it clears **Open** and widens the branch scope to all branches, as
+the checkboxes do, and waits for that list, each wait at most 15 seconds. It then scrolls the row
+into view and selects it, which only marks it: opening the pull request in the browser stays a
+click. The answer is the pull request's number, title, and state. A number outside the 50 most
+recently updated pull requests of the widest list is answered with "#N is not in the 50 most
+recent pull requests." (or "merge requests" on a host that uses that noun), and a pane on the
+Overview, a repo that does not resolve, or a list that fails to load answer with that reason.
+
 **Polling.** Runs poll while any expanded pane is on the store: every 15 s while a run is queued
 or running, else every 60 s, never faster than the host's `minPollSecs`. Pull requests poll only
 while some expanded pane on the store is on the Pull requests tab, every `max(4 * minPollSecs, 60)`

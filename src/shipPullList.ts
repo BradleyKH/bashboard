@@ -18,6 +18,8 @@ export class ShipPullList {
   private readonly headers = new Map<PullGroupKey, HTMLElement>();
   private readonly note: HTMLElement;
   private readonly limitNote: HTMLElement;
+  /** The id of the selected pull request; kept across updates, so a row built later still shows it. */
+  private selectedId: string | null = null;
 
   constructor(private readonly opts: ShipPullListOptions) {
     this.el = document.createElement('div');
@@ -26,6 +28,15 @@ export class ShipPullList {
     this.note.className = 'ship-note';
     this.limitNote = document.createElement('div');
     this.limitNote.className = 'ship-note';
+  }
+
+  /** Selects the row for `id` (null clears it) and scrolls it into view; false when no row has it. */
+  select(id: string | null): boolean {
+    this.selectedId = id;
+    for (const [rowId, row] of this.rows) row.setSelected(rowId === id);
+    const row = id === null ? undefined : this.rows.get(id);
+    row?.el.scrollIntoView({ block: 'nearest' });
+    return id === null || row !== undefined;
   }
 
   /**
@@ -53,6 +64,7 @@ export class ShipPullList {
           row = new ShipPullRow(pull, { onOpen: this.opts.onOpen, menuItems: this.opts.menuItems });
           this.rows.set(pull.id, row);
         }
+        row.setSelected(pull.id === this.selectedId);
         children.push(row.el);
       }
     }

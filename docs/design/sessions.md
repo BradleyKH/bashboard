@@ -269,9 +269,9 @@ exact transitions as they happen.
   `hooks_install(agent)` writes it and returns the backup path. An absent agent means Claude
   Code.
 - The receiver accepts `POST /hook`, `POST /cli` (3.13), `POST /ci` (3.23), `POST /size`
-  (3.25), `POST /worktree` (3.27), `POST /db` (3.36), and `POST /usage` (3.28). A `/ci`, `/size`,
-  `/worktree`, or `/db` request, which can wait seconds on a code host, a large diff, a checkout,
-  or a query, is handed to its own thread and answered from there, so the loop that carries hook events never
+  (3.25), `POST /worktree` (3.27), `POST /db` (3.36), `POST /pane` (3.37), and `POST /usage`
+  (3.28). A `/ci`, `/size`, `/worktree`, `/db`, or `/pane` request, which can wait seconds on a
+  code host, a large diff, a checkout, a query, or the window's answer, is handed to its own thread and answered from there, so the loop that carries hook events never
   waits on it. For `/hook` it answers with these
   codes, checked in this order:
   404 for any other path or method, 403 for a missing or wrong `X-Bashboard-Token`, 413 for a

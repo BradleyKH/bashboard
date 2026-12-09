@@ -85,6 +85,12 @@ describe('paneCards', () => {
     expect(tcards([term()], [])[0].containerName).toBeNull();
   });
 
+  it("titles a terminal by the user's name for the pane ahead of its container and session", () => {
+    const [c] = tcards([term({ name: 'api', containerName: 'web' })], [session({ name: 'Fix', paneId: 1 })]);
+    expect(c.title).toBe('api');
+    expect(tcards([term({ name: '' })], [session({ name: 'Fix', paneId: 1 })])[0].title).toBe('Fix');
+  });
+
   it('keeps a pad folder as the card path', () => {
     const [c] = paneCards([pad({ folder: '/home/work' })], []);
     expect(c.path).toBe('/home/work');

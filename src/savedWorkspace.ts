@@ -22,6 +22,7 @@ import { type TextWrap, parseTextWrap } from './textWrapStore';
 import { type TextZoom, parseTextZoom } from './textZoomStore';
 import { type AgentId, isAgentId, resumeCommandFor } from './agentTable';
 import { platformOs } from './platform';
+import { normalizePaneName } from './paneNameModel';
 
 export type { AgentId };
 
@@ -46,8 +47,13 @@ function parseAgent(v: unknown): AgentId {
   return isAgentId(v) ? v : 'claude';
 }
 
-/** One pane (docs/design/workspace.md sections 4.11 and 7). Pane ids do not survive a restart, so entries use saved keys. */
-export type SavedPane = { key: string; collapsed: boolean } & (
+type PaneBase = { key: string; collapsed: boolean; name?: string };
+
+/**
+ * One pane (docs/design/workspace.md sections 4.11 and 7). Pane ids do not survive a restart, so
+ * entries use saved keys. `name` is the user's name for the pane; absent means none.
+ */
+export type SavedPane = PaneBase & (
   | {
       kind: 'terminal';
       cwd: string;
@@ -64,6 +70,10 @@ export type SavedPane = { key: string; collapsed: boolean } & (
       scrollbackId?: string;
       /** The running pty at the last save; absent in layouts and before the shell started. */
       pty?: PtyRef;
+      /** A `bb` command opened it, so `bb term read` and `send` may use it; absent means not. */
+      openedByCli?: boolean;
+      /** The user turned on "Let agents read and type here"; absent means off. */
+      agentsAllowed?: boolean;
     }
   /** null in layouts, which open fresh pads. */
   | { kind: 'scratch'; scratchId: string | null }
@@ -243,8 +253,6 @@ export function resumeCommand(
   );
 }
 
-type PaneBase = { key: string; collapsed: boolean };
-
 /** One parser per kind; a kind missing here is dropped on load. */
 const PANE_PARSERS: Record<PaneKind, (raw: Record<string, unknown>, base: PaneBase) => SavedPane | null> = {
   terminal: (raw, base) => {
@@ -267,6 +275,8 @@ const PANE_PARSERS: Record<PaneKind, (raw: Record<string, unknown>, base: PaneBa
       ...(profileId ? { profile: profileId } : {}),
       ...(scrollbackId ? { scrollbackId } : {}),
       ...(pty ? { pty } : {}),
+      ...(raw.openedByCli === true && { openedByCli: true }),
+      ...(raw.agentsAllowed === true && { agentsAllowed: true }),
     };
   },
   scratch: (raw, base) => ({ ...base, kind: 'scratch', scratchId: safeId(raw.scratchId) }),
@@ -348,7 +358,8 @@ function parsePane(raw: unknown, kind?: PaneKind): SavedPane | null {
   // Ship panes were saved as kind 'forge' before the rename; read them as Ship so layouts survive.
   const k = kind ?? (raw.kind === 'forge' ? 'ship' : raw.kind);
   if (typeof k !== 'string' || !Object.prototype.hasOwnProperty.call(PANE_PARSERS, k)) return null;
-  return PANE_PARSERS[k as PaneKind](raw, { key, collapsed });
+  const name = normalizePaneName(raw.name);
+  return PANE_PARSERS[k as PaneKind](raw, { key, collapsed, ...(name && { name }) });
 }
 
 function parseLayout(raw: unknown): Layout | null {

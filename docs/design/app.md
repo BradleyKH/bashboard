@@ -27,17 +27,23 @@ outside it.
 
 | Command | Does |
 | --- | --- |
-| `bb open <path>` | A folder shows in the tab's Files pane for its repo, or opens one; a file does the same with its folder and selects it (as a pin does, 4.12) |
+| `bb open <path>[:<line>\|:<start>-<end>]` | A folder shows in the tab's Files pane for its repo, or opens one; a file does the same with its folder and selects it (as a pin does, 4.12). A trailing `:<line>` or `:<start>-<end>` marks those lines in the code preview (4.12) |
 | `bb edit <path>[:<line>]` | Opens the file in the preferred editor (3.12) |
 | `bb git` | The Git pane for the working directory's repo, focusing an existing one (4.11) |
+| `bb git log <path>` | The Git pane with its commit list narrowed to one file's history, renames followed (4.13) |
+| `bb git show <hash>` | The Git pane with that commit selected and its diff showing (4.13) |
 | `bb search [<query>]` | A Search pane for the working directory's repo, starting with the query |
-| `bb scratch [<text>]` | A new scratch pad (4.15) holding the text, or standard input when it is not a terminal (`git diff \| bb scratch`) |
+| `bb scratch [<text>] [--to <pad> \| --new] [--title <name>]` | Writes the text, or standard input when it is not a terminal (`git diff \| bb scratch`), into a scratch pad (4.15): an empty pad of the active tab when there is one, else a new pad. `--new` always opens a new pad, `--to` appends to an existing one without moving its caret, and `--title` names the pad (3.37) |
 | `bb ship` | The Ship pane (4.20) on the working directory's repo, or the Overview outside a repo |
+| `bb ship pr <n>` | Shows pull request `n` of the working directory's repo selected in the Ship pane, and prints its number and title (3.37, 4.20) |
 | `bb ports` | The Ports pane (4.19) |
 | `bb containers` | The Containers pane (4.16) |
+| `bb containers logs <container>` | Opens and follows one container's logs in the Containers pane; the container is an id, a name, or keywords (3.37, 4.16) |
 | `bb media <play-pause\|next\|previous>` | Sends the command to the app playing media (3.29); `prev`, `play`, and `pause` are accepted too |
-| `bb browse [<url>]` | A Local Browser pane (4.21) at a loopback address, or on its start page; a bare port, `:port`, `host:port/path`, and a path to an `.html` or `.htm` file (resolved against the shell's working folder) are accepted, and a non-loopback address is refused. Without the Local Browser (macOS, Linux) a loopback address opens in the system browser, and no address or an `.html` file only shows a toast |
+| `bb browse [<url>] [--shot [--pane <pane>]]` | A Local Browser pane (4.21) at a loopback address, or on its start page; a bare port, `:port`, `host:port/path`, and a path to an `.html` or `.htm` file (resolved against the shell's working folder) are accepted, and a non-loopback address is refused. Without the Local Browser (macOS, Linux) a loopback address opens in the system browser, and no address or an `.html` file only shows a toast. With `--shot` it waits for the page to load, saves the pane's page as a PNG, and prints the path (3.37, 4.21); Windows only |
 | `bb term [<folder>] [-- <command>]` | A terminal of the default profile in the working directory or `<folder>`, typing the command after `--` as one line once its shell is ready |
+| `bb term read <pane> [--lines n]` | Prints the last `n` lines (200 by default, 1 to 2000) of a terminal's output, with redraws applied (carriage returns, the cursor moves and line erases a shell prompt repaints with, and wrapping, a wrapped line reading as one) and escape sequences removed; needs the terminal to be open to agents (9.3) |
+| `bb term send <pane> <text...> \| - [--no-enter]` | Types text into a terminal and presses Enter, or only types with `--no-enter`; `-` reads the text from standard input; refused into a terminal running a coding agent session (9.3) |
 | `bb auth bitbucket [--clear]` | Stores a Bitbucket API token for the Ship pane (3.20), or removes it with `--clear` |
 | `bb auth azure-devops <org> [--clear]` | Stores an Azure DevOps personal access token for one organization, or removes it with `--clear` |
 | `bb ci [status] [--branch B] [--json]` | The repo's CI as Ship sees it (3.23): repo, branch, short commit, one line per run on the head commit (status, name, duration, link), and the branch's pull request |
@@ -53,22 +59,31 @@ outside it.
 | `bb db query <connection> "<sql>" [--format json\|csv\|md] [--limit n]` | Runs SQL on a connection with agent access, by id, name, or keywords, without its password, and prints the result (3.36) |
 | `bb db open <connection> ["<sql>"] [--run]` | Opens a Database pane on any saved connection with the SQL in its editor, running it with `--run` (SQL that reads only); nothing comes back but the connection's name, id, and tag (3.36, 4.33) |
 | `bb skill install` | Writes the Claude Code skill that teaches `bb` to `~/.claude/skills/bashboard/SKILL.md` |
-| `bb help` | Lists the commands |
+| `bb panes [--json]` | Lists every open pane: id, kind, name or title, folder, running command, listening ports, and flags (3.37) |
+| `bb help [<command>]` | Lists the commands, or prints one command's usage, details, and examples; `<command> --help` and `-h` do the same |
 
 `src-tauri/cli-commands.json` holds each command's usage, summary, details, and examples. `bb help`
-prints the usage and summary lines from it (embedded at build time), and the app dialog's CLI tab
+prints the usage and summary lines from it (embedded at build time), `bb help <command>` (or `<command> --help`, ignored after a `--`) prints that command's usage, details, and examples, and the app dialog's CLI tab
 (4.18) shows all of it, so the two cannot drift. `bb hook` and `bb statusline`, the entry points
 agents' hooks and status lines call (3.3, 3.28), are left out of both, and outside a pane they
 exit 0 quietly so an agent never sees them fail.
 
 New panes open as a split of the calling pane, as a favorite does (4.6), in the calling pane's
 tab, and focus moves to them. `--collapsed` opens a pane collapsed instead, and `--tab` (`-t`)
-opens it as the only pane of a new tab, where `bb open` and `bb git` skip their reuse of the
+opens it as the only pane of a new tab, where `bb open` and `bb git` (with `log` and `show`) skip their reuse of the
 tab's Files or Git pane; the core refuses the two together, since a tab holding only a collapsed
-pane has nothing to type into. `bb ship`, `bb ports`, and `bb containers` instead show the
+pane has nothing to type into. `bb ship` (with `pr`), `bb ports`, and `bb containers` (with `logs`) instead show the
 existing pane in any tab or append a tab for it, as their keys do, so the core refuses
 `--collapsed` for them and `--tab` changes nothing; `bb media` opens no pane, so the same holds. `--` ends the options, and for `bb term` separates the folder
 from the command; for the other commands the words after it are ordinary arguments.
+
+`bb panes`, `bb term read`, `bb term send`, `bb ship pr`, `bb containers logs`, `bb scratch`, and
+`bb browse --shot` post to `/pane` (3.37) instead of `/cli`, with the same token and pane headers. They answer
+with what they found or did, where `/cli` answers 204, and a pane argument of theirs is an id, a name, or
+keywords (3.37). `bb open <path>:<line>`, `bb git log`, and `bb git show` post to `/cli` as the other pane
+commands do: the core splits a trailing `:<line>` or `:<start>-<end>` off the path (a bare drive
+letter is left alone) and checks it, and the resolved request carries the range, the file, or the
+hash to the Files or Git pane.
 
 - **Transport.** `bb` reads `BASHBOARD_HOOK_URL`, `BASHBOARD_HOOK_TOKEN`, and
   `BASHBOARD_PANE_ID`, and posts `{ command, args, cwd, stdin? }` to `/cli` on the hook receiver
@@ -179,7 +194,8 @@ from the command; for the other commands the words after it are ordinary argumen
 - The core emits `cli://command` with the pane id and the resolved request; the front end's
   `Workspace` carries it out exactly as the matching dashboard or keyboard action would, so `bb`
   can do nothing the UI cannot. The `/db` route emits the same event for `bb db open`, with a
-  `database` action (3.36), since only it reads the saved connections.
+  `database` action (3.36), since only it reads the saved connections. The `/pane` route emits it
+  with a `replyId` for the commands whose result lives on the page, and waits for the answer (3.37).
 
 ## 3.14 Shell integration install (`src-tauri/src/shell_integration.rs`)
 
@@ -736,3 +752,91 @@ logical pixels), the window opens maximized instead, since one sized to the whol
 put its title bar out of reach. The margin covers the title bar, which the size leaves out,
 and GDK on Wayland reporting the whole monitor as its work area, panels included. The same size
 applies to a window rebuilt by crash recovery (3.22).
+
+## 3.37 Pane registry and the `/pane` route (`src-tauri/src/pane_registry.rs`, `pane_route.rs`, `pane_reply.rs`, `pane_resolve.rs`, `keywords.rs`, `src/paneRegistryModel.ts`)
+
+The `bb` commands that name a pane or act on what a pane holds (3.13) need to know which panes
+exist, and the page owns them. The core therefore keeps a copy of the page's pane list and
+answers `bb` from it, rather than asking the page a question for each query.
+
+**Registry.** `registryEntry` in `paneRegistryModel.ts` reduces each pane to a `PaneRegistryEntry`:
+its id, kind, tab name, user name and automatic title, folder, pty id, running command, ports,
+agent flag, focus, collapsed state, whether a scratch pad is empty, whether its tab is on screen,
+and, for a terminal, `openedByCli` and `agentsAllowed` (9.3). `RegistryPush` sends the whole
+list through the `panes_set` command when the workspace starts and after every change to the
+panes, their names, focus, or tabs, debounced by 200 ms and skipped when it equals the last
+snapshot sent. The core (`PaneRegistry`) replaces its copy with each one, and a read never waits
+on the page. The page leaves out what the core knows better, and each read lays the core's facts
+over the snapshot (`pane_registry::merge`): the listening ports per pty (4.19), the agent
+sessions the roster binds to a pty (3.3), which the page cannot clear, and the running command,
+which is the newest non-shell child of the pane's deepest shell, else the command a `bb term`
+pane was opened to run while it is busy, else the command of a program listening on one of the
+pane's ports. The reads run on a thread of the caller's, since they read the process and listener
+tables.
+
+**Finding a pane.** `pane_resolve::resolve` turns a `bb` argument into one pane. A pane id (`p<n>` for
+terminals, `v<n>` for other kinds) wins, then a name that equals the argument exactly, then one
+that equals it ignoring case. Anything else is read as keywords (`keywords.rs`, shared with the
+connection resolver of 3.36): it splits on spaces and commas, lowercases, and drops filler such as
+"the" and "pane", and every keyword must match the pane's name, title, last folder of its working
+directory, running command, a listening port (`3000` or `:3000`), a word naming its kind, or its tab,
+a name outranking a port, then the title, the folder and the command, the kind, and the tab. The
+best-scoring matches go on; a tie goes to the pane in the active tab, then to the focused pane,
+and a tie that remains is an error listing up to eight matches. A command that takes terminals
+only rules other kinds out. An error never repeats the argument, since an agent may pass something
+sensitive where a name belongs.
+
+**The route.** `POST /pane` is admitted like `/db` (3.3, 9.3): the per-launch token, a pane header
+the core checked is live, a body of at most 1 MiB, and its own thread. The calling pane is the pty
+that header names, and nothing in the body can claim another. The body is
+`{ op, ... }`, and an unknown field or operation is a 400.
+
+| Op | Request | Answer |
+| --- | --- | --- |
+| `list` | none | `{ panes, caller }`, the registry and the calling pane's id |
+| `read` | `pane`, `lines` | `{ id, text }`: the last `lines` lines (200 by default, 1 to 2000) of the terminal's retained output (3.1), replayed on a model of the screen lines at the pty's current size (carriage returns, cursor moves within and between lines, line and character erases, and wrapping at the last column, with soft-wrapped rows joined into one line), then with the remaining escape sequences removed |
+| `send` | `pane`, `text`, `enter` | `{ sent: { id } }` after typing `text` into the pty, then Enter unless `enter` is false |
+| `shipPr` | `number`, `cwd` | `{ pull: { number, title, state } }` |
+| `containerLogs` | `container` | `{ container: { engine, id, name } }` |
+| `scratch` | `text`, `to`, `new`, `title`, `collapsed`, `tab` | `{ pad: { id, title, created, wrote } }` |
+| `shot` | `url`, `pane`, `tab`, `cwd` | `{ shot: { id, path, loaded } }` |
+
+`read` and `send` apply the access rules of 9.3 on the core, since the page only reports the
+flags. `containerLogs` finds the container in the Containers snapshot (3.10) by id, a unique id
+prefix of four or more hex digits, name, or keywords over its name, Compose service and project,
+image, and published ports, preferring a running one among ties. `scratch` picks its pad here too: the pad
+`to` names, else (with none of `new`, `collapsed`, and `tab`) an empty, expanded pad of the active tab,
+the focused one first, else a new one. The status codes are 200 for an answer, 400 for a bad request
+or a reason the page gave for not carrying it out, 403 for a permission refusal, and 504 when the
+window does not answer.
+
+**Page replies.** `shipPr`, `containerLogs`, `scratch`, and `shot` with a `url` end on the page,
+which alone knows what it opened or found. For these the route builds the same `CliCommand` that
+`/cli` builds (3.13), adds a `replyId`, emits `cli://command`, and blocks its thread on
+`pane_reply::ask`, which waits up to 10 to 40 seconds depending on the op (a Ship pane may load two
+pull request lists; a Containers pane waits for its first snapshot). `runCliCommand` in
+`src/cliDispatch.ts` carries the command out and always sends one answer back through the
+`pane_reply` command, `{ ok: true, ...fields }` or `{ ok: false, message }`, including when the
+command throws, so the core never waits out a timeout on a command the page dropped. Each id
+settles once. The page's message is its own text, never the agent's argument, and a failed
+command's error stays in the console. When the window does not answer, the route answers 504
+with "The Bashboard window did not answer."
+
+- **`shipPr`** shows the repo's Ship pane (4.20), selects pull request `number` on the Pull
+  requests tab, and answers with its number, title, and state, or says why it could not.
+- **`containerLogs`** opens and follows the container's logs in the Containers pane (4.16).
+- **`scratch`** appends to or opens a scratch pad (4.15) and names it when `title` is given. The
+  answer's `created` says whether the pad is new and `wrote` whether any text went in.
+- **`shot`** with a `url` opens a new Local Browser pane (4.21) on the address, read against `cwd`
+  as `bb browse` reads one, and answers with its id once it is open; without a `url`, `pane` names
+  an open Local Browser pane, else the newest one is taken. The route then waits up to 20 seconds
+  for the page to finish loading and calls `browser::capture_pane`. The capture runs on the app's
+  own page, clipped to the pane's iframe, since Chromium refuses a screenshot on a framed page's
+  own session (4.21), so anything the app draws over the pane at that moment is in the image. The
+  PNG goes to `%TEMP%\bashboard\screenshots\shot-<pane>-<time>.png`, and each capture first deletes
+  that folder's own screenshots older than a day. A pane that is not on screen is refused, and a
+  page still loading at the deadline is captured as it stands, with `loaded` false. On macOS and
+  Linux, where there is no Local Browser, the route answers 400.
+
+`bb` waits longer than the core for each op, so it prints the core's answer and never a dropped
+connection.

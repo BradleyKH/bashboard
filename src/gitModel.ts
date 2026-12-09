@@ -2,6 +2,7 @@
 
 import type { GitCommit, GitFileEntry, GitLastFetch, GitStatus } from './gitApi';
 import { samePath } from './favorites';
+import { pathKey } from './pathCompare';
 
 export type GitRowKind = 'staged' | 'unstaged' | 'untracked' | 'conflicted';
 
@@ -49,6 +50,51 @@ export function changesList(status: GitStatus): GitRow[] {
 
 export function shortHash(hash: string): string {
   return hash.slice(0, 7);
+}
+
+/** Commits the log shows until something asks for more. */
+export const LOG_COUNT = 20;
+
+/** The most commits a lookup by hash reads back before giving up. */
+export const LOG_LOOKUP_MAX = 5000;
+
+/**
+ * The count to fetch after `count` fell short of a commit, doubling up to `max`; null once
+ * `count` already reached `max`.
+ */
+export function nextLogCount(count: number, max: number = LOG_LOOKUP_MAX): number | null {
+  if (count >= max) return null;
+  return Math.min(max, Math.max(count, 1) * 2);
+}
+
+export type CommitLookup =
+  | { kind: 'found'; hash: string }
+  | { kind: 'ambiguous' }
+  | { kind: 'missing' }
+  | { kind: 'invalid' };
+
+/** Finds a commit in `log` by full or abbreviated hash (at least 4 hex digits, any case). */
+export function findCommit(log: readonly GitCommit[], query: string): CommitLookup {
+  const q = query.trim().toLowerCase();
+  if (!/^[0-9a-f]{4,64}$/.test(q)) return { kind: 'invalid' };
+  const hits = log.filter((c) => c.hash.toLowerCase().startsWith(q));
+  if (hits.length === 0) return { kind: 'missing' };
+  if (hits.length > 1) return { kind: 'ambiguous' };
+  return { kind: 'found', hash: hits[0].hash };
+}
+
+/**
+ * `path` as a path relative to the repo `root`, with `/` separators, as `git log -- <path>` takes
+ * it. An absolute path must sit inside the root; null when it does not, or when nothing is left.
+ */
+export function repoRelativePath(root: string, path: string): string | null {
+  const p = path.trim().replace(/[\\/]+/g, '/');
+  if (/^([a-zA-Z]:)?\//.test(p)) {
+    const r = root.replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+    if (!pathKey(p).startsWith(`${pathKey(r)}/`)) return null;
+    return p.slice(r.length + 1).replace(/\/+$/, '') || null;
+  }
+  return p.replace(/^(\.\/)+/, '').replace(/\/+$/, '') || null;
 }
 
 /** The branch, its upstream, and the ahead and behind counts as one line. */

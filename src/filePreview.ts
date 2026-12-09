@@ -19,6 +19,7 @@ import { SaveIndicator } from './saveIndicator';
 import { classifyReadError, fsReadText, type FileText } from './repoFiles';
 import type { Settings } from './settings';
 import { TextEditor } from './textEditor';
+import { type LineRange, type LineTarget } from './lineRange';
 import type { TextWrapKey } from './textWrapStore';
 import { setTextFieldExtras } from './textFieldMenu';
 import { item } from './contextMenuModel';
@@ -93,7 +94,7 @@ export class FilePreview {
   /** Source mode's Raw / Preview toggle for markdown; kept across files, so the choice holds. */
   private readonly mdMode: MarkdownModeToggle | null;
   /** The last `show`'s line, so switching a markdown match to Raw lands on it. */
-  private line: number | null = null;
+  private line: LineTarget = null;
   private settings: Settings;
   private current: Current | null = null;
   private generation = 0;
@@ -209,16 +210,16 @@ export class FilePreview {
   /**
    * Shows a file, or clears the preview for null. `size` (from the listing) lets a file over
    * the text cap skip the read. Pending edits in the previous file are saved first. `line`
-   * (1-based) scrolls a code view to that line and marks it; the file already on screen is
-   * not re-read for it, unless `invalidate` ran since.
+   * (1-based, one line or a `LineRange`) scrolls a code view to it and marks it; other kinds
+   * ignore it. The file already on screen is not re-read for it, unless `invalidate` ran since.
    */
-  async show(path: string | null, size = 0, line: number | null = null): Promise<void> {
+  async show(path: string | null, size = 0, line: LineTarget = null): Promise<void> {
     const gen = ++this.generation;
     this.line = line;
     const anchor = this.takeAnchor(path);
     const c = this.current;
     if (path !== null && !this.stale && c?.path === path) {
-      if (line !== null && c.kind === 'code') c.view.revealLine(line);
+      if (line !== null && c.kind === 'code') this.reveal(c.view, line);
       if (anchor !== null && c.kind === 'markdown') c.view.scrollToAnchor(anchor);
       return;
     }
@@ -254,7 +255,7 @@ export class FilePreview {
       if (gen !== this.generation) return;
       this.mount(path, kind, file);
       const now = this.current;
-      if (line !== null && now?.kind === 'code') now.view.revealLine(line);
+      if (line !== null && now?.kind === 'code') this.reveal(now.view, line);
       this.opts.onShown?.(true);
       if (line === null && anchor === null) this.resumeScroll(path);
       // After onShown, which may expand the preview and so change where the heading sits.
@@ -269,6 +270,12 @@ export class FilePreview {
       this.setError(err);
       this.opts.onShown?.(false);
     }
+  }
+
+  /** A single line keeps `revealLine`'s centering; a span goes to the top third. */
+  private reveal(view: TextEditor, target: number | LineRange): void {
+    if (typeof target === 'number') view.revealLine(target);
+    else view.revealRange(target.start, target.end);
   }
 
   /** The file may have changed on disk unseen; the next `show` reads it again. */

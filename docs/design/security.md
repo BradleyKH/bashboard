@@ -4,8 +4,9 @@ Section numbers are ids shared across `docs/design/`; [the index](README.md#inde
 
 The app-wide measures are in [section 9 of the README](README.md#9-security). This file covers
 the Local Browser pane (4.21), the one pane that runs code the app did not write (9.1), and what a
-coding agent may do through `bb db` (9.2). The Local Browser exists only on Windows, so everything
-in 9.1 assumes WebView2.
+coding agent may do through `bb db` (9.2) and what it may read from or type into another terminal
+through `bb term` (9.3). The Local Browser exists only on Windows, so everything in 9.1 assumes
+WebView2.
 
 ## 9.1 Local Browser
 
@@ -25,8 +26,9 @@ In order of harm:
    into them, one that reached `/ci` could re-run or cancel pipelines (which often deploy) with
    the user's code host credentials, one that reached `/worktree` could create worktrees and
    set off their setup scripts, and one that reached `/db` could query every database the user
-   marked for agents and put proposed connections in front of the user. `/size` and `/usage` are
-   lesser prizes: a repo's changed-line count, and a forged usage report.
+   marked for agents and put proposed connections in front of the user, and one that reached
+   `/pane` could read what other terminals printed and type into them (9.3). `/size` and `/usage`
+   are lesser prizes: a repo's changed-line count, and a forged usage report.
 3. **Local files.** A page that could read the disk, and then send what it read off the machine.
 4. **Other local services.** Dev servers, the dashboard helper, and anything else on loopback.
 5. **The user's attention.** Popups, downloads, prompts, and navigation away from the pane.
@@ -82,7 +84,7 @@ the app's own DOM (`data-browser-pane`), which the page cannot forge.
 server's port on every loopback host and scheme, for typed addresses, in-frame navigations,
 redirects, and nested frames (4.21 Navigation policy).
 
-**Hook receiver.** Every path (`/hook`, `/cli`, `/ci`, `/size`, `/worktree`, `/db`, and `/usage`)
+**Hook receiver.** Every path (`/hook`, `/cli`, `/ci`, `/size`, `/worktree`, `/db`, `/pane`, and `/usage`)
 requires the `X-Bashboard-Token` header holding a per-launch random token. A custom header forces a CORS preflight from any other origin, which the receiver
 never answers, and the token exists only in pane environments and the core's memory, never in the
 page. The file server (3.21) is a separate listener, so a file page is not even same-origin with
@@ -90,7 +92,7 @@ the receiver. `/ci` reads freely (run status, failure reports, job logs) but its
 `cancel` ops are refused with a 403 unless the `ship.cliWrites` setting is on, which defaults to
 off: a pipeline can deploy, so a script or agent in a pane gets no write unless the user turned it
 on. The check runs before any code host call. `/worktree` (3.27) runs a repo's setup script
-only after the user approves it in the app. `/db` (3.36) is covered in 9.2.
+only after the user approves it in the app. `/db` (3.36) is covered in 9.2, and `/pane` (3.37) in 9.3.
 
 **Navigation leaves the frame only by a click.** A document navigation to a non-loopback address is
 failed in the frame. From a dev server page an external `http(s)` address opens in the system
@@ -243,3 +245,55 @@ shows what each agent asked of each connection.
 
 **The route.** `/db` is admitted like `/ci`: the per-launch token and a live pane header, 403 and
 404 otherwise, with a body cap of 1 MiB for long scripts.
+
+## 9.3 Reading and typing into terminals
+
+`bb term read` and `bb term send` (3.13, 3.37) let an agent in one pane read another terminal's
+output and type into it. The agent may be driven by text the user did not write, and a terminal
+can hold what the user would not hand over: a production session, a build log with a token in it,
+a shell logged in as someone with more rights than the agent has. In order of harm: commands run
+in a shell the user did not offer, a session or its secrets read, and one agent steered by
+another.
+
+**A terminal is closed to agents unless it is open.** A terminal is open when a `bb` command
+opened it, since the agent that ran `bb term -- <command>` could already type that command and
+chose the terminal's contents, or when the user turned on **Let agents read and type here** in its
+title strip menu. The toggle is per terminal, off by default, saved with the workspace, and shown
+as an "agents" marker on the strip while it is on; on a terminal a `bb` command opened it is
+checked and cannot be turned off, since that terminal is the agent's own. Opening a saved layout
+never carries the access: it opens shells the user starts, whatever the tab it was saved from
+allowed. A refusal says that the terminal is closed to agents and how the user can open it.
+
+**An agent session is never typed into.** `bb term send` is refused into a terminal whose pty runs
+a coding agent session, even with the toggle on, since text typed there is a prompt for an agent
+that acts under its own permissions, and one agent could steer another. The core takes the roster's
+word for it (3.3), merged over what the page reports, so the page cannot clear the flag. `bb term
+read` of such a terminal follows the toggle like any other.
+
+**A pane never reaches itself.** The calling pane is the pty named by the header admission checked,
+and a read or send that resolves to the same pty is refused, so an agent cannot type into its own
+input or read back its own output.
+
+**The core decides.** The page reports each terminal's flags in its snapshot (3.37), and the core
+applies the rules for every `read` and `send`; nothing in a request can name a different caller or
+waive a rule. A bad pane argument is a 400 and a refusal a 403. No error repeats the pane argument
+or the text sent, because an agent may pass a secret in either, and serde's own messages, which can
+quote a value, are replaced by a field name. `bb term send -` reads the text from standard input,
+up to the route's 1 MiB, so it stays out of the process list and the shell history.
+
+**What a read exposes.** `read` returns up to 2000 lines of the terminal's retained output (3.1),
+escape sequences removed, all of which lands in the agent's context. Ticking the toggle is
+consent to everything that terminal has printed, and it stays in force until the user clears it,
+or until the pane closes.
+
+**The other `/pane` operations** do what the user could do in the window. `bb ship pr`, `bb
+containers logs`, and `bb scratch` select a pull request, open a container's logs, and write into a
+scratch pad. Text written into a pad is the user's to review: Send pastes a pad into a terminal
+without pressing Enter (4.15). `bb browse --shot` writes the pane's page, as drawn, to a PNG under
+the user's temp folder (4.21), which any process of that user can read until the capture is
+pruned, a day later; it captures only a Local Browser pane, whose pages are loopback pages (9.1),
+and anything the app draws over the pane at that moment, a dialog included, is in the image.
+
+**The route.** `/pane` is admitted like `/db`: the per-launch token and a live pane header, 403
+and 404 otherwise, and a body cap of 1 MiB. An operation that waits on the window answers 504 when
+the window does not reply, so a hung page costs the caller one error.

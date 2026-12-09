@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { item, type MenuEntry, type MenuSubmenu } from './contextMenuModel';
+import { item, type MenuEntry, type MenuItem, type MenuSubmenu } from './contextMenuModel';
 import { bandColor, titleStripMenuItems } from './titleStrip';
 
 function hooks() {
@@ -36,6 +36,14 @@ describe('titleStripMenuItems', () => {
     expect(onNewPin).toHaveBeenCalledOnce();
   });
 
+  it('offers Rename only with its hook, after Change kind', () => {
+    const onRename = vi.fn();
+    const entries = titleStripMenuItems({ kindItems: [], zoom: zoom(false) }, { ...hooks(), onRename });
+    expect(labels(entries)).toEqual(['Change kind', 'Rename', 'Collapse', 'Close pane']);
+    (find(entries, 'Rename') as { run(): void }).run();
+    expect(onRename).toHaveBeenCalledOnce();
+  });
+
   it('offers Move to new tab only with its hook and while the tab has another pane', () => {
     const onMoveToNewTab = vi.fn();
     const h = { ...hooks(), onMoveToNewTab };
@@ -47,6 +55,35 @@ describe('titleStripMenuItems', () => {
     expect(labels(entries)).toEqual(['Change kind', 'Collapse', 'Zoom', 'Move to new tab', 'Close pane']);
     (find(entries, 'Move to new tab') as { run(): void }).run();
     expect(onMoveToNewTab).toHaveBeenCalledOnce();
+  });
+
+  it('offers the agent access toggle for terminals, checked while agents may use the pane', () => {
+    const onToggleAgentAccess = vi.fn();
+    const h = { ...hooks(), onToggleAgentAccess };
+    const menu = (openedByCli: boolean, allowed: boolean) =>
+      titleStripMenuItems({ kindItems: [], zoom: zoom(false), agentAccess: { openedByCli, allowed } }, h);
+    expect(labels(menu(false, false))).toEqual(['Change kind', 'Collapse', 'Let agents read and type here', 'Close pane']);
+    const off = find(menu(false, false), 'Let agents read and type here') as MenuItem;
+    expect(off.checked).toBe(false);
+    expect(off.enabled).toBe(true);
+    off.run();
+    expect(onToggleAgentAccess).toHaveBeenCalledOnce();
+    expect((find(menu(false, true), 'Let agents read and type here') as MenuItem).checked).toBe(true);
+    // A terminal a bb command opened stays open to agents.
+    const cli = find(menu(true, false), 'Let agents read and type here') as MenuItem;
+    expect(cli.checked).toBe(true);
+    expect(cli.enabled).toBe(false);
+  });
+
+  it('leaves the agent access toggle out without its state or its hook', () => {
+    const onToggleAgentAccess = vi.fn();
+    expect(labels(titleStripMenuItems({ kindItems: [], zoom: zoom(false) }, { ...hooks(), onToggleAgentAccess }))).not.toContain(
+      'Let agents read and type here',
+    );
+    const access = { openedByCli: false, allowed: true };
+    expect(labels(titleStripMenuItems({ kindItems: [], zoom: zoom(false), agentAccess: access }, hooks()))).not.toContain(
+      'Let agents read and type here',
+    );
   });
 
   it('calls each hook', () => {

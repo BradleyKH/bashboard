@@ -319,6 +319,43 @@
   font-weight: 600;
 }
 
+.git-log-filter {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--git-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--git-ui-fg);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.git-log-filter[hidden] {
+  display: none;
+}
+
+.git-log-filter:hover {
+  background: var(--git-hover);
+}
+
+.git-log-filter-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-log-filter-x {
+  flex: none;
+  color: var(--git-ui-muted);
+}
+
 .git-section-count {
   flex: 1 1 auto;
   color: var(--git-muted);

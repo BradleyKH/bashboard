@@ -203,11 +203,29 @@ has the same strip, with its own title and no status dot. The strip always sits 
 above the pane's body, for every pane kind and even when the pane is alone in its tab. The title is cut short with an ellipsis
 before the pane's own buttons give up any room.
 
+**Pane names.** The title is the pane's name when the user has given it one, and its automatic
+title otherwise. Double-clicking the title, the strip menu's **Rename**, or the `renamePane`
+action (4.5, no default key) swaps the title for a text box holding the shown title: Enter or
+leaving the box saves, Escape cancels, and an empty name restores the automatic title. A name is
+one line (whitespace runs collapse to a space) of at most 80 characters (`normalizePaneName` in
+`paneNameModel.ts`), and it stands wherever the pane's title shows: the strip, the dashboard
+card, and a tab that follows the pane (4.10). `PaneStatus.title` returns the name over
+`PaneStatus.autoTitle`. Names are saved with the workspace and with layouts (7), and `bb` finds
+a pane by its name first (3.37); `bb scratch --title` sets one on a pad (3.13).
+
 **Title strip menu.** A right-click on a title strip of any pane kind opens Change kind (a
-submenu of the kind menu's entries, 4.11), Collapse, Zoom or Restore (only while the zoom button
+submenu of the kind menu's entries, 4.11), Rename, Collapse, Zoom or Restore (only while the zoom button
 shows, 4.2), Move to new tab (only while the pane shares its tab with another pane, 4.10), on a
-terminal New pin, and, after a separator, Close pane. Each item does what its button or gesture
-does.
+terminal New pin and **Let agents read and type here**, and, after a separator, Close pane. Each
+item does what its button or gesture does.
+
+**Agent access.** **Let agents read and type here** is a checked item that lets `bb term read`
+and `bb term send` reach this terminal (3.37, 9.3). It is off for a new terminal, and
+the choice is saved with the workspace as `agentsAllowed`. On a terminal a `bb` command opened
+(`openedByCli`, saved too) the item is checked and disabled, since agents may always use it. While
+either holds, an "agents" marker sits after the title, with a tooltip that says what is open
+and which commands. Opening a layout, unlike restoring the workspace, never restores either
+flag.
 
 **Right-click.** A right-click in a terminal does whatever xterm.js and the running program do
 with it, in every profile, and no menu opens. `main.ts` registers one `contextmenu` listener on

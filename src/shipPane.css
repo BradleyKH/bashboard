@@ -478,6 +478,12 @@
   background: var(--ship-hover);
 }
 
+/* The pull request a bb command pointed at; an inset bar keeps it distinct from hover. */
+.ship-pull.selected {
+  background: var(--ship-hover);
+  box-shadow: inset 3px 0 0 var(--ship-accent, currentColor);
+}
+
 .ship-pull-main {
   min-width: 0;
 }

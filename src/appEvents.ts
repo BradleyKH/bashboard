@@ -5,7 +5,7 @@ import { onAgentContext } from './agentApi';
 import type { AppDialogs } from './appDialogs';
 import type { AppState } from './appState';
 import { onBrowserChord } from './browserChords';
-import { onCliCommand } from './cli';
+import { cliReply, onCliCommand } from './cli';
 import { runCliCommand, type CliTarget } from './cliDispatch';
 import { handlePendingProposals, onProposalEvent } from './connectionProposal';
 import type { DashboardPanel } from './dashboardPanel';
@@ -89,8 +89,14 @@ export function listenAppEvents(deps: AppEventsDeps): void {
     showGit: (root, opts) => workspace.showGit(root, opts),
     showSearch: (root, query, opts) => workspace.showSearch(root, query, opts),
     openScratch: (text, opts) => workspace.openPane({ kind: 'scratch', text }, opts),
+    scratchPad: (paneId) => workspace.scratchPad(paneId),
+    setPaneName: (paneId, name) => workspace.setPaneName(paneId, name),
+    paneTitle: (paneId) => workspace.paneTitle(paneId),
+    // A terminal `bb` opens is the agent's own, so `bb term read` and `send` may use it unasked.
     openTerminal: (cwd, command, opts) =>
-      command === undefined ? workspace.openTerminal(cwd, opts) : workspace.openTerminalWithCommand(cwd, command, opts),
+      command === undefined
+        ? workspace.openTerminal(cwd, { ...opts, openedByCli: true })
+        : workspace.openTerminalWithCommand(cwd, command, { ...opts, openedByCli: true }),
     openInEditor: (path, line) => void openInEditor(path, line),
     openShip: (root) => workspace.openShip(root),
     openPorts: () => workspace.openPorts(),
@@ -98,8 +104,10 @@ export function listenAppEvents(deps: AppEventsDeps): void {
     openLocalBrowser: (url, paneId, opts) => workspace.openLocalBrowser(url, { ...opts, fromPaneId: paneId }),
     openDatabase: (connectionId, sql, run, opts) =>
       workspace.openPane({ kind: 'database', connectionId, ...(sql !== null && { sql, run }) }, opts),
+    // A lost reply costs bb only the core's "did not answer" timeout.
+    reply: (id, result) => void cliReply(id, result).catch((e) => console.warn('bb reply failed:', e)),
   };
-  onCliCommand((cmd) => runCliCommand(cmd, cliTarget)).catch((e) => console.warn('pane CLI unavailable:', e));
+  onCliCommand((cmd) => void runCliCommand(cmd, cliTarget)).catch((e) => console.warn('pane CLI unavailable:', e));
   // A proposed connection (bb db add) opens the connection dialog; the startup read catches ones
   // that arrived while a reloaded page was not listening.
   onDbProposal(onProposalEvent).catch((e) => console.warn('proposed connections unavailable:', e));

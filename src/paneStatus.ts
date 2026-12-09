@@ -4,6 +4,7 @@ import { DatabasePane } from './databasePane';
 import { TerminalPane } from './pane';
 import type { PaneRun } from './paneRunModel';
 import { viewCardInput, viewTitle } from './paneInfo';
+import { paneTitle } from './paneNameModel';
 import type { PaneView } from './paneView';
 import { combinedStatus, tabTitle, type TabState } from './tabs';
 import type { TabStore } from './tabStore';
@@ -18,6 +19,8 @@ export interface PaneStatusContext {
   readonly paneViews: ReadonlyMap<string, PaneView>;
   readonly hosts: ReadonlyMap<string, HTMLElement>;
   readonly containerShells: ReadonlyMap<string, string>;
+  /** Each named pane's name, which its title shows in place of the automatic one. */
+  readonly paneNames: ReadonlyMap<string, string>;
   readonly sessions: WorkspaceSessions;
   defaultProfile(): string;
   hasAttention(id: string): boolean;
@@ -84,6 +87,11 @@ export class PaneStatus {
 
   /** Design 4.11: a tab's name follows this, so a pad's first line names its tab. */
   title(id: string): string {
+    return paneTitle(this.ctx.paneNames.get(id), this.autoTitle(id));
+  }
+
+  /** The title the pane would show with no name set. */
+  autoTitle(id: string): string {
     const pane = this.ctx.paneViews.get(id);
     const own = viewTitle(pane);
     if (own !== null) return own;
@@ -135,10 +143,12 @@ export class PaneStatus {
       openedAt: this.openedAt(paneId),
       collapsed: tab.collapsed.includes(paneId),
     };
+    const name = ctx.paneNames.get(paneId);
     if (pane instanceof TerminalPane) {
       return {
         ...common,
         kind: 'terminal',
+        ...(name && { name }),
         ptyId: pane.ptyId,
         cwd: pane.cwd,
         profile: pane.profile ?? ctx.defaultProfile(),
@@ -151,7 +161,8 @@ export class PaneStatus {
         ...(ctx.containerShells.has(paneId) && { containerName: ctx.containerShells.get(paneId) }),
       };
     }
-    return viewCardInput(pane, common);
+    const input = viewCardInput(pane, common);
+    return input && name ? { ...input, title: name } : input;
   }
 
   /** One tab as the tab strip and dashboard show it (docs/design/workspace.md section 4.10). */

@@ -3,9 +3,33 @@ import {
   SCRATCH_SAVE_DELAY_MS,
   isScratchEmpty,
   newScratchId,
+  scratchAppendText,
   scratchMenuExtras,
   scratchTitle,
 } from './scratchModel';
+
+describe('scratchAppendText', () => {
+  it('separates the new text from text ending without a newline by one blank line', () => {
+    expect(scratchAppendText('milk', 'eggs')).toBe('\n\neggs');
+  });
+
+  it('adds one more newline when the pad ends with a single newline', () => {
+    expect(scratchAppendText('milk\n', 'eggs')).toBe('\neggs');
+  });
+
+  it('adds nothing when the pad already ends with a blank line', () => {
+    expect(scratchAppendText('milk\n\n', 'eggs')).toBe('eggs');
+  });
+
+  it('takes the text as it is when the pad is empty or blank', () => {
+    expect(scratchAppendText('', 'eggs')).toBe('eggs');
+    expect(scratchAppendText('  \n', 'eggs')).toBe('eggs');
+  });
+
+  it('adds nothing for empty text', () => {
+    expect(scratchAppendText('milk', '')).toBe('');
+  });
+});
 
 describe('scratchTitle', () => {
   it('uses the first non-empty line, trimmed', () => {

@@ -46,6 +46,13 @@ export const ACTION_REGISTRY = [
   { name: 'openEditor', arg: 'none', label: 'Open the repo in the editor', section: 'Panes' },
   { name: 'collapsePane', arg: 'none', label: 'Collapse pane', section: 'Panes' },
   { name: 'togglePaneZoom', arg: 'none', label: 'Zoom or unzoom pane', section: 'Panes' },
+  {
+    name: 'renamePane',
+    arg: 'none',
+    label: 'Rename pane',
+    section: 'Panes',
+    note: 'An empty name restores the automatic title',
+  },
   { name: 'moveFocus', arg: 'direction', label: 'Move focus', section: 'Panes' },
   {
     name: 'focusNextPane',

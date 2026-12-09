@@ -310,6 +310,41 @@ describe('parseSavedTab', () => {
     expect(parseSavedTab({ ...base, name: ' Dev ' })?.name).toBe('Dev');
   });
 
+  it('keeps a pane name of any kind, normalized, and leaves a blank or non-string one out', () => {
+    const r = parseSavedTab({
+      name: null,
+      panes: [
+        { ...term('a'), name: '  api   server ' },
+        { ...scratch('b'), name: 'notes' },
+        { ...files('c'), name: '   ' },
+        { ...term('d'), name: 7 },
+        { ...term('e'), name: 'x'.repeat(120) },
+      ],
+      layout: row(pane('a'), pane('b')),
+      focused: 'a',
+    });
+    expect(r?.panes.map((p) => p.name)).toEqual(['api server', 'notes', undefined, undefined, 'x'.repeat(80)]);
+    expect(r?.panes[2]).not.toHaveProperty('name');
+  });
+
+  it('keeps a terminal open to agents only when its flag is exactly true', () => {
+    const r = parseSavedTab({
+      name: null,
+      panes: [
+        { ...term('a'), openedByCli: true, agentsAllowed: true },
+        { ...term('b'), openedByCli: 'yes', agentsAllowed: 1 },
+        { ...scratch('c'), openedByCli: true, agentsAllowed: true },
+      ],
+      layout: row(pane('a'), pane('b')),
+      focused: 'a',
+    });
+    expect(r?.panes[0]).toMatchObject({ openedByCli: true, agentsAllowed: true });
+    for (const p of r?.panes.slice(1) ?? []) {
+      expect(p).not.toHaveProperty('openedByCli');
+      expect(p).not.toHaveProperty('agentsAllowed');
+    }
+  });
+
   it('drops malformed and duplicate panes', () => {
     const r = parseSavedTab({
       panes: [

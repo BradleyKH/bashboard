@@ -17,6 +17,9 @@ use tauri::ipc::Channel;
 use crate::browser_policy::{self, UrlClass};
 
 mod chords;
+mod shot;
+
+pub use shot::{capture_pane, Shot};
 
 /// Console and exception text beyond this many bytes is cut, so one huge log line can't flood
 /// the channel.
@@ -183,6 +186,11 @@ struct Binding {
     /// When the page's own traversal out of its Downloaded scope was last refused. A page that
     /// tries one may be racing the pane's Back, so it voids a mark whose target is unknown.
     page_traversal_refused: Option<std::time::Instant>,
+    /// The root frame is loading a document, between `frameStartedLoading` and
+    /// `frameStoppedLoading`. A pane's frame starts out loading: it attaches paused, before its
+    /// first document has loaded, and that load's `frameStartedLoading` may come before
+    /// `Page.enable` does.
+    loading: bool,
 }
 
 impl Binding {
@@ -203,6 +211,7 @@ impl Binding {
             replacing: None,
             pane_traversal: None,
             page_traversal_refused: None,
+            loading: !nested,
         }
     }
 
@@ -649,9 +658,11 @@ fn translate(method: &str, p: &Value, binding: &mut Binding) -> Vec<BrowserEvent
             }]
         }
         "Page.frameStartedLoading" if root(&p["frameId"]) => {
+            binding.loading = true;
             vec![BrowserEvent::LoadState { loading: true }]
         }
         "Page.frameStoppedLoading" if root(&p["frameId"]) => {
+            binding.loading = false;
             vec![BrowserEvent::LoadState { loading: false }]
         }
         "Runtime.consoleAPICalled" => {
@@ -1589,7 +1600,7 @@ mod win {
     }
 }
 
-const NOT_WINDOWS: &str = "the Local Browser needs WebView2 (Windows only)";
+pub(crate) const NOT_WINDOWS: &str = "the Local Browser needs WebView2 (Windows only)";
 
 fn session_for(state: &BrowserState, pane_id: &str) -> Result<String, String> {
     state

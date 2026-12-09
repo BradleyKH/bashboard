@@ -1444,6 +1444,132 @@ pub async fn containers_list(
     blocking(move || Ok(inner.snapshot())).await
 }
 
+/// The container list as `containers_list` returns it. It runs `docker ps` and the like, so
+/// callers stay off the main thread. For the `bb` resolvers, which answer from the core.
+pub fn snapshot_blocking(state: &ContainersState) -> ContainersSnapshot {
+    state.0.snapshot()
+}
+
+/// Words that say nothing about which container ("the api container"), on top of the common
+/// filler the keyword helper drops.
+const RESOLVE_FILLER: &[&str] = &["container", "containers"];
+
+/// The most matches an ambiguity error lists.
+const MAX_LISTED: usize = 8;
+
+/// How strongly one keyword matches a container: 0 for no match. Names and compose services say
+/// the most, then the compose project, the image, and published ports.
+fn keyword_score(word: &str, c: &Container) -> u32 {
+    use crate::keywords::{contains_word, is_whole_word};
+    let field = |text: &str, whole: u32, part: u32| {
+        if is_whole_word(text, word) {
+            whole
+        } else if contains_word(text, word) {
+            part
+        } else {
+            0
+        }
+    };
+    let mut best = field(&c.name, 4, 3);
+    if let Some(service) = &c.service {
+        best = best.max(field(service, 4, 3));
+    }
+    if let Some(project) = &c.project {
+        best = best.max(field(project, 3, 2));
+    }
+    best = best.max(field(&c.image, 2, 1));
+    if let Ok(port) = word.trim_start_matches(':').parse::<u16>() {
+        for p in &c.ports {
+            if p.host == port {
+                best = best.max(4);
+            } else if p.container == port {
+                best = best.max(2);
+            }
+        }
+    }
+    best
+}
+
+fn describe_container(c: &Container) -> String {
+    let mut line = format!("{} (id {}, {}, {}", c.name, c.id, c.engine.cli(), c.image);
+    if c.state != ContainerState::Running {
+        line.push_str(&format!(", {}", c.status_text));
+    }
+    line.push(')');
+    line
+}
+
+fn ambiguous_containers(found: &[&Container]) -> String {
+    let mut lines: Vec<String> =
+        found.iter().take(MAX_LISTED).map(|c| format!("  {}", describe_container(c))).collect();
+    if found.len() > MAX_LISTED {
+        lines.push(format!("  and {} more", found.len() - MAX_LISTED));
+    }
+    format!("{} containers match; pass one's name or id:\n{}", found.len(), lines.join("\n"))
+}
+
+/// The container `query` names (docs/design/containers.md section 3.10): an id, an exact name
+/// (then ignoring case), a unique id prefix, then keywords ("api", "redis :6379"), each of which
+/// must match the name, compose service or project, image, or a published port. Ties go to a
+/// lone running container, else they are listed for the caller to choose from. No error repeats
+/// the query, since an agent may pass anything where a name belongs.
+pub fn resolve_container(list: &[Container], query: &str) -> Result<Container, String> {
+    let query = query.trim();
+    if list.is_empty() {
+        return Err("No containers are listed; an engine may not be running.".to_string());
+    }
+    if query.is_empty() {
+        return Err("Name a container by id, name, or keywords.".to_string());
+    }
+    if let Some(c) = list.iter().find(|c| c.id.eq_ignore_ascii_case(query)) {
+        return Ok(c.clone());
+    }
+    for exact in [
+        list.iter().filter(|c| c.name == query).collect::<Vec<_>>(),
+        list.iter().filter(|c| c.name.eq_ignore_ascii_case(query)).collect::<Vec<_>>(),
+    ] {
+        match exact.as_slice() {
+            [] => {}
+            [one] => return Ok((*one).clone()),
+            many => return Err(ambiguous_containers(many)),
+        }
+    }
+    // Short of four characters a prefix is as likely a name fragment as an id.
+    if query.len() >= 4 && query.chars().all(|c| c.is_ascii_hexdigit()) {
+        let lower = query.to_ascii_lowercase();
+        let by_prefix: Vec<&Container> =
+            list.iter().filter(|c| c.id.to_ascii_lowercase().starts_with(&lower)).collect();
+        if let [one] = by_prefix.as_slice() {
+            return Ok((*one).clone());
+        }
+    }
+
+    let words = crate::keywords::keywords(query, RESOLVE_FILLER);
+    let mut found: Vec<(&Container, u32)> = Vec::new();
+    for c in list {
+        let scores: Vec<u32> = words.iter().map(|w| keyword_score(w, c)).collect();
+        if scores.iter().all(|s| *s > 0) {
+            found.push((c, scores.iter().sum()));
+        }
+    }
+    if found.is_empty() {
+        return Err("No container matches that id, name, or keywords.".to_string());
+    }
+    let best = found.iter().map(|(_, s)| *s).max().unwrap_or(0);
+    found.retain(|(_, s)| *s == best);
+    if let [(one, _)] = found.as_slice() {
+        return Ok((*one).clone());
+    }
+    let running: Vec<&Container> =
+        found.iter().map(|(c, _)| *c).filter(|c| c.state == ContainerState::Running).collect();
+    if let [one] = running.as_slice() {
+        return Ok((*one).clone());
+    }
+    let mut tied: Vec<&Container> = found.iter().map(|(c, _)| *c).collect();
+    tied.sort_by(|a, b| a.name.cmp(&b.name));
+    Err(ambiguous_containers(&tied))
+}
+
 /// Whether the front end shows container state (a Containers pane expanded or the dashboard
 /// section on screen) in a shown window; a stopped engine is probed often only while it does.
 #[tauri::command]
@@ -2171,5 +2297,150 @@ exit 0"#;
         let _ = detect_control(Engine::Docker, &docker);
         assert!(started.elapsed() < Duration::from_secs(20));
         let _ = std::fs::remove_dir_all(docker.parent().unwrap());
+    }
+
+    fn ctr(id: &str, name: &str, image: &str, state: ContainerState, host_port: Option<u16>) -> Container {
+        Container {
+            engine: Engine::Docker,
+            id: id.to_string(),
+            name: name.to_string(),
+            image: image.to_string(),
+            state,
+            status_text: if state == ContainerState::Running { "Up 2 hours" } else { "Exited (0)" }.to_string(),
+            ports: host_port
+                .map(|p| vec![Port { host: p, container: 5432, protocol: "tcp".to_string() }])
+                .unwrap_or_default(),
+            project: None,
+            service: None,
+            working_dir: None,
+        }
+    }
+
+    fn resolvable() -> Vec<Container> {
+        let mut api = ctr("a1b2c3d4e5f6", "shop-api-1", "shop/api:dev", ContainerState::Running, Some(8080));
+        api.project = Some("shop".to_string());
+        api.service = Some("api".to_string());
+        let mut db = ctr("a1ffee001122", "shop-db-1", "postgres:16", ContainerState::Running, Some(5433));
+        db.project = Some("shop".to_string());
+        db.service = Some("db".to_string());
+        let old_db = ctr("0099aabbccdd", "legacy-db", "postgres:12", ContainerState::Exited, None);
+        let cache = ctr("fedcba987654", "cache", "redis:7-alpine", ContainerState::Running, Some(6379));
+        vec![api, db, old_db, cache]
+    }
+
+    fn resolved_name(query: &str) -> String {
+        resolve_container(&resolvable(), query).map(|c| c.name).unwrap_or_else(|e| format!("ERR {e}"))
+    }
+
+    #[test]
+    fn resolves_by_id_prefix_and_name() {
+        assert_eq!(resolved_name("a1b2c3d4e5f6"), "shop-api-1");
+        assert_eq!(resolved_name("A1B2C3D4E5F6"), "shop-api-1");
+        assert_eq!(resolved_name("fedc"), "cache");
+        assert_eq!(resolved_name("legacy-db"), "legacy-db");
+        assert_eq!(resolved_name("LEGACY-DB"), "legacy-db");
+        assert_eq!(resolved_name("a1ff"), "shop-db-1");
+        // Under four characters a prefix is not tried, and keywords only read names and the like.
+        assert!(resolved_name("a1").starts_with("ERR No container matches"));
+    }
+
+    #[test]
+    fn a_shared_id_prefix_is_not_an_id_match() {
+        let list = vec![
+            ctr("abcd11112222", "one", "img", ContainerState::Running, None),
+            ctr("abcd33334444", "two", "img", ContainerState::Running, None),
+        ];
+        let err = resolve_container(&list, "abcd").unwrap_err();
+        assert!(err.starts_with("No container matches"), "{err}");
+    }
+
+    #[test]
+    fn an_exact_name_beats_an_id_prefix() {
+        let list = vec![
+            ctr("cafe00001111", "web", "img", ContainerState::Running, None),
+            ctr("1234567890ab", "cafe", "img", ContainerState::Running, None),
+        ];
+        assert_eq!(resolve_container(&list, "cafe").unwrap().name, "cafe");
+    }
+
+    #[test]
+    fn resolves_by_keywords_over_name_service_project_image_and_port() {
+        assert_eq!(resolved_name("api"), "shop-api-1");
+        assert_eq!(resolved_name("the api container"), "shop-api-1");
+        assert_eq!(resolved_name("redis"), "cache");
+        assert_eq!(resolved_name("shop db"), "shop-db-1");
+        assert_eq!(resolved_name("6379"), "cache");
+        assert_eq!(resolved_name(":8080"), "shop-api-1");
+        assert_eq!(resolved_name("postgres, :5433"), "shop-db-1");
+        assert_eq!(resolved_name("legacy"), "legacy-db");
+    }
+
+    #[test]
+    fn a_container_port_matches_when_no_host_port_does() {
+        // The test helper maps every published port to container port 5432.
+        assert!(resolved_name("5432").starts_with("ERR 3 containers match"));
+    }
+
+    #[test]
+    fn a_tie_prefers_the_lone_running_container() {
+        // "db" matches shop-db-1 and legacy-db equally by name; only one is running.
+        assert_eq!(resolved_name("db"), "shop-db-1");
+    }
+
+    #[test]
+    fn a_tie_among_running_containers_lists_them() {
+        let list = vec![
+            ctr("111111111111", "web-1", "img", ContainerState::Running, None),
+            ctr("222222222222", "web-2", "img", ContainerState::Running, None),
+        ];
+        let err = resolve_container(&list, "web").unwrap_err();
+        assert!(err.starts_with("2 containers match"), "{err}");
+        assert!(err.contains("web-1 (id 111111111111") && err.contains("web-2 (id 222222222222"));
+    }
+
+    #[test]
+    fn a_tie_with_none_running_lists_them_with_their_status() {
+        let list = vec![
+            ctr("111111111111", "web-1", "img", ContainerState::Exited, None),
+            ctr("222222222222", "web-2", "img", ContainerState::Exited, None),
+        ];
+        let err = resolve_container(&list, "web").unwrap_err();
+        assert!(err.contains("Exited (0)"), "{err}");
+    }
+
+    #[test]
+    fn an_ambiguous_exact_name_lists_the_matches() {
+        let mut podman = ctr("333333333333", "web", "img", ContainerState::Running, None);
+        podman.engine = Engine::Podman;
+        let list = vec![ctr("111111111111", "web", "img", ContainerState::Running, None), podman];
+        let err = resolve_container(&list, "web").unwrap_err();
+        assert!(err.starts_with("2 containers match") && err.contains("podman"), "{err}");
+    }
+
+    #[test]
+    fn every_keyword_must_match() {
+        assert!(resolved_name("redis postgres").starts_with("ERR No container matches"));
+        assert!(resolved_name("api postgres").starts_with("ERR No container matches"));
+    }
+
+    #[test]
+    fn resolver_errors_never_repeat_the_query() {
+        let secret = "hunter2-secret-token";
+        for query in [secret.to_string(), format!("{secret} {secret}"), format!("postgres://u:{secret}@h/db")] {
+            let err = resolve_container(&resolvable(), &query).unwrap_err();
+            assert!(!err.contains(secret), "{err}");
+        }
+        let err = resolve_container(&[], secret).unwrap_err();
+        assert!(!err.contains(secret) && err.contains("No containers"), "{err}");
+        assert!(resolve_container(&resolvable(), "  ").unwrap_err().starts_with("Name a container"));
+    }
+
+    #[test]
+    fn a_long_tie_is_capped() {
+        let list: Vec<Container> = (0..11)
+            .map(|i| ctr(&format!("{i:012}"), &format!("web-{i:02}"), "img", ContainerState::Exited, None))
+            .collect();
+        let err = resolve_container(&list, "web").unwrap_err();
+        assert!(err.starts_with("11 containers match") && err.contains("and 3 more"), "{err}");
     }
 }

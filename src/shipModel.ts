@@ -600,3 +600,16 @@ export function approvedByText(p: PullRequest): string {
   if (names.length === 2) return `approved by ${names[0]} and ${names[1]}`;
   return `approved by ${names[0]} and ${names.length - 1} others`;
 }
+
+/** What the host backend returns at most for one pull request list (forge/mod.rs `MAX_PULLS`). */
+export const PULL_LIST_LIMIT = 50;
+
+/** The pull request numbered `number` in `pulls`, or null. */
+export function findPull(pulls: readonly PullRequest[], number: number): PullRequest | null {
+  return pulls.find((p) => p.number === number) ?? null;
+}
+
+/** Why a lookup came up empty: the list holds only the latest updated, so an older one is out of reach. */
+export function pullMissingText(number: number, noun: string): string {
+  return `#${number} is not in the ${PULL_LIST_LIMIT} most recent ${noun}s.`;
+}

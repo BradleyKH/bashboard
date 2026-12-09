@@ -12,10 +12,11 @@ use std::path::Path;
 
 use super::repo_scan::Candidate;
 use super::{ConnectionRecord, Engine, Tag};
+use crate::keywords::{self, contains_word, is_whole_word};
 
-/// Words that say nothing about which connection ("the test db"), dropped unless nothing else
-/// is left.
-const FILLER: &[&str] = &["the", "a", "an", "in", "on", "of", "db", "database", "connection", "conn"];
+/// Words that say nothing about which connection ("the test db"), on top of the common filler
+/// the keyword helper drops.
+const FILLER: &[&str] = &["db", "database", "connection", "conn"];
 
 /// The most matches an ambiguity error lists.
 const MAX_LISTED: usize = 8;
@@ -105,16 +106,6 @@ fn tag_name(tag: Tag) -> &'static str {
     }
 }
 
-fn keywords(query: &str) -> Vec<String> {
-    let words: Vec<String> = query
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let kept: Vec<String> = words.iter().filter(|w| !FILLER.contains(&w.as_str())).cloned().collect();
-    if kept.is_empty() { words } else { kept }
-}
-
 /// How strongly one keyword matches a record, 0 for not at all. A tag outranks a name, which
 /// outranks a database, which outranks a host or the repo's label for it.
 fn word_score(word: &str, r: &ConnectionRecord, repo: &[&RepoEntry]) -> u32 {
@@ -123,11 +114,10 @@ fn word_score(word: &str, r: &ConnectionRecord, repo: &[&RepoEntry]) -> u32 {
             return 8;
         }
     }
-    let name = r.name.to_lowercase();
-    if name.split(|c: char| !c.is_alphanumeric()).any(|part| part == word) {
+    if is_whole_word(&r.name, word) {
         return 6;
     }
-    if name.contains(word) {
+    if contains_word(&r.name, word) {
         return 4;
     }
     let has = |s: &Option<String>| s.as_deref().is_some_and(|s| s.to_lowercase().contains(word));
@@ -219,7 +209,7 @@ pub fn resolve(
         return Ok((*one).clone());
     }
 
-    let words = keywords(query);
+    let words = keywords::keywords(query, FILLER);
     let repo = if words.is_empty() { Vec::new() } else { repo() };
     let mut found: Vec<(&ConnectionRecord, u32, bool)> = Vec::new();
     if !words.is_empty() {

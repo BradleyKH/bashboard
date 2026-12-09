@@ -20,6 +20,7 @@ import { lookup, type Action, type Keymap } from './keymap';
 import { toFontFamily } from './pane';
 import type { FindSurface, TextFindSurface } from './previewFind';
 import { detectIndentUnit } from './indentModel';
+import { clampRange, type LineRange } from './lineRange';
 import { findMatches, type FindMatches } from './previewFindModel';
 import { classifyReadError, fsReadText, fsWriteText } from './repoFiles';
 import type { Settings } from './settings';
@@ -59,17 +60,20 @@ export interface TextEditorOptions {
 /** Marks a transaction the editor made itself (a reload), which is not an edit to save. */
 const external = Annotation.define<boolean>();
 
-const setBand = StateEffect.define<number | null>();
+const setBand = StateEffect.define<LineRange | null>();
 
-/** The line `revealLine` marked; dropped on the first edit. */
+/** The lines `revealLine` or `revealRange` marked; dropped on the first edit. */
 const bandField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(deco, tr) {
     for (const e of tr.effects) {
       if (e.is(setBand)) {
         if (e.value === null) return Decoration.none;
-        const line = tr.state.doc.line(e.value);
-        return Decoration.set([Decoration.line({ class: 'editor-band' }).range(line.from)]);
+        const { doc } = tr.state;
+        const mark = Decoration.line({ class: 'editor-band' });
+        const marks = [];
+        for (let n = e.value.start; n <= e.value.end; n++) marks.push(mark.range(doc.line(n).from));
+        return Decoration.set(marks);
       }
     }
     if (tr.docChanged && !tr.annotation(external)) return Decoration.none;
@@ -313,7 +317,24 @@ export class TextEditor {
     const caret = column === null ? target.from : target.from + Math.min(Math.max(0, column - 1), target.length);
     this.view.dispatch({
       selection: { anchor: caret },
-      effects: [setBand.of(at), EditorView.scrollIntoView(caret, { y: 'center', x: column === null ? 'start' : 'nearest' })],
+      effects: [setBand.of({ start: at, end: at }), EditorView.scrollIntoView(caret, { y: 'center', x: column === null ? 'start' : 'nearest' })],
+    });
+  }
+
+  /**
+   * Marks the 1-based lines `start` to `end` (clamped to the document) as a band, scrolls the
+   * first one to the top third of the view, and puts the caret at its start without taking
+   * focus. The caller rejects an `end` before `start` (`rangeError`) before calling.
+   */
+  revealRange(start: number, end: number): void {
+    const doc = this.view.state.doc;
+    const range = clampRange({ start, end }, doc.lines);
+    const caret = doc.line(range.start).from;
+    // A margin of a third of the view's height leaves the band's first line a third down.
+    const margin = Math.round(this.view.scrollDOM.clientHeight / 3);
+    this.view.dispatch({
+      selection: { anchor: caret },
+      effects: [setBand.of(range), EditorView.scrollIntoView(caret, { y: 'start', x: 'start', yMargin: margin })],
     });
   }
 

@@ -13,6 +13,8 @@ import type { AgentTerminal } from './fixWithAgentModel';
 import type { ShipTab } from './shipModel';
 import type { ProviderKind } from './forgeApi';
 import { GitPane } from './gitPane';
+import type { ContainersPane } from './containersPane';
+import type { ShipPane } from './shipPane';
 import { forget, recentTerminal, touch } from './focusHistory';
 import { lookup, type Action } from './keymap';
 import { stableKey, type TerminalItem } from './needsYouModel';
@@ -34,6 +36,8 @@ import { specForKind } from './paneSpecModel';
 import { PathDrop, type PathDropContext } from './pathDrop';
 import type { PathDrag } from './pathDragLayer';
 import { paneKindInfo, type PaneKind } from './paneKinds';
+import { normalizePaneName, renamedPaneName } from './paneNameModel';
+import { RegistryPush, registryEntry, type PaneRegistryEntry } from './paneRegistryModel';
 import { BackgroundTabsLayer } from './backgroundTabsLayer';
 import { clusterDepth, recedeLeg, riseLeg } from './backgroundTabsModel';
 import type { PaneView } from './paneView';
@@ -110,6 +114,17 @@ export class Workspace {
   private readonly sessions = new WorkspaceSessions();
   /** Container shell pane ids to their container's name. */
   private readonly containerShells = new Map<string, string>();
+  /** Pane ids to the names users gave them; an unnamed pane has no entry. */
+  private readonly paneNames = new Map<string, string>();
+  /** Terminals a `bb` command opened, which `bb term read` and `send` may use without asking. */
+  private readonly cliOpened = new Set<string>();
+  /** Terminals whose "Let agents read and type here" is on. */
+  private readonly agentsAllowed = new Set<string>();
+  /** The command each `bb term -- <command>` terminal was opened to run. */
+  private readonly launchCommands = new Map<string, string>();
+  /** Pushes the panes to the core's registry for `bb` (docs/design/app.md section 3.13). */
+  private readonly registry: RegistryPush;
+  private registryShapeSent = '';
   private readonly attention: PaneAttention;
   private readonly lights: PaneLights;
   private readonly findBar = new FindBar();
@@ -164,6 +179,11 @@ export class Workspace {
     window.addEventListener('keydown', () => (this.keyOffered = false), true);
     // Bubble phase, so inputs that stop propagation of their own keys (the favorites picker) win.
     window.addEventListener('keydown', (e) => this.onUnownedKey(e));
+    this.registry = new RegistryPush(
+      () => this.registryEntries(),
+      (entries) => invoke('panes_set', { entries }),
+    );
+    this.onChange(() => this.pushRegistry());
   }
 
   /** The one object the helper modules act through; each sees it only as its own narrow context. */
@@ -175,6 +195,9 @@ export class Workspace {
       root: this.root,
       hooks: this.hooks,
       containerShells: this.containerShells,
+      paneNames: this.paneNames,
+      cliOpened: this.cliOpened,
+      agentsAllowed: this.agentsAllowed,
       sessions: this.sessions,
       findBar: this.findBar,
       fixAgentHost: this,
@@ -229,6 +252,10 @@ export class Workspace {
       toggleZoom: () => this.toggleZoom(),
       openKindMenu: (id) => this.status.strip(id)?.openKindMenu(),
       openPinMenu: (id) => this.status.strip(id)?.openPinMenu(),
+      beginPaneRename: (id) => this.status.strip(id)?.beginRename(),
+      paneRenamed: (id, value) => this.paneRenamed(id, value),
+      agentAccess: (id) => this.agentAccess(id),
+      setAgentsAllowed: (id, on) => this.setAgentsAllowed(id, on),
       replaceKind: (id, kind) => this.replaceKind(id, kind),
       startDrag: (source, e) => this.startDrag(source, e),
       moveToNewTab: (id) => this.moveToNewTab(id),
@@ -291,6 +318,10 @@ export class Workspace {
    */
   openPane(spec: PaneSpec, opts: OpenPaneOptions = {}): string | undefined {
     const id = this.takeIdFor(spec.kind);
+    if (spec.kind === 'terminal') {
+      if (opts.openedByCli) spec = { ...spec, openedByCli: true };
+      if (spec.initialInput) this.launchCommands.set(id, spec.initialInput);
+    }
     if (opts.tab) {
       const prev = this.store.active;
       this.store.state = addTab(this.store.state, this.store.emptyTab());
@@ -549,6 +580,128 @@ export class Workspace {
     this.notify();
   }
 
+  /**
+   * Names the pane, or with null (or a blank name) clears it, restoring its automatic title. The
+   * name is trimmed and capped (`normalizePaneName`). False for an unknown pane id.
+   */
+  setPaneName(paneId: string, name: string | null): boolean {
+    if (!this.paneViews.has(paneId)) return false;
+    const next = normalizePaneName(name);
+    if (next === (this.paneNames.get(paneId) ?? null)) return true;
+    if (next === null) this.paneNames.delete(paneId);
+    else this.paneNames.set(paneId, next);
+    this.status.refresh(paneId);
+    this.notify();
+    return true;
+  }
+
+  /** The title the pane shows: its name when it has one, else its automatic title; null for an unknown pane. */
+  paneTitle(paneId: string): string | null {
+    return this.paneViews.has(paneId) ? this.status.title(paneId) : null;
+  }
+
+  /** The scratch pad in the pane, in any tab, or null when it is not one. */
+  scratchPad(paneId: string): ScratchPane | null {
+    return this.scratch(paneId) ?? null;
+  }
+
+  /** The name the user gave the pane, or null when it shows its automatic title. */
+  paneName(paneId: string): string | null {
+    return this.paneNames.get(paneId) ?? null;
+  }
+
+  /**
+   * Whether agents may read and type into the terminal through `bb term read` and `send`: it was
+   * opened by a `bb` command, or the user turned on its "Let agents read and type here". The core
+   * enforces both from the registry; this is what the strip shows.
+   */
+  agentAccess(paneId: string): { openedByCli: boolean; allowed: boolean } {
+    return { openedByCli: this.cliOpened.has(paneId), allowed: this.agentsAllowed.has(paneId) };
+  }
+
+  /** Turns the terminal's "Let agents read and type here" on or off. False for a pane that is not a terminal. */
+  setAgentsAllowed(paneId: string, on: boolean): boolean {
+    if (!this.terminal(paneId)) return false;
+    if (on === this.agentsAllowed.has(paneId)) return true;
+    if (on) this.agentsAllowed.add(paneId);
+    else this.agentsAllowed.delete(paneId);
+    this.status.strip(paneId)?.setAgentAccess(this.agentAccess(paneId));
+    this.notify();
+    return true;
+  }
+
+  /**
+   * Opening, closing, or getting a pty for a pane goes to the core at once, since a `bb` command
+   * often follows it directly; everything else (titles, pad text, focus) takes the debounce.
+   */
+  private pushRegistry(): void {
+    const key = this.registryShape();
+    if (key === this.registryShapeSent) {
+      this.registry.schedule();
+      return;
+    }
+    this.registryShapeSent = key;
+    this.registry.flush();
+  }
+
+  /** The panes the registry lists, with each terminal's pty, so a change to either shows. */
+  private registryShape(): string {
+    const parts: string[] = [];
+    for (const tab of this.store.state.tabs) {
+      for (const id of tab.panes) {
+        if (!this.paneViews.has(id)) continue;
+        parts.push(`${id}:${this.terminal(id)?.ptyId ?? ''}`);
+      }
+    }
+    return parts.join(',');
+  }
+
+  /** Every pane of every tab as the core's registry takes it. */
+  private registryEntries(): PaneRegistryEntry[] {
+    const out: PaneRegistryEntry[] = [];
+    for (const tab of this.store.state.tabs) {
+      const tabTitle = this.status.tabInfo(tab).title;
+      for (const id of tab.panes) {
+        const pane = this.paneViews.get(id);
+        if (!pane) continue;
+        const term = this.terminal(id);
+        const scratch = this.scratch(id);
+        out.push(
+          registryEntry({
+            id,
+            kind: pane.kind,
+            tab: tabTitle,
+            inActiveTab: tab.id === this.store.activeId,
+            name: this.paneName(id),
+            autoTitle: this.status.autoTitle(id),
+            cwd: term ? (term.cwd ?? null) : pane.folder,
+            focused: id === this.store.focusedId,
+            collapsed: tab.collapsed.includes(id),
+            ...(term && {
+              ptyId: term.ptyId,
+              launchCommand: this.launchCommands.get(id) ?? null,
+              busy: this.status.status(id) === 'working',
+              agent: this.sessions.bound(term.ptyId) !== null,
+              openedByCli: this.cliOpened.has(id),
+              agentsAllowed: this.agentsAllowed.has(id),
+            }),
+            ...(scratch && { empty: scratch.isEmpty() }),
+          }),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** An inline rename on the pane's strip ended; null was a cancel. Focus goes back to the focused pane. */
+  private paneRenamed(paneId: string, value: string | null): void {
+    if (value !== null) {
+      const next = renamedPaneName(value, this.paneName(paneId), this.status.autoTitle(paneId));
+      if (next !== undefined) this.setPaneName(paneId, next);
+    }
+    this.paneViews.get(this.store.focusedId)?.focus();
+  }
+
   reorderTab(from: number, to: number): void {
     const next = reorderTabState(this.store.state, from, to);
     if (next === this.store.state) return;
@@ -709,8 +862,11 @@ export class Workspace {
     const kind = spec.kind;
     const id = this.takeIdFor(kind);
     const visible = tab.id === this.store.activeId && !tab.collapsed.includes(paneId);
+    // The name belongs to the spot in the layout, so the replacement keeps it.
+    const name = this.paneNames.get(paneId);
     this.store.replacePane(paneId, id);
     this.forgetPane(paneId);
+    if (name) this.paneNames.set(id, name);
     if (visible) {
       const host = this.factory.createHost(id);
       this.store.focusedId = id;
@@ -927,8 +1083,8 @@ export class Workspace {
   }
 
   /** Design 4.13: the active tab's Git pane for that repo, else a new one. */
-  showGit(root: string, opts: OpenPaneOptions = {}): void {
-    routing.showGit(this.ctx, root, opts);
+  showGit(root: string, opts: OpenPaneOptions = {}): GitPane | null {
+    return routing.showGit(this.ctx, root, opts);
   }
 
   /** Design 4.14: opens a Search pane on the repo as a split of the focused pane, never reusing one. */
@@ -937,13 +1093,13 @@ export class Workspace {
   }
 
   /** Design 4.16: the first Containers pane, else a Containers tab, with those groups expanded. */
-  openContainers(groupKeys: string[] = []): void {
-    routing.openContainers(this.ctx, groupKeys);
+  openContainers(groupKeys: string[] = []): ContainersPane | null {
+    return routing.openContainers(this.ctx, groupKeys);
   }
 
   /** Design 4.20: a Ship pane drilled into `target`, or on the Overview when it is null. */
-  openShip(target: string | null, tab?: ShipTab): void {
-    routing.openShip(this.ctx, target, tab);
+  openShip(target: string | null, tab?: ShipTab): ShipPane | null {
+    return routing.openShip(this.ctx, target, tab);
   }
 
   /** Design 4.19: the first Ports pane, else a Ports tab, selecting the `listenerKey` row. */
@@ -951,8 +1107,14 @@ export class Workspace {
     routing.openPorts(this.ctx, key, showAll);
   }
 
-  /** Design 4.21: a Local Browser pane on `url`, null for its start page. */
-  openLocalBrowser(url: string | null, opts: { tab?: boolean; collapsed?: boolean; fromPaneId?: string } = {}): void {
+  /**
+   * Design 4.21: a Local Browser pane on `url`, null for its start page. Returns its pane id, or
+   * undefined when none opened (no room, or a platform without the Local Browser).
+   */
+  openLocalBrowser(
+    url: string | null,
+    opts: { tab?: boolean; collapsed?: boolean; fromPaneId?: string } = {},
+  ): string | undefined {
     if (!supports('localBrowser')) {
       // Links and `bb browse` still reach the page, in the system browser. The system browser
       // cannot open file:// urls through open_url, so a local HTML file has nowhere to go here.
@@ -962,9 +1124,9 @@ export class Workspace {
       }
       if (url) void invoke('open_url', { url }).catch((err: unknown) => console.warn('open_url failed', err));
       else showToast(`bb browse needs a localhost address on ${osName()}`);
-      return;
+      return undefined;
     }
-    routing.openLocalBrowser(this.ctx, url, opts);
+    return routing.openLocalBrowser(this.ctx, url, opts);
   }
 
   /** The repos' pins changed; Files panes refresh their pin buttons. */
@@ -1380,6 +1542,10 @@ export class Workspace {
   private forgetPane(id: string): void {
     const pane = this.paneViews.get(id);
     this.containerShells.delete(id);
+    this.paneNames.delete(id);
+    this.cliOpened.delete(id);
+    this.agentsAllowed.delete(id);
+    this.launchCommands.delete(id);
     this.hosts.delete(id);
     this.status.forget(id);
     this.attention.forget(id);

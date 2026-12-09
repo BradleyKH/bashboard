@@ -238,10 +238,11 @@ placed in the park at once, so its page loads before it is shown.
 
 **Debug builds.** On Windows the debug app is served from `http://[::1]:1420` (`devUrl` in
 `src-tauri/tauri.windows.conf.json`, with Vite listening on `::1`), so `localhost:*` and
-`127.0.0.1:*` frames are cross-site with it, run out of process, and get their own sessions, as
-in a release build (`http://tauri.localhost`). The app-origin checks (`is_app_origin` in
-`browser_policy.rs`, `isAppOrigin` in `localBrowserModel.ts`) treat the dev port on `localhost`,
-`127.0.0.1`, and `[::1]` alike, so a pane cannot load the app itself.
+`127.0.0.1:*` frames are cross-site with it, run out of process, and get their own sessions,
+with the pane's events and load state, as in a release build (`http://tauri.localhost`). The
+app-origin checks (`is_app_origin` in `browser_policy.rs`, `isAppOrigin` in
+`localBrowserModel.ts`) treat the dev port on `localhost`, `127.0.0.1`, and `[::1]` alike, so a
+pane cannot load the app itself.
 
 ### Frame to pane correlation
 
@@ -559,6 +560,26 @@ Local Browser** and **Open in system browser**. In a terminal, Ctrl+click on a l
 link opens Local Browser beside the terminal, and Ctrl+Shift+click opens the system browser;
 other links open the system browser (9).
 
+**Screenshots for agents** (`src-tauri/src/browser/shot.rs`; `bb browse <url> --shot [--pane
+<pane>]`, 3.13, 3.37). `bb browse --shot` captures a pane's page to a PNG so an agent can look at
+it. With an address it opens a new pane first, as `bb browse` does, since a reused pane reads as
+loaded until its new page starts; with no address it captures the pane `--pane` names, else the
+newest Local Browser pane. The bridge's registry says whether the pane's frame is loading: a frame
+attaches in the loading state, and `frameStartedLoading` and `frameStoppedLoading` toggle it. The
+capture waits up to 20 seconds for the pane to attach and its page to load (a pane just opened may
+not have attached yet), then 250 ms more, since the load event fires before the compositor has
+drawn the page. A page still loading at the deadline is captured as it stands and reported as
+such. Chromium refuses `Page.captureScreenshot` on an out-of-process frame's own session, so the
+capture runs on the main session, the app's own page, with a clip of the pane's iframe content
+box found by its `data-browser-pane` attribute. The page composites its frames, so the image
+shows the framed page as the user sees it, and anything the app draws over the frame at that
+moment (a dialog, the command palette) too. A pane that is collapsed, in another tab, or hidden by
+a zoom has no visible frame, and the capture says "the pane is not on screen; show it and try
+again". The PNG is saved as `shot-<pane>-<time>.png` in `%TEMP%\bashboard\screenshots`, and each
+capture first deletes that folder's own `shot-*.png` files older than a day. `--collapsed` is
+refused with `--shot`, since a collapsed pane cannot be captured, as is `--pane` with an address
+and `--tab` without one. The capture needs WebView2's DevTools Protocol, so it is Windows only.
+
 ### Limits
 
 - Loopback and local HTML files only: no remote hosts, no `*.localhost`, no UNC paths.
@@ -570,4 +591,3 @@ other links open the system browser (9).
   `allow-popups` and no `allow-top-navigation`, and the frame's referrer policy is `no-referrer`.
   A refused popup is reported instead (`popup` event).
 - No downloads, extensions, or full DevTools window.
-- In a debug build, `localhost` frames send no events (see Design).

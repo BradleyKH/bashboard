@@ -30,6 +30,8 @@ export interface TerminalCardInput {
   mark: { status: 'done' | 'failed'; at: number } | null;
   /** Set for a container shell, which the card titles by the container's name. */
   containerName?: string;
+  /** The user's name for the pane, which titles the card ahead of everything else; absent means none. */
+  name?: string;
   /** Cloud-context chips (docs/design/terminal.md section 4.25); absent means none. */
   cloud?: CloudChip[];
   /** The CI run bound to the pane (docs/design/ship.md section 4.26); absent means none. */
@@ -140,7 +142,7 @@ function terminalCard(t: TerminalCardInput, sessions: Session[]): TerminalCard {
     kind: 'terminal',
     paneId: t.paneId,
     tabId: t.tabId,
-    title: t.containerName || session?.name || folder || '~',
+    title: t.name || t.containerName || session?.name || folder || '~',
     path: t.containerName ? '' : (t.cwd ?? ''),
     profile: t.profile,
     status,

@@ -6,11 +6,14 @@ import {
   changesList,
   commitPushKind,
   diffLines,
+  findCommit,
   lastFetchText,
   mergeUndoMessage,
+  nextLogCount,
   publishRemote,
   relativeTime,
   remoteButtons,
+  repoRelativePath,
   routeGitRequest,
   shortHash,
   stagedList,
@@ -328,5 +331,59 @@ describe('lastFetchText', () => {
   it('reports a failure with git output as the title', () => {
     const last: GitLastFetch = { time: now, ok: false, message: 'fatal: no route' };
     expect(lastFetchText(last, now)).toEqual({ text: 'Fetch failed', title: 'fatal: no route' });
+  });
+});
+
+describe('nextLogCount', () => {
+  it('doubles and stops at the bound', () => {
+    expect(nextLogCount(20)).toBe(40);
+    expect(nextLogCount(3000)).toBe(5000);
+    expect(nextLogCount(5000)).toBeNull();
+    expect(nextLogCount(20, 30)).toBe(30);
+    expect(nextLogCount(30, 30)).toBeNull();
+  });
+});
+
+describe('findCommit', () => {
+  const a = commit({ hash: `ab12${'0'.repeat(36)}` });
+  const b = commit({ hash: `ab34${'0'.repeat(36)}` });
+  const log = [a, b];
+
+  it('matches a full or abbreviated hash in any case', () => {
+    expect(findCommit(log, a.hash)).toEqual({ kind: 'found', hash: a.hash });
+    expect(findCommit(log, 'AB12')).toEqual({ kind: 'found', hash: a.hash });
+    expect(findCommit(log, ' ab3400 ')).toEqual({ kind: 'found', hash: b.hash });
+  });
+
+  it('reports a prefix shared by two commits as ambiguous', () => {
+    expect(findCommit(log, 'ab')).toEqual({ kind: 'invalid' });
+    expect(findCommit([a, commit({ hash: `ab12${'1'.repeat(36)}` })], 'ab12')).toEqual({ kind: 'ambiguous' });
+  });
+
+  it('separates a missing commit from text that is not a hash', () => {
+    expect(findCommit(log, 'ffff')).toEqual({ kind: 'missing' });
+    expect(findCommit(log, 'main')).toEqual({ kind: 'invalid' });
+    expect(findCommit(log, '--all')).toEqual({ kind: 'invalid' });
+    expect(findCommit(log, 'abc')).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('repoRelativePath', () => {
+  it('normalizes a relative path', () => {
+    expect(repoRelativePath('C:\\repo', 'src\\a.ts')).toBe('src/a.ts');
+    expect(repoRelativePath('/repo', './src//a.ts')).toBe('src/a.ts');
+    expect(repoRelativePath('/repo', '')).toBeNull();
+    expect(repoRelativePath('/repo', './')).toBeNull();
+  });
+
+  it('strips the root from an absolute path inside it', () => {
+    expect(repoRelativePath('C:\\repo', 'C:\\repo\\src\\a.ts')).toBe('src/a.ts');
+    expect(repoRelativePath('/home/me/repo/', '/home/me/repo/src/a.ts')).toBe('src/a.ts');
+  });
+
+  it('refuses an absolute path outside the root or at it', () => {
+    expect(repoRelativePath('/home/me/repo', '/home/me/other/a.ts')).toBeNull();
+    expect(repoRelativePath('/home/me/repo', '/home/me/repo-two/a.ts')).toBeNull();
+    expect(repoRelativePath('/home/me/repo', '/home/me/repo')).toBeNull();
   });
 });

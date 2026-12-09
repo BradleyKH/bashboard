@@ -10,6 +10,7 @@ import { openInEditor } from './editors';
 import { samePath } from './favorites';
 import { currentCut, cutPasted, onCutChange, putFiles, readFiles } from './fileClipboard';
 import { FilePreview } from './filePreview';
+import { rangeError, type LineRange } from './lineRange';
 import {
   filePreviewMenuItems,
   fileRowMenuItems,
@@ -151,6 +152,8 @@ export class FilesPane implements PaneView {
   private currentPath: string;
   /** The cursor's key below the folder shown (`filesTreeModel.ts`). */
   private selectedKey: string | null;
+  /** The range `showFile` asks the next selection of `path` to mark. */
+  private pendingRange: { path: string; range: LineRange } | null = null;
   private selectedModified: number | null = null;
   private history: History = EMPTY_HISTORY;
   private sort: FilesSort;
@@ -418,6 +421,43 @@ export class FilesPane implements PaneView {
       button('>_', 'Open terminal here', () => this.opts.onOpenTerminalHere(this.currentPath)),
     );
     return el;
+  }
+
+  /**
+   * Selects the file at the absolute `path`, in the folder shown when it sits below it and in
+   * its own folder otherwise, and marks `range` (1-based, inclusive) in its preview. A range
+   * past the end of the file clamps; one that ends before it starts throws, for the caller to
+   * report. Re-reveals the range when the file is already the one selected. Resolves false when
+   * a range was asked for and the file is not in the listing when it loads.
+   */
+  async showFile(path: string, range: LineRange | null): Promise<boolean> {
+    const bad = range === null ? null : rangeError(range);
+    if (bad !== null) throw new Error(bad);
+    const key = keyWithin(this.currentPath, path);
+    // The Folder view lists one level, so a file in a subfolder needs that subfolder shown.
+    const listed = key !== null && key !== '' && (this.view === 'tree' || !key.includes('/'));
+    const folder = listed ? this.currentPath : parentWithin(this.rootPath, path);
+    if (folder === null) return false;
+    this.pendingRange = range === null ? null : { path, range };
+    const gen = this.generation;
+    try {
+      await this.showFolder(folder, path);
+      // `selectEntry` takes the range when it selects the file, so one left over was never shown,
+      // unless a later navigation (more than this call's own one) cut the listing short.
+      const superseded = this.generation > gen + 1;
+      return range === null || this.pendingRange === null || superseded;
+    } finally {
+      // A file that is not in the listing never reaches `selectEntry` to take it.
+      this.pendingRange = null;
+    }
+  }
+
+  /** The range `showFile` left for `path`, taken once so a later selection does not reuse it. */
+  private takeRange(path: string): LineRange | null {
+    const pending = this.pendingRange;
+    if (pending === null || !samePath(pending.path, path)) return null;
+    this.pendingRange = null;
+    return pending.range;
   }
 
   /**
@@ -834,12 +874,18 @@ export class FilesPane implements PaneView {
       this.selectedModified = null;
       this.setPreviewShown(false);
       void this.preview.show(null);
-    } else if (changed || this.preview.path === null) {
-      this.setPreviewShown(true);
-      this.selectedModified = entry.modified;
-      void this.preview.show(joinKey(this.currentPath, entry.key), entry.size);
-    } else if (this.selectedModified === null) {
-      this.selectedModified = entry.modified;
+    } else {
+      const path = joinKey(this.currentPath, entry.key);
+      const range = this.takeRange(path);
+      if (changed || this.preview.path === null) {
+        this.setPreviewShown(true);
+        this.selectedModified = entry.modified;
+        void this.preview.show(path, entry.size, range);
+      } else {
+        if (this.selectedModified === null) this.selectedModified = entry.modified;
+        // The file is already on screen, so only the band moves.
+        if (range !== null) void this.preview.show(path, entry.size, range);
+      }
     }
     if (changed) this.opts.onChange();
   }

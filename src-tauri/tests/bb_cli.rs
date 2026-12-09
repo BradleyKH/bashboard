@@ -111,24 +111,84 @@ fn git_posts_the_request() {
     );
 }
 
+const PAD_ANSWER: &str = r#"{ "pad": { "id": "v3", "title": "Draft email", "created": true, "wrote": true } }"#;
+
 #[test]
-fn piped_scratch_carries_stdin() {
-    let (url, rx) = serve_once(204, "");
-    let out = bb(Some(&url), &["scratch"], Some("diff --git a b\n"));
+fn piped_scratch_posts_its_text_to_the_pane_route() {
+    let (url, rx) = serve_once(200, PAD_ANSWER);
+    let out = bb(
+        Some(&url),
+        &["scratch", "--title", "Draft email"],
+        Some("diff --git a b
+"),
+    );
     assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), "Wrote to Draft email (v3)");
     let posted = rx.recv().unwrap();
-    assert_eq!(posted.body["command"], "scratch");
-    assert_eq!(posted.body["stdin"], "diff --git a b\n");
+    assert_eq!(posted.url, "/pane");
+    assert_eq!(
+        posted.body,
+        serde_json::json!({
+            "op": "scratch",
+            "text": "diff --git a b
+",
+            "new": false,
+            "title": "Draft email"
+        })
+    );
 }
 
 #[test]
-fn scratch_with_text_has_no_stdin() {
-    let (url, rx) = serve_once(204, "");
-    let out = bb(Some(&url), &["scratch", "hello"], Some("ignored"));
+fn scratch_with_text_ignores_stdin_and_carries_its_target() {
+    let (url, rx) = serve_once(200, PAD_ANSWER);
+    let out = bb(
+        Some(&url),
+        &["scratch", "--to", "draft", "P.S.", "now"],
+        Some("ignored"),
+    );
     assert!(out.status.success(), "stderr: {}", text(&out.stderr));
     let posted = rx.recv().unwrap();
-    assert_eq!(posted.body["args"], serde_json::json!(["hello"]));
-    assert!(posted.body.get("stdin").is_none());
+    assert_eq!(posted.url, "/pane");
+    assert_eq!(
+        posted.body,
+        serde_json::json!({ "op": "scratch", "text": "P.S. now", "new": false, "to": "draft" })
+    );
+}
+
+#[test]
+fn scratch_flags_that_conflict_fail_before_any_request() {
+    let out = bb(None, &["scratch", "--to", "a", "--new", "x"], None);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("--to and --new cannot be combined"));
+}
+
+#[test]
+fn browse_shot_posts_to_the_pane_route_and_prints_the_path() {
+    let (url, rx) = serve_once(
+        200,
+        r#"{ "shot": { "id": "v12", "path": "C:\\shots\\shot-v12-1.png", "loaded": false } }"#,
+    );
+    let out = bb(Some(&url), &["browse", "5173", "--shot", "--tab"], None);
+    assert!(out.status.success(), "stderr: {}", text(&out.stderr));
+    assert_eq!(text(&out.stdout).trim(), r"C:\shots\shot-v12-1.png");
+    assert!(text(&out.stderr).contains("still loading"));
+    let posted = rx.recv().unwrap();
+    assert_eq!(posted.url, "/pane");
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        posted.body,
+        serde_json::json!({ "op": "shot", "url": "5173", "tab": true, "cwd": cwd })
+    );
+}
+
+#[test]
+fn browse_shot_flags_that_conflict_fail_before_any_request() {
+    let out = bb(None, &["browse", "5173", "--shot", "--pane", "v3"], None);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("does not combine with a URL"));
 }
 
 #[test]

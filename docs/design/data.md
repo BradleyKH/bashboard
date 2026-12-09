@@ -209,6 +209,11 @@ tab through the drops or is clamped into range. Absent optional fields take thes
 - `textWrap` (`filePreview`, `gitDiff`, and `searchPreview`, whether new panes of those kinds
   wrap long lines in code and diffs, 4.12 to 4.14): off for an absent field or any value but
   `true`.
+- Any pane's `name` (the user's name for it, 4.4): none, so it shows its automatic title. Reading
+  collapses whitespace runs to one space, trims, and keeps at most 80 characters; a non-string or
+  empty value reads as absent. A terminal pane's `openedByCli` (a `bb` command opened it) and
+  `agentsAllowed` (the user turned on **Let agents read and type here**, 9.3): false, each
+  omitted from the file when false, and anything but `true` reads as false.
 - A terminal pane's `profile`: the default profile. Its `permissionMode` (letters only, kept
   only beside a `sessionId`): the default mode. Its `agent` (`claude`, `codex`, or `copilot`):
   Claude Code, which an unknown value also reads as. Its `resumeModel` (kept only beside a
@@ -237,7 +242,7 @@ tab through the drops or is clamped into range. Absent optional fields take thes
 
 **layouts.json.** Names are unique without regard to case. A layout holds one tab whose
 terminals carry no session ids, permission modes, scrollback ids, or ptys and whose scratch pads and Database panes have a null
-`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`, `database`, `treeCollapsed`, and `treeWidth`); the tab's own `name` is ignored, since it takes the layout's. An
+`scratchId` or `queryId`, so they open fresh (a Database pane keeps its `connectionId`, `database`, `treeCollapsed`, and `treeWidth`); every pane keeps its `name`, and opening a layout ignores `openedByCli` and `agentsAllowed`; the tab's own `name` is ignored, since it takes the layout's. An
 entry whose `workspace` holds a version 1 workspace loads as that one tab.
 
 **repos.json.** Roots compare without regard to case on Windows and macOS and exactly on Linux, whose file systems tell case apart (`pathCompare.ts`). A pin's path is relative to the root, with

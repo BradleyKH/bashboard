@@ -61,9 +61,12 @@ export function gitDiff(root: string, path: string, staged: boolean): Promise<Gi
   return invoke<GitDiff>('git_diff', { root, path, staged });
 }
 
-/** Newest first; empty in a repo with no commits. */
-export function gitLog(root: string, count: number): Promise<GitCommit[]> {
-  return invoke<GitCommit[]>('git_log', { root, count });
+/**
+ * Newest first; empty in a repo with no commits. A repo-relative `path` limits the log to that
+ * file's history, following renames.
+ */
+export function gitLog(root: string, count: number, path: string | null = null): Promise<GitCommit[]> {
+  return invoke<GitCommit[]>('git_log', { root, count, path });
 }
 
 export function gitShow(root: string, hash: string): Promise<GitDiff> {

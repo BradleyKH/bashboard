@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System, UpdateKind};
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::hooks::Hooks;
+use crate::lock::LockExt;
 use crate::pty::{console_host, spawned_secs, PtyInfo, Ptys};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -309,6 +310,22 @@ pub async fn ports_list(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The listeners each pane's pty started, keyed by pty id, for `bb panes`. Runs the OS probe on
+/// the calling thread, so it belongs off the main one.
+pub fn listeners_by_pty(app: &AppHandle) -> HashMap<u32, Vec<Listener>> {
+    let list = app.state::<Ptys>().list();
+    let hook_url = app.state::<Hooks>().url().map(str::to_owned);
+    let probe = app.state::<PortsState>().0.clone();
+    let listeners = probe.lock_or_recover().list(&list, hook_url.as_deref());
+    let mut by: HashMap<u32, Vec<Listener>> = HashMap::new();
+    for l in listeners {
+        if let Some(pty) = l.pty_id {
+            by.entry(pty).or_default().push(l);
+        }
+    }
+    by
 }
 
 /// Ends the listening process and everything it started, so a dev server's workers go with it.

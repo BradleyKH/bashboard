@@ -49,6 +49,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 3.34 Window size (`src-tauri/src/window_fit.rs`) | [app.md](app.md) |
 | 3.35 Credential store (`src-tauri/src/credential_store.rs`, `src-tauri/src/credential_store_linux.rs`) | [ship.md](ship.md) |
 | 3.36 Database (`src-tauri/src/database/`, `src-tauri/src/db_route.rs`) | [database.md](database.md) |
+| 3.37 Pane registry and the `/pane` route (`src-tauri/src/pane_registry.rs`, `src-tauri/src/pane_route.rs`, `src-tauri/src/pane_reply.rs`, `src-tauri/src/pane_resolve.rs`) | [app.md](app.md) |
 | 4.1 Layers | [workspace.md](workspace.md) |
 | 4.2 Pane layout | [workspace.md](workspace.md) |
 | 4.3 Collapsing | [workspace.md](workspace.md) |
@@ -99,6 +100,7 @@ Section numbers are ids shared across every file in `docs/design/`, so a citatio
 | 9 Security | [README.md](README.md) |
 | 9.1 Local Browser | [security.md](security.md) |
 | 9.2 Database agent access (`src-tauri/src/database/commands/agent_query.rs`, `src-tauri/src/db_route.rs`) | [security.md](security.md) |
+| 9.3 Reading and typing into terminals (`src-tauri/src/pane_route.rs`) | [security.md](security.md) |
 | 10 Testing | [README.md](README.md) |
 | 11 Risks | [README.md](README.md) |
 
@@ -226,12 +228,16 @@ Settings tab's Text size, through the `--text-scale` property (`font.size` over 
   creates a worktree only of the caller's own repo and runs a setup script only after the user
   approves it, its `/db` path (3.36) only proposes connections (the user saves them in the
   connection dialog), queries only connections the user marked for agents, and opens a pane whose
-  results the agent never sees, and its `/usage` path
+  results the agent never sees, its `/pane` path (3.37) reads and types only into terminals a
+  `bb` command opened or the user opened to agents, and its `/usage` path
   (3.28) only records an agent's usage report.
 - `bb db query` (3.36) runs only on a connection whose dialog turned on agent access, and a
   database password never leaves the core for the page, a log, an error, or `bb`'s output. Only
   SQLite enforces read only in the engine; elsewhere the write refusal is a seatbelt and a
   read-only login is the real guarantee ([security.md](security.md), 9.2).
+- `bb term read` and `bb term send` (3.37) work only on a terminal a `bb` command opened or one
+  whose **Let agents read and type here** the user turned on, never type into a coding agent
+  session, and never repeat what was sent in an error ([security.md](security.md), 9.3).
 - Tauri capabilities stay minimal: the app's own commands plus `core:default`,
   `core:window:allow-destroy` (closing the window after the workspace is saved),
   `core:window:allow-request-user-attention` (the taskbar flash), `core:window:allow-set-focus`,

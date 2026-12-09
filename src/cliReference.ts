@@ -32,7 +32,11 @@ export function entryFor(e: CliEntry, os: Os = platformOs()): CliEntry {
   return {
     ...e,
     summary: 'Open a localhost address in the system browser',
-    details: e.details.replace('Without a URL it opens the start page.', 'A localhost address is required.'),
-    examples: e.examples.filter((x) => x !== 'bb browse'),
+    usage: e.usage.replace(' [--shot [--pane <pane>]]', ''),
+    // --shot captures a Local Browser pane, so its sentences and examples go with the pane.
+    details: e.details
+      .replace('Without a URL it opens the start page.', 'A localhost address is required.')
+      .split(' --shot (Windows only)')[0],
+    examples: e.examples.filter((x) => x !== 'bb browse' && !x.includes('--shot')),
   };
 }

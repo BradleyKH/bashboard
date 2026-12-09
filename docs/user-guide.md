@@ -113,8 +113,9 @@ or a coding agent session). Ctrl+Shift+K opens it on the focused pane, so
 you can change a pane's kind from the keyboard: type a kind's letter, the same one Launch shows,
 or use the arrow keys and Enter. The title strip ends with
 collapse, zoom, and close buttons, in that order. The close button closes the pane as Ctrl+W
-does. Right-click a title strip for the same actions, plus **Move to new tab** (see
-[Tabs](#tabs)) and, on a terminal, **New pin** (see [Pins](#pins)).
+does. Right-click a title strip for the same actions, plus **Rename**, **Move to new tab** (see
+[Tabs](#tabs)) and, on a terminal, **New pin** (see [Pins](#pins)) and **Let agents read and type
+here** (see [Naming panes](#naming-panes) and [Pane CLI](#pane-cli)).
 
 Ctrl+Shift+M, or the collapse button on a pane's title strip, collapses a pane into its card; the
 terminal keeps running. Click a collapsed card to expand it.
@@ -142,6 +143,28 @@ Dropping on the 24 px band along an edge of the pane area docks the dragged pane
 edge of the window, taking a third of the space (more when a third would be under the minimum
 size). A drop that would leave a pane below the minimum size is refused with a toast. A folder
 dropped on a band opens a terminal docked on that edge.
+
+### Naming panes
+
+Double-click a pane's title, or choose **Rename** in its title strip's right-click menu, to give
+the pane a name such as `api` or `web`. Enter or clicking away saves it, Escape cancels, and an
+empty name brings back the automatic title. A name can be up to 80 characters. It shows in place
+of the title on the strip, on the pane's dashboard card, and on a tab named after the pane, and it
+is saved with your workspace and your layouts. An agent finds a pane by its name with `bb panes`
+and `bb term read`, and `bb scratch --title` names a scratch pad. The **Rename pane** action
+(`renamePane`) does the same from the keyboard; it has no default key, so bind it in the
+Shortcuts tab to give it one.
+
+### Letting agents read and type into a terminal
+
+An agent in one terminal can read another terminal's output and type into it with `bb term read`
+and `bb term send`. A terminal a `bb` command opened is open to agents. Any other terminal is
+closed until you tick **Let agents read and type here** in its title strip's right-click menu. The
+choice is off for a new terminal and saved with your workspace, and an "agents" marker shows on the
+strip while it is on; the item is checked and cannot be cleared on a terminal a `bb` command
+opened. Opening a layout never turns it on. An agent can never type into a terminal that runs a
+coding agent session, or into the terminal it is running in. Ticking the box lets agents read
+everything that terminal has printed, so leave it off for a terminal with secrets in it.
 
 ## Relaunch and recovery
 
@@ -451,7 +474,10 @@ or commit sits on the right:
   that no remote-tracking branch contains is marked unpushed. Right-click an unpushed commit to
   push it: **Push** on the newest commit pushes the branch, and **Push up to here** on an older
   one pushes that commit and the ones before it, keeping newer commits local. Both need the branch
-  to have an upstream; use the branch row's Publish first otherwise.
+  to have an upstream; use the branch row's Publish first otherwise. `bb git log <path>` narrows
+  the list to one file's history, renames followed, and a chip beside the heading names the file;
+  click the chip to bring back the full log (see [Pane CLI](#pane-cli)). `bb git show <hash>`
+  selects a commit and shows its diff, reading further back when it is not among the last 20.
 
 Click a file row to see its diff: the unstaged change for a row in Changes, or the staged change for
 a row in Staged. An untracked file shows its whole content as added. Click a commit to see its
@@ -1682,27 +1708,37 @@ Shortcuts tab to give it one.
 ## Pane CLI
 
 `bb` is a small console program that lets a shell in a pane drive Bashboard. The app dialog's
-CLI tab lists the same commands, with examples to copy. A command that opens a pane splits the
+CLI tab lists the same commands, with examples to copy, and `bb help <command>` (or `bb <command>
+--help`) prints one command's usage, details, and examples in the shell. A command that opens a pane splits the
 pane that ran it, in that pane's tab, and focus moves to the new pane. `bb open` and `bb git`
 first look for a Files or Git pane for the same repo in that tab and, when there is one, show the
-folder in it or focus it instead. `bb ship`, `bb ports`, and `bb containers` work as the palette's
-Open the Ship, Ports, and Containers tab entries do: they show the existing pane wherever it is,
-or open a tab of their own (`bb ship` on the current folder's repo), so `--collapsed` does not
-apply to them. `bb edit` opens a pane only when your editor is Vim or Neovim.
+folder in it or focus it instead. `bb ship`, `bb ports`, and `bb containers` (and their `bb ship
+pr` and `bb containers logs` forms) work as the palette's Open the Ship, Ports, and Containers tab
+entries do: they show the existing pane wherever it is, or open a tab of their own (`bb ship` on
+the current folder's repo), so `--collapsed` does not apply to them. `bb edit` opens a pane only
+when your editor is Vim or Neovim. `bb panes`, `bb term read`, and `bb term send` open nothing.
 
 | Command                       | What it does                                                                  |
 | ----------------------------- | ----------------------------------------------------------------------------- |
-| `bb open <path>`              | Shows a folder in a Files pane, or a file's folder with the file selected     |
+| `bb open <path>[:<line>\|:<start>-<end>]` | Shows a folder in a Files pane, or a file's folder with the file selected, marking the line or lines |
 | `bb edit <path>[:<line>]`     | Opens the file or folder in your preferred editor, at the line when given     |
 | `bb git`                      | Opens the Git pane for the current folder's repo                              |
+| `bb git log <path>`           | Shows one file's history (renames followed) in the Git pane's commit list     |
+| `bb git show <hash>`          | Selects a commit in the Git pane and shows its diff                           |
 | `bb search [<query>]`         | Opens a Search pane for the current folder's repo, with the query filled in   |
-| `bb scratch [<text>]`         | Opens a scratch pad holding the text, or the piped standard input             |
+| `bb scratch [<text>] [--to <pad> \| --new] [--title <name>]` | Writes the text, or the piped standard input, into an empty scratch pad or a new one, or appends to the pad `--to` names; `--title` names it |
 | `bb term [<folder>] [-- <command>]` | Opens a terminal in the current folder or `<folder>`, and runs the command when given |
+| `bb term read <pane> [--lines n]` | Prints the last lines (200 by default, up to 2000) of a terminal's output |
+| `bb term send <pane> <text...> \| - [--no-enter]` | Types text into a terminal and presses Enter, or only types with `--no-enter`; `-` reads standard input |
+| `bb panes [--json]`           | Lists the open panes: id, kind, name or title, folder, command, ports, and flags |
 | `bb ship`                     | Shows the current folder's repo in the Ship pane, or the Overview outside a repo |
+| `bb ship pr <n>`              | Selects pull request `n` on the Ship pane's Pull requests tab and prints its title |
 | `bb ports`                    | Shows the Ports pane                                                          |
 | `bb containers`               | Shows the Containers pane                                                     |
+| `bb containers logs <container>` | Opens and follows one container's logs in the Containers pane              |
 | `bb media <play-pause\|next\|previous>` | Plays or pauses Spotify or whatever app is playing, or skips a track (Windows and Linux) |
 | `bb browse [<url or file>]`   | Opens a Local Browser pane at a localhost address or an `.html` file, or on its start page |
+| `bb browse [<url or file>] --shot [--pane <pane>]` | Saves a picture of a Local Browser pane's page and prints its path (Windows) |
 | `bb auth bitbucket [--clear]` | Stores a Bitbucket API token for the Ship pane, or removes it with `--clear` (the Accounts tab does the same) |
 | `bb auth azure-devops <org> [--clear]` | Stores an Azure DevOps personal access token for one organization, or removes it with `--clear` (the Accounts tab does the same) |
 | `bb ci [status] [--branch B] [--json]` | Prints the current branch's CI runs (status, name, duration, link) and its pull request |
@@ -1718,7 +1754,7 @@ apply to them. `bb edit` opens a pane only when your editor is Vim or Neovim.
 | `bb db open <connection> ["<sql>"] [--run]` | Opens a Database pane on a saved connection with the SQL in its editor; `--run` runs it there (reads only) |
 | `bb pr size [--json]`         | Prints how many lines and files the branch changes, against the size limit; exits 0 at or under it, 1 over it |
 | `bb skill install`            | Installs a Claude Code skill that teaches agents these commands               |
-| `bb help`                     | Lists the commands (`bb`, `bb -h`, and `bb --help` do the same)               |
+| `bb help [<command>]`         | Lists the commands (`bb`, `bb -h`, and `bb --help` do the same), or explains one |
 
 Add `--collapsed` anywhere in a command to open the pane collapsed, or `--tab` (`-t`) to open
 it as the only pane of a new tab. With `--tab`, `bb open` and `bb git` always open a new pane.
@@ -1742,6 +1778,64 @@ refuses an `.html` file.
 it as one line followed by Enter, the way you would type them, so they follow that shell's
 syntax and the shell stays open after the command ends. `bb term --tab -- pnpm dev` gives a dev
 server a tab of its own.
+
+`bb open src/main.ts:40` and `bb open src/main.ts:40-60` mark that line or those lines in the Files
+preview of a code file and scroll to them. A range past the end of the file stops at its last
+line, a range that ends before it starts or begins at 0 is refused, and so is a range on a folder.
+A file that is not in the Files listing, such as a hidden one, shows a toast.
+
+`bb git log <path>` shows the history of one file in the Git pane's commit list, following renames,
+with a chip to bring back the full log. `bb git show <hash>` takes 4 to 40 hex digits, selects that
+commit, and shows its diff, loading further back (up to 5000 commits) when it is not among the
+recent ones. Problems show as a toast in the Git pane.
+
+`bb ship pr 123` (or `#123`) selects that pull request on the Pull requests tab of the repo's Ship
+pane, widening the list to closed and merged pull requests and every branch when it is not among the
+open ones, and prints `#123 <title>`. The list holds a repo's 50 most recently updated pull requests,
+so an older number prints "bb: #123 is not in the 50 most recent pull requests." and exits 1.
+`bb containers logs <container>` opens and follows that container's logs in the Containers pane
+and prints "Showing the logs of <name>". The container is an id or a unique start of one (4 or more
+hex digits), a name, or keywords from its name, Compose service and project, image, or published
+port; when several match, the command lists them, running ones first.
+
+`bb scratch` with no target writes into an empty, expanded scratch pad in the current tab (the
+focused one first) and otherwise opens a new pad. `--new` always opens a new pad, as `--tab` and
+`--collapsed` do. `--to <pad>` appends to an existing pad at the end, after a blank line, without
+moving your cursor or selection, so it never disturbs a prompt you are typing; the pad is an id, a
+name, or keywords, and `--to` cannot be combined with `--new`, `--tab`, or `--collapsed`.
+`--title <name>` names the pad, and with `--to` and no text it only renames it. The command prints
+"Wrote to <title> (<id>)", "Opened <title> (<id>)", or "Using <title> (<id>)".
+
+`bb panes` prints one line per open pane: its id (`p1` for a terminal, `v3` for any other kind), kind,
+name or title, folder, running command, listening ports, and flags. The flags are `opened-by-bb`,
+`agents-allowed` (a terminal you opened to agents, see [Letting agents read and type into a
+terminal](#letting-agents-read-and-type-into-a-terminal)), `agent` (a coding agent session runs
+there), `focused`, `collapsed`, and `you` for the pane that ran the command. `--json` prints the
+same as JSON. Anywhere `bb` takes a pane, it takes its id, its name (see [Naming
+panes](#naming-panes)), or keywords from its name, title, folder, running command, a listening port
+(`3000` or `:3000`), or its kind (`terminal`, `git`, `browser`); a pane in the current tab wins a
+tie, then the focused pane, and otherwise the command lists the matches. An error never repeats
+what you passed.
+
+`bb term read <pane>` prints the last 200 lines of that terminal's output, or `--lines n` (also `-n
+n`) for 1 to 2000, with escape sequences removed and redraws applied, such as progress bars and a
+PowerShell prompt repainting the line you type. `bb term send <pane> <text...>` types the words, joined with spaces, into the terminal and
+presses Enter; `--no-enter` types without pressing it, `-` reads the text from standard input (one
+trailing newline dropped), and `--` ends the options. Both work freely on a terminal a `bb` command
+opened. Any other terminal needs you to tick **Let agents read and type here** in its title strip's
+menu first, and `bb term send` is refused into a terminal that runs a coding agent session even
+then. A pane cannot read or send to itself. For a folder literally named `read` or `send`, write
+`bb term ./read`.
+
+`bb browse <url> --shot` opens a Local Browser pane at the address, waits for the page to load (up
+to about 20 seconds), saves a PNG of the pane's page under `%TEMP%\bashboard\screenshots` (files
+older than a day are deleted), and prints the path, so an agent can look at what a dev server
+serves. Without an address, `bb browse --shot` captures the pane `--pane` names, or the newest
+Local Browser pane. The pane has to be on screen, so a collapsed pane or one in another tab is
+refused with "the pane is not on screen; show it and try again", and anything drawn over the pane,
+such as a dialog or the command palette, shows in the picture. A page still loading when the time
+is up is captured as it stands, with a note on standard error. `--collapsed` does not combine with
+`--shot`, nor does `--pane` with an address or `--tab` without one. Windows only.
 
 `bb ci` reads the CI of the repo of the folder you are in, on any host the Ship pane supports,
 with the Ship pane's sign-in. `--branch` and `--json` work on every `bb ci` command, and
@@ -1797,8 +1891,18 @@ Accounts tab, and otherwise say to start a keyring or save a token there once. S
 
 ```sh
 bb open docs
+bb open src/main.ts:40-60
 bb edit src/main.ts:40
 git diff | bb scratch
+bb scratch --to "notes" --title "Notes" "found the bug in parser.ts"
+bb panes
+bb term read api --lines 50
+bb term send "dev server" "pnpm test"
+bb git log src/main.ts
+bb git show a1b2c3d
+bb ship pr 123
+bb containers logs db
+bb browse localhost:5173 --shot
 bb search TODO
 bb git --collapsed
 bb term -- pnpm test --watch

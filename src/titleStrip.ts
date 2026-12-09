@@ -1,5 +1,5 @@
 import type { CloudChip } from './cloudContextModel';
-import { attachContextMenu } from './contextMenu';
+import { attachContextMenu, isBlurIntoContextMenu } from './contextMenu';
 import { item, separator, submenu, type MenuEntry, type MenuLeaf } from './contextMenuModel';
 import { setHintedTitle } from './keyHints';
 import { kindMenu, kindMenuItems } from './kindMenu';
@@ -20,9 +20,29 @@ export interface TitleStripHooks {
   onMoveToNewTab?(): void;
   /** Read when the menu opens; Move to new tab is left out while it is false. */
   canMoveToNewTab?(): boolean;
+  /**
+   * Fired when an inline rename ends, with the box's text, or null when it was canceled; the
+   * strip leaves clearing and keeping the name to the workspace.
+   */
+  onRename?(value: string | null): void;
+  /** A terminal's agent access, read when the menu opens; other kinds leave it out. */
+  agentAccess?(): AgentAccess;
+  /** Flips the terminal's "Let agents read and type here". */
+  onToggleAgentAccess?(): void;
   /** Fired once the pointer has moved past the drag threshold; `e` is the move event that crossed it. */
   onDragStart(e: PointerEvent): void;
 }
+
+/**
+ * Whether `bb term read` and `send` may use a terminal (docs/design/app.md section 3.13): one a
+ * `bb` command opened always may; any other only while the user allows it.
+ */
+export interface AgentAccess {
+  openedByCli: boolean;
+  allowed: boolean;
+}
+
+export const AGENT_ACCESS_LABEL = 'Let agents read and type here';
 
 export interface TitleStripState {
   title: string;
@@ -66,18 +86,31 @@ const DRAG_THRESHOLD_PX = 4;
 
 /** The title strip's right-click menu (docs/design/terminal.md section 4.4). */
 export function titleStripMenuItems(
-  state: { kindItems: MenuLeaf[]; zoom: TitleStripZoomState; canMoveToNewTab?: boolean },
-  hooks: Pick<TitleStripHooks, 'onCollapse' | 'onClose' | 'onZoom' | 'onNewPin' | 'onMoveToNewTab'>,
+  state: { kindItems: MenuLeaf[]; zoom: TitleStripZoomState; canMoveToNewTab?: boolean; agentAccess?: AgentAccess },
+  hooks: Pick<TitleStripHooks, 'onCollapse' | 'onClose' | 'onZoom' | 'onNewPin' | 'onMoveToNewTab' | 'onToggleAgentAccess'> & {
+    onRename?(): void;
+  },
 ): MenuEntry[] {
-  const entries: MenuEntry[] = [
-    submenu('Change kind', state.kindItems),
-    item('Collapse', () => hooks.onCollapse()),
-  ];
+  const entries: MenuEntry[] = [submenu('Change kind', state.kindItems)];
+  const { onRename } = hooks;
+  if (onRename) entries.push(item('Rename', () => onRename()));
+  entries.push(item('Collapse', () => hooks.onCollapse()));
   if (state.zoom.available) entries.push(item(state.zoom.zoomed ? 'Restore' : 'Zoom', () => hooks.onZoom?.()));
   const { onMoveToNewTab } = hooks;
   if (onMoveToNewTab && state.canMoveToNewTab) entries.push(item('Move to new tab', () => onMoveToNewTab()));
   const { onNewPin } = hooks;
   if (onNewPin) entries.push(item('New pin', () => onNewPin()));
+  const { onToggleAgentAccess } = hooks;
+  const access = state.agentAccess;
+  if (access && onToggleAgentAccess) {
+    // A terminal a `bb` command opened is the agent's own, so its access is not the user's to turn off.
+    entries.push(
+      item(AGENT_ACCESS_LABEL, () => onToggleAgentAccess(), {
+        checked: access.openedByCli || access.allowed,
+        enabled: !access.openedByCli,
+      }),
+    );
+  }
   entries.push(separator(), item('Close pane', () => hooks.onClose()));
   return entries;
 }
@@ -97,9 +130,12 @@ export class TitleStrip {
   private readonly actionSlot: HTMLElement;
   private cloudKey = '';
   private readonly band: HTMLElement;
+  /** Shown while agents may read and type into the terminal. */
+  private readonly agentMark: HTMLElement;
   private readonly zoomButton: HTMLButtonElement;
   private kind: PaneKind;
   private zoom: TitleStripZoomState = { available: false, zoomed: false, attention: false };
+  private editing = false;
 
   constructor(
     private readonly hooks: TitleStripHooks,
@@ -123,6 +159,7 @@ export class TitleStrip {
 
     this.title = document.createElement('span');
     this.title.className = 'strip-title';
+    this.title.addEventListener('dblclick', () => this.beginRename());
 
     // Always present: it is the spacer that holds collapse, zoom, and close at the right edge.
     this.actions = document.createElement('div');
@@ -167,22 +204,82 @@ export class TitleStrip {
     this.band.className = 'strip-band';
     this.band.hidden = true;
 
-    this.el.append(this.band, this.kindButton, this.dot, this.title, this.actions, collapse, this.zoomButton, close);
+    this.agentMark = document.createElement('span');
+    this.agentMark.className = 'strip-agent-access';
+    this.agentMark.textContent = 'agents';
+    this.agentMark.hidden = true;
+
+    this.el.append(
+      this.band,
+      this.kindButton,
+      this.dot,
+      this.title,
+      this.agentMark,
+      this.actions,
+      collapse,
+      this.zoomButton,
+      close,
+    );
 
     // Keeps focus in xterm; pointer events and click handlers are unaffected.
     this.el.addEventListener('mousedown', (e) => e.preventDefault());
     this.el.addEventListener('pointerdown', (e) => this.onPointerDown(e));
-    attachContextMenu(this.el, () => ({
-      entries: titleStripMenuItems(
-        {
-          kindItems: kindMenuItems(this.kind, (k) => this.hooks.onChooseKind?.(k)),
-          zoom: this.zoom,
-          canMoveToNewTab: this.hooks.canMoveToNewTab?.() ?? false,
-        },
-        this.hooks,
-      ),
-      target: this.el,
-    }));
+    attachContextMenu(this.el, () => {
+      // While renaming, the input's own text field menu applies; the strip offers none.
+      if (this.editing) return null;
+      return {
+        entries: titleStripMenuItems(
+          {
+            kindItems: kindMenuItems(this.kind, (k) => this.hooks.onChooseKind?.(k)),
+            zoom: this.zoom,
+            canMoveToNewTab: this.hooks.canMoveToNewTab?.() ?? false,
+            agentAccess: this.hooks.agentAccess?.(),
+          },
+          { ...this.hooks, onRename: this.hooks.onRename && (() => this.beginRename()) },
+        ),
+        target: this.el,
+      };
+    });
+  }
+
+  /**
+   * Swaps the title for an inline box holding the shown title: Enter or blur saves, Escape
+   * cancels. For a double-click on the title, the Rename menu item, and the renamePane action.
+   */
+  beginRename(): void {
+    if (this.editing || !this.hooks.onRename) return;
+    this.editing = true;
+    const input = document.createElement('input');
+    input.className = 'strip-rename';
+    input.value = this.title.textContent ?? '';
+    input.spellcheck = false;
+    input.setAttribute('aria-label', 'Pane name');
+    this.title.replaceWith(input);
+
+    let finished = false;
+    const finish = (save: boolean) => {
+      if (finished) return;
+      finished = true;
+      this.editing = false;
+      const value = input.value;
+      input.replaceWith(this.title);
+      this.hooks.onRename?.(save ? value : null);
+    };
+    input.addEventListener('keydown', (e) => {
+      // Keys here are text editing, not chords for the terminal or the workspace.
+      e.stopPropagation();
+      if (e.key === 'Enter') finish(true);
+      else if (e.key === 'Escape') finish(false);
+    });
+    input.addEventListener('blur', (e) => {
+      if (!isBlurIntoContextMenu(e)) finish(true);
+    });
+    // The strip's own handlers would start a pane drag and keep the caret out of the box.
+    for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick'] as const) {
+      input.addEventListener(type, (e) => e.stopPropagation());
+    }
+    input.focus();
+    input.select();
   }
 
   /** Opens the kind menu under the kind button, for its click and for the openKindMenu action. */
@@ -196,6 +293,15 @@ export class TitleStrip {
    */
   openPinMenu(): void {
     this.actionSlot.querySelector<HTMLButtonElement>('[data-strip-action="pins"]')?.click();
+  }
+
+  /** Shows the marker while agents may read and type into the terminal. */
+  setAgentAccess(access: AgentAccess): void {
+    const on = access.openedByCli || access.allowed;
+    this.agentMark.hidden = !on;
+    this.agentMark.title = access.openedByCli
+      ? 'Opened by bb: agents can read and type here (bb term read, bb term send)'
+      : 'Agents can read and type here (bb term read, bb term send)';
   }
 
   setKind(kind: PaneKind): void {

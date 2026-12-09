@@ -8,6 +8,8 @@ export interface GitLogListOptions {
   onSelect: (hash: string) => void;
   /** Right-click (or the Menu key) on a commit row; the menu never changes the selection. */
   menuItems?: (commit: GitCommit) => MenuEntry[];
+  /** The file-history chip was clicked; the caller goes back to the full log. */
+  onClearFilter?: () => void;
 }
 
 /** "Recent commits" (docs/design/git.md section 4.13). */
@@ -16,6 +18,8 @@ export class GitLogList {
   private readonly list: HTMLElement;
   private commits: GitCommit[] = [];
   private selectedHash: string | null = null;
+  private readonly chip: HTMLButtonElement;
+  private filtered = false;
 
   constructor(private readonly opts: GitLogListOptions) {
     this.el = document.createElement('div');
@@ -25,7 +29,12 @@ export class GitLogList {
     const title = document.createElement('span');
     title.className = 'git-section-title';
     title.textContent = 'Recent commits';
-    head.append(title);
+    this.chip = document.createElement('button');
+    this.chip.type = 'button';
+    this.chip.className = 'git-log-filter';
+    this.chip.hidden = true;
+    this.chip.addEventListener('click', () => this.opts.onClearFilter?.());
+    head.append(title, this.chip);
     this.list = document.createElement('div');
     this.list.className = 'git-rows';
     this.list.setAttribute('role', 'listbox');
@@ -49,6 +58,32 @@ export class GitLogList {
     this.render();
   }
 
+  /** Shows the chip naming the file whose history the commits are, or hides it for the full log. */
+  setFilter(path: string | null): void {
+    this.filtered = path !== null;
+    this.chip.hidden = path === null;
+    this.chip.replaceChildren();
+    if (path !== null) {
+      const name = document.createElement('span');
+      name.className = 'git-log-filter-path';
+      name.textContent = path;
+      const close = document.createElement('span');
+      close.className = 'git-log-filter-x';
+      close.textContent = '×';
+      close.setAttribute('aria-hidden', 'true');
+      this.chip.append(name, close);
+      this.chip.title = `History of ${path}. Click to show the full log`;
+      this.chip.setAttribute('aria-label', `Clear the file history filter on ${path}`);
+    }
+    this.render();
+  }
+
+  /** Highlights a commit and scrolls it into view, without firing `onSelect`. */
+  reveal(hash: string): void {
+    this.select(hash);
+    this.selectedEl()?.scrollIntoView({ block: 'nearest' });
+  }
+
   /** Highlights a commit without firing `onSelect`; null clears. */
   select(hash: string | null): void {
     this.selectedHash = hash;
@@ -66,7 +101,7 @@ export class GitLogList {
     if (this.commits.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'git-empty';
-      empty.textContent = 'No commits yet';
+      empty.textContent = this.filtered ? 'No commits touch this file' : 'No commits yet';
       this.list.replaceChildren(empty);
       return;
     }

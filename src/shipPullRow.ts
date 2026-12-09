@@ -87,6 +87,12 @@ export class ShipPullRow {
     return this.current;
   }
 
+  /** Marks the row as the one a `bb` command pointed at; opening it stays the user's click. */
+  setSelected(on: boolean): void {
+    this.el.classList.toggle('selected', on);
+    this.el.setAttribute('aria-current', on ? 'true' : 'false');
+  }
+
   update(pull: PullRequest, nowMs: number): void {
     this.current = pull;
     setText(this.number, `#${pull.number}`);

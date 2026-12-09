@@ -28,7 +28,7 @@ push) keep the repo's full config and hooks, since the user starts each one.
 | `git_unstage(root, paths)` | `restore --staged --`, or `rm --cached --` in a repo with no commits |
 | `git_discard(root, tracked, untracked)` | `restore --worktree --` for the tracked paths and `clean -f --` for the untracked ones |
 | `git_diff(root, path, staged)` | One file's diff, capped at 1 MiB; an untracked file diffs against nothing |
-| `git_log(root, count)` | The last commits: hash, subject, author, time, and whether any remote-tracking branch contains each |
+| `git_log(root, count, path?)` | The last commits: hash, subject, author, time, and whether any remote-tracking branch contains each. With a repo-relative `path`, the commits of that file's history, `--follow` carrying it across renames; the pushed marks still come from the unfiltered list of unpushed commits, which a file's older commits would fall outside of |
 | `git_show(root, hash)` | One commit's diff, capped at 1 MiB |
 | `git_commit(root, message)` | `commit -F -` with the message on stdin; the repo's hooks run as usual |
 | `git_undo_commit(root, expectedHead) -> message` | `reset --soft HEAD~1`, returning the undone commit's message |
@@ -309,13 +309,27 @@ checks it out (as Check out does below); Create makes the branch from HEAD and s
   rows and unstaged renames. Show in Files selects the file in the tab's Files pane for the repo,
   opening one if there is none, where it can be edited. Staged and Changes rows drag
   their path onto a terminal or scratch pad (4.4), a deleted file's included.
-- **Recent commits:** the last 20, each with subject, short hash, relative time, and a mark when
+- **Recent commits:** the last 20 (more once a lookup by hash has read back further, below), each with subject, short hash, relative time, and a mark when
   no remote-tracking branch contains it. Clicking one shows its diff. A right-click on a commit
   offers Show diff, Copy hash, Copy subject, then a push entry on an unpushed commit while the
   branch has an upstream: Push (as the branch row's button) on HEAD, and Push up to here on an
   older one, which runs `git push <remote> <hash>:<upstream branch>` so newer commits stay local
   (never forced; git rejects it when the upstream has moved). On the commit the diff bar's Undo
   commit button targets, it also offers Undo commit (which asks first, as the button does).
+- **File history and commit lookup** (`GitPane.showFileHistory`, `showCommit`; `bb git log <path>`
+  and `bb git show <hash>`, 3.13). `showFileHistory` turns the Recent commits list into one file's
+  history: it switches to the Changes tab and reads the log with that file's repo-relative path
+  (an absolute path inside the repo is accepted, one outside it shows a toast). A chip beside the
+  list's title names the file, and clicking it reads the unfiltered log again; a file no commit
+  touches shows "No commits touch this file". `showCommit` accepts 4 to 64 hex digits of any
+  case and selects the commit, scrolling its row into view and showing its diff. When the hash
+  is not in the log, it reads further back, doubling the count up to 5000 commits (`LOG_LOOKUP_MAX`),
+  and stops early once the log is shorter than the count asked for. With a file filter on and the
+  commit missing from it, the filter clears first, since the commit may not touch that file. An
+  ambiguous or invalid hash, or one past the 5000 commits, shows a toast. The window or filter a
+  call leaves stays through refreshes, and calls made before the pane's first load wait for it and
+  run in order. Undo commit needs the newest shown commit to be HEAD, so a filtered list offers it
+  only when HEAD touched the file.
 
 Diffs show in a panel beside the lists, unified, with added and removed lines colored and hunk
 headers kept. With no file or commit selected, the panel and divider hide and the lists fill the

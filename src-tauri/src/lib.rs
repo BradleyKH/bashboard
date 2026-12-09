@@ -43,6 +43,7 @@ mod hooks;
 // The hook itself runs in `bb`; the app uses only the version marker and binary name.
 #[allow(dead_code)]
 mod hook_client;
+mod keywords;
 mod links;
 mod media;
 #[cfg(target_os = "linux")]
@@ -57,6 +58,10 @@ mod model_servers;
 mod mount_info;
 mod pacman_update;
 mod page_watchdog;
+mod pane_registry;
+mod pane_reply;
+mod pane_resolve;
+mod pane_route;
 mod platform;
 mod proc_name;
 mod ports;
@@ -236,6 +241,8 @@ pub fn run() {
         .manage(system::SystemState::default())
         .manage(media::Media::default())
         .manage(ports::PortsState::default())
+        .manage(pane_registry::PaneRegistry::default())
+        .manage(pane_reply::PaneReplies::default())
         .manage(transcript::Transcripts::default())
         .manage(usage::Usage::default())
         .manage(forge::ForgeState::default())
@@ -430,6 +437,8 @@ pub fn run() {
             media::media_watch,
             system::system_top_processes,
             ports::ports_list,
+            pane_registry::panes_set,
+            pane_reply::pane_reply,
             model_servers::model_servers_poll,
             model_servers::model_servers_ollama_models,
             ports::ports_stop,

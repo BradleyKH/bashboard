@@ -325,7 +325,7 @@
   clip-path: inset(0 0 0 var(--gutter-clip, 0px));
 }
 
-/* The line a search result points at (revealLine), a CodeMirror line decoration. */
+/* The line or range a search result or `bb open` points at (revealLine, revealRange), a CodeMirror line decoration. */
 .text-editor .editor-band {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }

@@ -160,6 +160,8 @@ export interface OpenPaneOptions {
   dock?: DockTarget;
   /** Opens the pane as the only pane of a new tab; `collapsed` and `dock` then do nothing. */
   tab?: boolean;
+  /** A `bb` command opened it, so a terminal takes `bb term read` and `send` without the user's toggle. */
+  openedByCli?: boolean;
 }
 
 /** What a new Database pane opens on; with neither, the pane starts on its connection picker. */
@@ -197,6 +199,8 @@ export type PaneSpec =
       replay?: Promise<string>;
       /** A running pty to reattach to; when it is gone, the pane starts a shell as usual. */
       attach?: PtyRef;
+      /** A `bb` command opened it (`OpenPaneOptions.openedByCli`). */
+      openedByCli?: boolean;
     }
   | { kind: 'scratch'; scratchId?: string; text?: string | Promise<string> }
   | {

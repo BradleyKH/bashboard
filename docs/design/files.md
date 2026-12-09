@@ -358,6 +358,18 @@ Showing a folder in the pane (a pin, `bb open` on a folder, 3.13) also brings th
 selecting a file the same way (a pinned file, `bb open` on a file, a markdown link) keeps the
 preview expanded. A file that shows the binary notice shows the list.
 
+**Marking lines (`bb open <path>:<line>` and `<path>:<start>-<end>`, 3.13).** The request carries a
+`LineRange` (`lineRange.ts`, 1-based and inclusive). `FilesPane.showFile(path, range)` selects the
+file, in the folder shown when it sits below it and in its own folder otherwise, and passes the
+range to the preview, which marks those lines with the band that a search result's line gets
+(4.14) and scrolls the first one to the top third of the view, with the caret at its start, for one line
+as for several. Files that are not code ignore the range. A
+range that ends past the file clamps to its last line, a range that ends before it starts or
+holds a 0 is refused by `bb` before anything opens, and a range on a folder is refused. When the
+file is already the one selected, only the band moves, and the file is not read again. A file that
+is not in the folder's listing when it loads (removed after `bb` checked it, say) gets a toast,
+since nothing could be marked.
+
 **Text editor.** A monospaced CodeMirror 6 editor (4.22), which colors code by language. It saves one second after typing stops, on blur, and
 on Ctrl+S, through `fs_write_text` with the modified time it last read. When the file changes on
 disk and there are no unsaved edits, it reloads in place, so a to-do list Claude edits updates
@@ -572,6 +584,17 @@ has no terminal), Copy all, Clear, and Save as after a separator, each as its bu
 
 A scratch pad is a drop target for dragged paths (4.4): they are inserted at its caret.
 
+**Writing from `bb scratch`** (3.13, 3.37). The core picks the pad: `--to` names one by id, name,
+or keywords; without it, an empty, expanded pad of the active tab (the focused one first) takes the
+text, and a new pad opens when there is none; `--new`, `--tab`, and `--collapsed` always open a
+new pad. A new pad opens as a split of the calling pane as `bb` panes do. `ScratchPane.append`
+adds the text after the pad's last line, past a blank line when the pad already has text
+(`scratchAppendText`), without moving the caret, the selection, or the scroll position, so
+it does not disturb a prompt being typed; it waits for a pad that is still loading its file. A pad whose file
+failed to load stays read-only and is never written to, since saving would overwrite text this
+page could not read; it also counts as not empty, so `bb scratch` does not reuse it. `--title`
+gives the pad a pane name (4.4), which then replaces its first-line title.
+
 Closing a pad that is not empty asks first, and closing it deletes its file. Closing a tab with
 pads that are not empty lists them in the tab's confirm dialog (4.10).
 
@@ -694,7 +717,8 @@ by `codeColorsPreview.ts`.
 
 **Editor behavior.** The editor keeps everything 4.12 describes: save timing and the
 change-on-disk bar, CRLF files kept CRLF on save, read-only for a `lossy` read, the line-number
-gutter and sideways scrolling for code, wrapped lines for plain text, `revealLine`'s band, zoom,
+gutter and sideways scrolling for code, wrapped lines for plain text, `revealLine`'s band (and
+`revealRange`'s, the same band over each line of a range), zoom,
 and the text field menu (4.4). Its keymap is CodeMirror's `standardKeymap` (caret motion,
 selection, Backspace, Delete) plus only Ctrl+Z (undo) and Ctrl+Y (redo) from `historyKeymap`, with
 none of `defaultKeymap`'s extras. Ctrl+Shift+Z stays the app's pane zoom, and Ctrl+U and Alt+U are

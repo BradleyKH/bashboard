@@ -91,6 +91,10 @@ export const TIPS: readonly Tip[] = [
     text: '{nextTab} and {prevTab} move between tabs, and {switchToLastTab} jumps to the last one. Double-click a tab to rename it.',
   },
   {
+    id: 'pane-names',
+    text: "Double-click a pane's title to give it a name, such as api or web. An agent can then find it by that name with bb panes, and the dashboard shows it too. Clear the name to get the automatic title back.",
+  },
+  {
     id: 'favorites',
     text: "{openFavorite} opens a favorite folder as a split, or collapsed with Mod+Enter. Its + Add makes the focused terminal's folder a favorite.",
   },
@@ -300,6 +304,10 @@ export const TIPS: readonly Tip[] = [
   {
     id: 'bb-cli',
     text: "The bb command lets a shell, or an agent working in one, drive Bashboard: open panes beside it, show a local page, follow CI, and more. The CLI tab ({showHelp}, then CLI) lists every command with examples, and Help's Setup list installs a skill that teaches Claude Code to use bb.",
+  },
+  {
+    id: 'agent-reads-terminal',
+    text: "To let an agent read your dev server's output, right-click the terminal's title strip and tick Let agents read and type here. It can then run bb term read on that pane by name to see why a build failed. Terminals an agent opened itself are always open to it.",
   },
   {
     id: 'remote-new-session',

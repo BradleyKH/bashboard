@@ -36,6 +36,8 @@ export interface DispatchContext {
   /** Opens the pane's kind menu from its title strip (docs/design/workspace.md section 4.11). */
   openKindMenu(id: string): void;
   openPinMenu(id: string): void;
+  /** Turns the pane's strip title into an inline rename box. */
+  beginPaneRename(id: string): void;
   moveFocus(direction: Direction): void;
   cyclePaneFocus(step: 1 | -1): void;
   resizePane(direction: Direction): void;
@@ -136,6 +138,9 @@ export function dispatchAction(ctx: DispatchContext, action: Action): boolean {
       return true;
     case 'openPinMenu':
       ctx.openPinMenu(ctx.store.focusedId);
+      return true;
+    case 'renamePane':
+      ctx.beginPaneRename(ctx.store.focusedId);
       return true;
     case 'openPalette':
       ctx.hooks.onOpenPalette?.();

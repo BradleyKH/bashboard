@@ -4,7 +4,13 @@ import { lookup, type Action, type Keymap } from './keymap';
 import type { CellSize } from './layout';
 import { toFontFamily } from './pane';
 import type { PaneView } from './paneView';
-import { isScratchEmpty, SCRATCH_SAVE_DELAY_MS, scratchMenuExtras, scratchTitle } from './scratchModel';
+import {
+  isScratchEmpty,
+  SCRATCH_SAVE_DELAY_MS,
+  scratchAppendText,
+  scratchMenuExtras,
+  scratchTitle,
+} from './scratchModel';
 import type { Settings } from './settings';
 import { setHintedTitle } from './keyHints';
 import { setTextFieldExtras } from './textFieldMenu';
@@ -48,6 +54,10 @@ export class ScratchPane implements PaneView {
   private canSend = true;
   private disposed = false;
   private saveCancelled = false;
+  /** The file's text could not be read; the pad stays read-only so nothing can overwrite it. */
+  private loadFailed = false;
+  /** Settles once the file's text is in the pad (true) or the load failed or the pad closed (false). */
+  private loaded: Promise<boolean> = Promise.resolve(true);
   private readonly listeners: Array<() => void> = [];
 
   constructor(opts: ScratchPaneOptions) {
@@ -107,16 +117,19 @@ export class ScratchPane implements PaneView {
 
     if (opts.text instanceof Promise) {
       this.area.readOnly = true;
-      opts.text.then(
+      this.loaded = opts.text.then(
         (t) => {
-          if (this.disposed) return;
+          if (this.disposed) return false;
           this.area.value = t;
           this.area.readOnly = false;
+          return true;
         },
         (e) => {
-          if (this.disposed) return;
-          this.area.readOnly = false;
+          if (this.disposed) return false;
+          // Left read-only: editing or clearing would save over the text that was never read.
+          this.loadFailed = true;
           showToast(`Could not load the scratch pad: ${e}`);
+          return false;
         },
       );
     } else if (opts.text) {
@@ -128,8 +141,9 @@ export class ScratchPane implements PaneView {
     return this.area.value;
   }
 
+  /** A pad whose file failed to load is not empty: it holds text this page could not read. */
   isEmpty(): boolean {
-    return isScratchEmpty(this.area.value);
+    return !this.loadFailed && isScratchEmpty(this.area.value);
   }
 
   title(): string {
@@ -159,6 +173,27 @@ export class ScratchPane implements PaneView {
 
   focus(): void {
     this.area.focus();
+  }
+
+  /**
+   * Adds text at the end of the pad, after one blank line, without moving the caret, selection, or
+   * scroll position. Resolves true once the text is in the pad, false if it was not applied (the pad
+   * closed, or its file failed to load, so writing now would overwrite the file).
+   */
+  async append(text: string): Promise<boolean> {
+    if (!(await this.loaded) || this.disposed) return false;
+    const { selectionStart, selectionEnd, scrollTop } = this.area;
+    const end = this.area.value.length;
+    const addition = scratchAppendText(this.area.value, text);
+    if (addition.length === 0) return true;
+    // The restore keeps the user's selection exactly where it was; setRangeText does not promise that.
+    this.area.setRangeText(addition, end, end, 'preserve');
+    if (this.area.selectionStart !== selectionStart || this.area.selectionEnd !== selectionEnd) {
+      this.area.setSelectionRange(selectionStart, selectionEnd);
+    }
+    this.area.scrollTop = scrollTop;
+    this.changed();
+    return true;
   }
 
   /** Replaces the selection (or inserts at the caret) and leaves the caret after the text. */
@@ -228,6 +263,7 @@ export class ScratchPane implements PaneView {
   }
 
   private clear(): void {
+    if (this.area.readOnly) return;
     this.area.value = '';
     this.changed();
     this.area.focus();

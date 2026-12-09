@@ -6,9 +6,9 @@ import type { MenuEntry } from './contextMenuModel';
 import { copyText } from './copyText';
 import { samePath } from './favorites';
 import { ShipAccountChip } from './shipAccountChip';
-import { asForgeError, forgeFixPrompt, type ForgeError, type ProviderKind, type PullRequest, type Run } from './forgeApi';
+import { asForgeError, forgeFixPrompt, type ForgeError, type ProviderKind, type PullRequest, type PullState, type Run } from './forgeApi';
 import { accountMenuItems, pullMenuItems, runMenuItems, type RunActionKey } from './shipMenus';
-import { finishToast, noticeFor, prNounOf, pullLimitNote, type ShipTab } from './shipModel';
+import { finishToast, findPull, noticeFor, prNounOf, pullLimitNote, pullMissingText, type ShipTab } from './shipModel';
 import { ShipNotice } from './shipNotice';
 import { ShipOverview } from './shipOverview';
 import { shipOverviewStore } from './shipOverviewStore';
@@ -25,6 +25,14 @@ import type { PaneView } from './paneView';
 import { repoRoot, type RepoInfo } from './repoFiles';
 import type { Settings } from './settings';
 import { showToast } from './toast';
+
+/** How long `showPull` waits for a pull request list to load before giving up. */
+const PULLS_WAIT_MS = 15_000;
+
+/** The answer to `ShipPane.showPull`; `message` is plain text a CLI can print as is. */
+export type ShowPullResult =
+  | { found: true; number: number; title: string; state: PullState }
+  | { found: false; reason: 'missing' | 'unavailable'; message: string };
 
 export interface ShipPaneOptions {
   host: HTMLElement;
@@ -137,6 +145,8 @@ export class ShipPane implements PaneView {
   /** The epoch a resolve is running for, or null when none is. */
   private resolving: number | null = null;
   private storeOff: Array<() => void> = [];
+  /** Callers of `showPull` waiting for the store to exist, or for it to be certain there will not be one. */
+  private storeWaiters = new Set<() => void>();
   private tick: ReturnType<typeof setInterval> | null = null;
   private disposed = false;
   private readonly listeners: Array<() => void> = [];
@@ -338,6 +348,8 @@ export class ShipPane implements PaneView {
     const same = target === null || this.target === null ? target === this.target : samePath(target, this.target);
     if (!same) {
       this.epoch++;
+      this.pullList.select(null);
+      this.wakeStoreWaiters();
       this.releaseStore();
       this.initError = null;
       this.shownNotice = null;
@@ -353,6 +365,61 @@ export class ShipPane implements PaneView {
     this.render();
     if (!same) void this.init();
     this.opts.onChange();
+  }
+
+  /**
+   * Shows pull request `number` for the pane's repo: switches to the Pull requests tab, widens the
+   * list to every state and branch when the number is not among the open ones, scrolls its row into
+   * view, and marks it selected (opening it stays the user's). Safe to call right after
+   * construction, since it waits for the repo to resolve. Needs the pane expanded, as a collapsed
+   * pane does not poll.
+   */
+  async showPull(number: number): Promise<ShowPullResult> {
+    const epoch = this.epoch;
+    const unavailable = (message: string): ShowPullResult => ({ found: false, reason: 'unavailable', message });
+    if (this.disposed) return unavailable('The Ship pane is closed.');
+    if (this.target === null) return unavailable('The Ship pane is on its Overview, not on a repo.');
+    if (!this.expanded) return unavailable('The Ship pane is collapsed.');
+    this.pullList.select(null);
+    this.setTab('pulls');
+    const store = await this.whenStore(epoch);
+    if (!store) return unavailable(this.initError?.message ?? 'The repo could not be resolved.');
+    void store.refresh();
+    let outcome = await store.waitForPulls(PULLS_WAIT_MS);
+    let pull = outcome === 'ready' ? findPull(store.pulls, number) : null;
+    if (outcome === 'ready' && !pull && (store.pullsOpenOnly || store.pullsBranchScope === 'branch')) {
+      // Not among the open ones, or only the checked-out branch's: look at the latest in every state.
+      await store.setPullsOpenOnly(false);
+      await store.setPullsBranchScope('all');
+      outcome = await store.waitForPulls(PULLS_WAIT_MS);
+      pull = outcome === 'ready' ? findPull(store.pulls, number) : null;
+    }
+    if (this.disposed || epoch !== this.epoch) return unavailable('The Ship pane moved to another repo.');
+    if (outcome !== 'ready') {
+      const err = store.errorFor('pulls');
+      return unavailable(err?.message ?? 'The pull request list did not load in time.');
+    }
+    if (!pull) return { found: false, reason: 'missing', message: pullMissingText(number, prNounOf(store.repo)) };
+    // Render first: scrolling a row inside a hidden list does nothing.
+    this.render();
+    this.pullList.select(pull.id);
+    return { found: true, number: pull.number, title: pull.title, state: pull.state };
+  }
+
+  /** The store once it exists; null when the pane is closed, moved on, or the repo failed to resolve. */
+  private async whenStore(epoch: number): Promise<ShipStore | null> {
+    for (;;) {
+      if (this.disposed || epoch !== this.epoch) return null;
+      if (this.store) return this.store;
+      if (this.initError) return null;
+      await new Promise<void>((resolve) => this.storeWaiters.add(resolve));
+    }
+  }
+
+  private wakeStoreWaiters(): void {
+    const waiters = [...this.storeWaiters];
+    this.storeWaiters.clear();
+    for (const wake of waiters) wake();
   }
 
   setExpanded(expanded: boolean): void {
@@ -390,6 +457,7 @@ export class ShipPane implements PaneView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.wakeStoreWaiters();
     this.updateTick();
     this.releaseStore();
     this.unmountOverview();
@@ -408,6 +476,7 @@ export class ShipPane implements PaneView {
       await this.resolve(epoch);
     } finally {
       if (this.resolving === epoch) this.resolving = null;
+      this.wakeStoreWaiters();
     }
   }
 

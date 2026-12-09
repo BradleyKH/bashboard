@@ -1331,12 +1331,7 @@ mod tests {
         // Created only when needed: no Trusted or Local page has opened here.
         assert!(!saved.contains_key(&down.folder), "{saved:?}");
 
-        let free = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held =std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let taken = held.local_addr().unwrap().port();
         let reopen = |port: u16, reserved: Option<u16>| {
             fs::write(
@@ -1360,7 +1355,17 @@ mod tests {
                 .unwrap();
             (port_of(&served.base), served)
         };
-        assert_eq!(reopen(free, None).0, free);
+        // A port probed free can be taken by a parallel test before the server binds it, so
+        // retry with a fresh probe; a real regression misses every attempt, not just one.
+        let reused = (0..5).any(|_| {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            reopen(probe, None).0 == probe
+        });
+        assert!(reused, "a saved free port was never reused");
         let (port, served) = reopen(taken, None);
         assert_ne!(port, taken);
         assert_eq!(fetch(&served, "other.html").status, 200);

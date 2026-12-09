@@ -27,6 +27,20 @@ export function isScratchEmpty(text: string): boolean {
   return text.trim().length === 0;
 }
 
+/**
+ * The text to add after a pad's existing text so that `text` starts after one blank line. Only the
+ * tail is returned, so the pad's own text is never rewritten and the caret can stay where it is.
+ * A pad with no text takes `text` as it is.
+ */
+export function scratchAppendText(existing: string, text: string): string {
+  if (text.length === 0) return '';
+  if (isScratchEmpty(existing)) return text;
+  // The textarea's value always uses LF, so only the trailing newlines of the pad matter here.
+  if (existing.endsWith('\n\n')) return text;
+  if (existing.endsWith('\n')) return `\n${text}`;
+  return `\n\n${text}`;
+}
+
 export function newScratchId(): string {
   return crypto.randomUUID();
 }

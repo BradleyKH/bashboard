@@ -5,8 +5,9 @@
 //! same receiver takes `POST /cli` from the `bb` pane CLI (design section 3.13) and emits the
 //! resolved command as `cli://command`, `POST /ci` for `bb ci` (docs/design/ship.md section
 //! 3.23), `POST /size` for `bb pr size` (docs/design/git.md section 3.25), `POST /worktree` for
-//! `bb worktree new` (docs/design/git.md section 3.27), and `POST /db` for `bb db`
-//! (docs/design/database.md section 3.36), each of which it answers from a thread of its own, and `POST /usage` for `bb statusline` (docs/design/sessions.md section
+//! `bb worktree new` (docs/design/git.md section 3.27), `POST /db` for `bb db`
+//! (docs/design/database.md section 3.36), and `POST /pane` for `bb panes` and `bb term read` and
+//! `send` and the other pane ops (docs/design/app.md section 3.37), each of which it answers from a thread of its own, and `POST /usage` for `bb statusline` (docs/design/sessions.md section
 //! 3.28). The overlay also keeps each session's
 //! `transcript_path`, which the transcript reader uses to find the session's JSONL file.
 
@@ -31,12 +32,13 @@ use tiny_http::Method;
 use self::http::Request;
 use crate::lock::LockExt;
 use crate::usage::{self, UsageWindow};
-use crate::{agents::AgentId, ci, cli, db_route, hook_client, pty::Ptys, roster, size_route, transcript, worktree_route};
+use crate::{agents::AgentId, ci, cli, db_route, hook_client, pane_route, pty::Ptys, roster, size_route, transcript, worktree_route};
 
 const MAX_BODY: usize = hook_client::MAX_BODY;
 const MAX_CLI_BODY: usize = 1024 * 1024;
 const MAX_CI_BODY: usize = 64 * 1024;
-/// `/db` carries a SQL script for `bb db query`, which can be long.
+/// `/db` carries a SQL script for `bb db query`, and `/pane` the text `bb term send -` read from
+/// standard input; either can be long.
 const MAX_DB_BODY: usize = 1024 * 1024;
 /// Connections read at once; past this a new one is answered 503, so stalled clients cannot
 /// pile up threads.
@@ -222,6 +224,7 @@ pub fn init(app: &AppHandle) {
                         "/size" => size_route::handle(&app, &body),
                         "/worktree" => worktree_route::handle(&app, pty_id, &body),
                         "/db" => db_route::handle(&app, pty_id, &body),
+                        "/pane" => pane_route::handle(&app, pty_id, &body),
                         _ => ci::handle(&app, &body),
                     };
                     respond_json(req, code, &json);
@@ -249,7 +252,7 @@ pub fn now_ms() -> u64 {
 
 /// Answers requests until the listener fails, passing each accepted hook event to
 /// `on_event`, each accepted `/cli` command to `on_cli`, and each accepted `/ci`, `/size`,
-/// `/worktree`, or `/db` request, unanswered, to `on_ci`, which must answer it off this thread,
+/// `/worktree`, `/db`, or `/pane` request, unanswered, to `on_ci`, which must answer it off this thread,
 /// and each accepted `/usage` report to `on_usage`. `pane_live` says whether a pty id belongs to
 /// a running pane. Nothing here waits on the front end, a forge, or a client: connections are
 /// read on threads of their own and only complete, admitted requests reach this loop.
@@ -388,15 +391,15 @@ fn route(req: &Request) -> &str {
     req.url().split('?').next().unwrap_or("")
 }
 
-/// `/size`, `/worktree`, and `/db` share `/ci`'s admission and handoff; the handler in `init`
-/// tells them apart.
+/// `/size`, `/worktree`, `/db`, and `/pane` share `/ci`'s admission and handoff; the handler in
+/// `init` tells them apart.
 fn is_ci_route(path: &str) -> bool {
-    path == "/ci" || path == "/size" || path == "/worktree" || path == "/db"
+    matches!(path, "/ci" | "/size" | "/worktree" | "/db" | "/pane")
 }
 
 /// The largest body a `/ci`-style route takes.
 fn ci_body_cap(path: &str) -> usize {
-    if path == "/db" {
+    if path == "/db" || path == "/pane" {
         MAX_DB_BODY
     } else {
         MAX_CI_BODY
@@ -1465,6 +1468,7 @@ mod tests {
     #[test]
     fn db_takes_a_larger_body_than_ci() {
         assert_eq!(ci_body_cap("/db"), MAX_DB_BODY);
+        assert_eq!(ci_body_cap("/pane"), MAX_DB_BODY);
         assert_eq!(ci_body_cap("/ci"), MAX_CI_BODY);
         assert_eq!(ci_body_cap("/worktree"), MAX_CI_BODY);
         let check = |len: usize| {
@@ -1654,6 +1658,47 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[test]
+    fn pane_is_admitted_and_handed_off_like_db() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            serve(
+                server,
+                TOKEN,
+                |_| {},
+                |id| id == 5,
+                |_| panic!("/pane must not reach the /cli path"),
+                |req, body| tx.send((req, body)).unwrap(),
+                |_| {},
+            )
+        });
+        let wait = std::time::Duration::from_secs(10);
+        // Text piped to `bb term send -` can run past `/ci`'s cap.
+        let text = "x".repeat(MAX_CI_BODY);
+        let sent = serde_json::json!({ "op": "send", "pane": "p2", "text": text }).to_string();
+        let mut pending = route_send(addr, "/pane", TOKEN, "5", &sent);
+        let (req, body) = rx.recv_timeout(wait).expect("/pane was not handed off");
+        assert_eq!(route(&req), "/pane");
+        // The caller is the pty the admitted header names, not anything in the body.
+        assert_eq!(pane_of(&req), 5);
+        assert_eq!(body, sent.as_bytes());
+        respond_json(req, 200, &serde_json::json!({ "sent": { "id": "p2" } }));
+        let mut response = String::new();
+        pending.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+        let mut refused = String::new();
+        route_send(addr, "/pane", "wrong!", "5", "{}").read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        // A pane id that is not a live pty never reaches the handler.
+        let mut no_pane = String::new();
+        route_send(addr, "/pane", TOKEN, "9", "{}").read_to_string(&mut no_pane).unwrap();
+        assert!(no_pane.starts_with("HTTP/1.1 404"), "{no_pane}");
+        assert!(rx.try_recv().is_err());
+    }
+
     fn send_head(addr: std::net::SocketAddr, head: &str) -> TcpStream {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
@@ -1691,6 +1736,7 @@ mod tests {
         let db = read_all(send_head(addr, &head("/db", TOKEN)));
         assert!(db.starts_with("HTTP/1.1 413"), "{db}");
         assert!(db.contains(r#"{"error":"request body too large"}"#), "{db}");
+        assert!(read_all(send_head(addr, &head("/pane", TOKEN))).starts_with("HTTP/1.1 413"));
         let chunked = "POST /hook HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
         assert!(read_all(send_head(addr, chunked)).starts_with("HTTP/1.1 411"));
         // The receiver is still up.

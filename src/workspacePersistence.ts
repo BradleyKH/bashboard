@@ -29,6 +29,11 @@ export interface PersistenceContext {
   readonly paneViews: ReadonlyMap<string, PaneView>;
   readonly hosts: ReadonlyMap<string, HTMLElement>;
   readonly containerShells: ReadonlyMap<string, string>;
+  /** Each named pane's name; restore fills it in for the panes it builds. */
+  readonly paneNames: Map<string, string>;
+  /** Terminals a `bb` command opened, and those the user opened to agents; restore fills both in. */
+  readonly cliOpened: Set<string>;
+  readonly agentsAllowed: Set<string>;
   readonly sessions: WorkspaceSessions;
   takeId(): string;
   takeIdFor(kind: PaneKind): string;
@@ -50,35 +55,48 @@ export interface PersistenceContext {
 /** Design 4.9: layout leaves already hold pane ids, which double as saved keys. */
 export function snapshot(ctx: PersistenceContext): SavedWorkspace {
   return snapshotTabs(ctx.store.state, (id, collapsed): SavedPane | null => {
-    const pane = ctx.paneViews.get(id);
-    if (ctx.containerShells.has(id)) return null;
-    if (pane instanceof TerminalPane) {
-      return {
-        key: id,
-        kind: 'terminal',
-        cwd: pane.cwd ?? '',
-        collapsed,
-        ...ctx.sessions.saved(id, pane.ptyId),
-        ...(pane.profile !== undefined && { profile: pane.profile }),
-        scrollbackId: pane.scrollbackId,
-        ...(pane.pty && { pty: pane.pty }),
-      };
-    }
-    if (pane instanceof ScratchPane) return { key: id, collapsed, kind: 'scratch', scratchId: pane.scratchId };
-    if (pane instanceof FilesPane) return { key: id, collapsed, kind: 'files', ...pane.saved() };
-    if (pane instanceof GitPane) return { key: id, collapsed, kind: 'git', ...pane.saved() };
-    if (pane instanceof ShipPane) return { key: id, collapsed, kind: 'ship', ...pane.saved() };
-    if (pane instanceof SearchPane) return { key: id, collapsed, kind: 'search', ...pane.saved() };
-    if (pane instanceof ContainersPane) return { key: id, collapsed, kind: 'containers' };
-    if (pane instanceof DatabasePane) {
-      // The saved spec leaves `database` out for the connection's own rather than holding null.
-      const { database, ...state } = pane.savedState();
-      return { key: id, collapsed, kind: 'database', ...state, ...(database ? { database } : {}) };
-    }
-    if (pane instanceof PortsPane) return { key: id, collapsed, kind: 'ports' };
-    if (pane instanceof LocalBrowserPane) return { key: id, collapsed, kind: 'browser', ...pane.state() };
-    return null;
+    const saved = savedPane(ctx, id, collapsed);
+    const name = ctx.paneNames.get(id);
+    const named = saved && name ? { ...saved, name } : saved;
+    if (named?.kind !== 'terminal') return named;
+    return {
+      ...named,
+      ...(ctx.cliOpened.has(id) && { openedByCli: true }),
+      ...(ctx.agentsAllowed.has(id) && { agentsAllowed: true }),
+    };
   });
+}
+
+/** One pane's saved shape without its name, or null for a pane that is not saved (a container shell). */
+function savedPane(ctx: PersistenceContext, id: string, collapsed: boolean): SavedPane | null {
+  const pane = ctx.paneViews.get(id);
+  if (ctx.containerShells.has(id)) return null;
+  if (pane instanceof TerminalPane) {
+    return {
+      key: id,
+      kind: 'terminal',
+      cwd: pane.cwd ?? '',
+      collapsed,
+      ...ctx.sessions.saved(id, pane.ptyId),
+      ...(pane.profile !== undefined && { profile: pane.profile }),
+      scrollbackId: pane.scrollbackId,
+      ...(pane.pty && { pty: pane.pty }),
+    };
+  }
+  if (pane instanceof ScratchPane) return { key: id, collapsed, kind: 'scratch', scratchId: pane.scratchId };
+  if (pane instanceof FilesPane) return { key: id, collapsed, kind: 'files', ...pane.saved() };
+  if (pane instanceof GitPane) return { key: id, collapsed, kind: 'git', ...pane.saved() };
+  if (pane instanceof ShipPane) return { key: id, collapsed, kind: 'ship', ...pane.saved() };
+  if (pane instanceof SearchPane) return { key: id, collapsed, kind: 'search', ...pane.saved() };
+  if (pane instanceof ContainersPane) return { key: id, collapsed, kind: 'containers' };
+  if (pane instanceof DatabasePane) {
+    // The saved spec leaves `database` out for the connection's own rather than holding null.
+    const { database, ...state } = pane.savedState();
+    return { key: id, collapsed, kind: 'database', ...state, ...(database ? { database } : {}) };
+  }
+  if (pane instanceof PortsPane) return { key: id, collapsed, kind: 'ports' };
+  if (pane instanceof LocalBrowserPane) return { key: id, collapsed, kind: 'browser', ...pane.state() };
+  return null;
 }
 
 /**
@@ -114,6 +132,7 @@ export function restore(
       loadScratch: true,
       loadScrollback: opts.scrollback,
       livePtys: opts.livePtys,
+      keepAccess: true,
     });
   }
   for (const [hid, host] of ctx.hosts) host.classList.toggle('focused', hid === ctx.store.focusedId);
@@ -139,7 +158,7 @@ export function openLayout(ctx: PersistenceContext, saved: SavedTab, name: strin
   // Every expanded host must be attached and sized before its pane opens, since start() fits to it.
   for (const p of saved.panes) if (!p.collapsed) ctx.createHost(ids.get(p.key)!);
   ctx.render();
-  buildTab(ctx, saved, ids, true, { resumeSessions: false, loadScratch: false, loadScrollback: false });
+  buildTab(ctx, saved, ids, true, { resumeSessions: false, loadScratch: false, loadScrollback: false, keepAccess: false });
   // A layout of only collapsed panes would leave nothing to type into.
   if (!ctx.store.tree) {
     ctx.expandPane(tab.panes[0]);
@@ -173,10 +192,26 @@ function buildTab(
   saved: SavedTab,
   ids: Map<string, string>,
   visible: boolean,
-  opts: { resumeSessions: boolean; loadScratch: boolean; loadScrollback: boolean; livePtys?: readonly PtyRef[] },
+  opts: {
+    resumeSessions: boolean;
+    loadScratch: boolean;
+    loadScrollback: boolean;
+    livePtys?: readonly PtyRef[];
+    /**
+     * Restores which terminals agents may read and type into. A layout opens new shells the
+     * user starts, so it never hands them to agents, whatever the tab it was saved from allowed.
+     */
+    keepAccess: boolean;
+  },
 ): void {
   for (const p of saved.panes) {
     const id = ids.get(p.key)!;
+    // Before the pane builds, so its strip's first title is the name and its marker is right.
+    if (p.name) ctx.paneNames.set(id, p.name);
+    if (opts.keepAccess && p.kind === 'terminal') {
+      if (p.openedByCli) ctx.cliOpened.add(id);
+      if (p.agentsAllowed) ctx.agentsAllowed.add(id);
+    }
     let onReady: (() => void) | undefined;
     if (p.kind === 'terminal' && p.sessionId) {
       const { sessionId, permissionMode, agent, resumeModel } = p;
