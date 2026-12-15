@@ -89,8 +89,8 @@ pub struct SystemSampler {
 impl Default for SystemSampler {
     fn default() -> Self {
         Self {
-            sys: System::new(),
-            networks: Networks::new(),
+            sys: crate::sys_info::system(),
+            networks: crate::sys_info::networks(),
             disks: None,
             last_cpu_net: None,
             last_processes: None,
@@ -274,7 +274,7 @@ impl SystemSampler {
         let (rx, tx) = self
             .networks
             .iter()
-            .filter(|(name, data)| counted_adapter(name, data.mac_address().0))
+            .filter(|(name, data)| counted_adapter(&name.to_string_lossy(), data.mac_address().0))
             .fold((0u64, 0u64), |(rx, tx), (_, d)| {
                 (rx + d.received(), tx + d.transmitted())
             });
@@ -286,7 +286,7 @@ impl SystemSampler {
                     d.refresh(true);
                     d
                 }
-                None => self.disks.insert(Disks::new_with_refreshed_list()),
+                None => self.disks.insert(crate::sys_info::disks()),
             };
             let rows: Vec<(String, DiskRow)> = disks
                 .iter()

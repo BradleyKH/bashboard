@@ -771,7 +771,7 @@ fn report(sink: &mut EventSink, error: rusqlite::Error, script: Option<&str>) ->
         rusqlite::Error::SqlInputError { error, .. } => Some(error),
         other => other.sqlite_error(),
     }
-    .map(|e| code_name(e.extended_code).to_string());
+    .map(|e| code_name(e.extended_code.get()).to_string());
     let offset = match (&error, script) {
         (rusqlite::Error::SqlInputError { sql, offset, .. }, Some(script)) => script_offset(script, sql, *offset),
         _ => None,

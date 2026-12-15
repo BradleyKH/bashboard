@@ -46,7 +46,7 @@ pub fn effective_mode(tls: Option<&Tls>, host: &str) -> TlsMode {
 /// cannot be read or holds no certificate, or the platform verifier cannot start.
 pub fn setup(tls: Option<&Tls>, host: &str) -> Result<TlsSetup, String> {
     let mode = effective_mode(tls, host);
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls_provider::provider();
     let verifier: Arc<dyn ServerCertVerifier> = match mode {
         TlsMode::Disable => return Ok(TlsSetup { mode, config: None }),
         TlsMode::Prefer | TlsMode::Require => Arc::new(NoVerification(provider.clone())),

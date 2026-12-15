@@ -47,6 +47,12 @@ fn classify(e: &ureq::Error) -> TlsProbe {
         ureq::Error::Io(io) => match io.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
             Some(r) => classify_rustls(r),
             None if io.kind() == std::io::ErrorKind::ConnectionRefused => TlsProbe::Refused,
+            // A plain http server answers the ClientHello as a bad request and closes. The
+            // post-quantum key share makes the hello about 1.5 KB, more than many servers read
+            // before closing, and closing on unread data resets the connection instead.
+            None if matches!(io.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted) => {
+                TlsProbe::NotTls
+            }
             None => TlsProbe::Other,
         },
         ureq::Error::ConnectionFailed => TlsProbe::Refused,
@@ -88,7 +94,7 @@ fn speaks_tls(host: &str, port: u16) -> bool {
 }
 
 fn hello_answered(host: &str, port: u16) -> Option<bool> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls_provider::provider();
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .ok()?
@@ -154,6 +160,13 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn a_reset_handshake_is_not_tls() {
+        for kind in [std::io::ErrorKind::ConnectionReset, std::io::ErrorKind::ConnectionAborted] {
+            assert_eq!(classify(&ureq::Error::Io(kind.into())), TlsProbe::NotTls);
+        }
+    }
 
     #[test]
     fn certificate_errors_are_untrusted() {

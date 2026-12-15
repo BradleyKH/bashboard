@@ -22,54 +22,57 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 devtools = ["tauri/devtools"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2.13.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 portable-pty = "0.9.0"
 arboard = { version = "3.7.0", default-features = false }
-notify = "8"
+notify = "9"
 json_comments = "0.2"
-sysinfo = { version = "0.39.6", default-features = false, features = ["system", "disk", "network"] }
+sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 tiny_http = "0.12"
-getrandom = "0.3"
-tauri-plugin-opener = "2.7.2"
+getrandom = "0.4"
+tauri-plugin-opener = "2.7.3"
 jsonc-parser = { version = "0.34.0", features = ["cst"] }
-tauri-plugin-dialog = "2"
-ignore = "0.4.33"
-grep-searcher = "0.1.17"
-grep-regex = "0.1.14"
-grep-matcher = "0.1.9"
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+tauri-plugin-dialog = "2.9.0"
+ignore = "0.4.35"
+grep-searcher = "0.1.18"
+grep-regex = "0.1.15"
+grep-matcher = "0.1.10"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls", "platform-verifier"] }
 # The version ureq uses: its error variants, and a bare ClientHello to tell whether a port speaks TLS.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-trash = "5.3.0"
+# Every TLS client in the app runs on the aws-lc-rs provider, installed as the process default at
+# startup (`tls_provider.rs`), so key exchange offers the hybrid post-quantum X25519MLKEM768 first.
+# tauri-plugin-updater also builds `ring` and installs it as the default before it downloads; that
+# install is a no-op once ours has run. With both providers built, a library that asks rustls for
+# the default before any is installed panics, so the install comes first.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+trash = "5.4.2"
 # Reads app bundles' Info.plist (XML or binary) to find macOS editors (editor_bundles.rs).
-plist = "1.10.3"
+plist = "1.10.5"
 # The Database pane's SQLite engine, bundled so every OS runs the same SQLite build.
-rusqlite = { version = "0.43.0", features = ["bundled", "column_decltype"] }
-# The PostgreSQL engine, with TLS on the rustls and ring provider ureq already builds.
-tokio-postgres = { version = "0.7.13", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
-tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["ring"] }
-rustls-platform-verifier = "0.7"
+rusqlite = { version = "0.44.0", features = ["bundled", "column_decltype"] }
+# The PostgreSQL engine, with TLS on the app's rustls and aws-lc-rs provider.
+tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1"] }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
+rustls-platform-verifier = "0.7.1"
 tokio = { version = "1", features = ["net", "time", "sync", "rt-multi-thread"] }
-# The SQL Server engine. 0.12, not 0.13: 0.13's rustls feature hardcodes the aws-lc-rs provider,
-# a second crypto library beside ring; 0.12 builds its own rustls 0.21 on ring instead. Its
-# Numeric type carries full-precision decimals, so no decimal crate.
-tiberius = { version = "0.12.3", default-features = false, features = ["tds73", "rustls", "chrono", "sql-browser-tokio"] }
+# The SQL Server engine, on the app's rustls and the process default provider. Its Numeric type
+# carries full-precision decimals, so no decimal crate.
+tiberius = { version = "0.13.0", default-features = false, features = ["tds73", "rustls", "chrono", "sql-browser-tokio"] }
 # tiberius returns results only as a futures `Stream`, and reports PRINT messages, row counts, and
 # transaction changes only through `tracing`, which the SQL Server engine captures.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 tokio-util = { version = "0.7", features = ["compat"] }
-# The MySQL and MariaDB engine. Default features off and the rustls set spelled out with `ring`,
-# since its `default-rustls` turns on aws-lc-rs, a second crypto library beside ring.
+# The MySQL and MariaDB engine. Default features off and the rustls set spelled out, since
 # `minimal-rust` keeps compression on the pure-Rust flate2 backend instead of zlib.
-mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
+mysql_async = { version = "0.37.1", default-features = false, features = ["minimal-rust", "rustls-tls", "aws-lc-rs", "tls12"] }
 # mysql_async takes no custom verifier, so a MySQL `verify` connect hands it the OS roots as data.
-rustls-native-certs = "0.8"
+rustls-native-certs = "0.8.5"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -83,23 +86,23 @@ panic = "unwind"
 strip = true
 
 [target."cfg(windows)".dependencies]
-webview2-com = "0.39"
+webview2-com = "0.39.1"
 windows-core = "0.62"
 windows = { version = "0.62", features = ["ApplicationModel", "Foundation", "Graphics_Imaging", "Media", "Media_Control", "Storage_Streams", "Win32_Graphics_DirectWrite", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Variant", "Win32_UI_Shell"] }
 tauri-winrt-notification = "0.8.1"
-clipboard-win = "5.4"
+clipboard-win = "5.5"
 # Windows authentication for SQL Server (AuthMethod::Integrated, through SSPI).
-tiberius = { version = "0.12.3", default-features = false, features = ["winauth"] }
+tiberius = { version = "0.13.0", default-features = false, features = ["winauth"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-process = "2.4.0"
 tauri-plugin-single-instance = "2.5.5"
-tauri-plugin-updater = "2.14.0"
+tauri-plugin-updater = "2.14.1"
 
 # Only for the web-process-terminated signal, which Tauri does not forward on Linux; the version
 # and features follow what wry already builds.
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = { version = "2.0.2", features = ["v2_20"] }
+webkit2gtk = { version = "3.1.0", features = ["v2_20"] }
 # Forge tokens (credential_store.rs). The async-io runtime is the one zbus already builds here,
 # and its blocking API needs no runtime, which `bb` does not have.
 secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
@@ -108,14 +111,14 @@ secret-service = { version = "5.2", features = ["rt-async-io-crypto-rust"] }
 # already build.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 # Album art for the Media section: decode any format, scale, and encode JPEG. GTK already builds it.
-gdk-pixbuf = "0.18"
+gdk-pixbuf = "0.22"
 # The window's startup id, so a notification click raises it with the daemon's activation token
 # (toast_linux.rs), and the clipboard on the window's own display connection (clipboard_linux.rs).
 # Tauri already builds it.
-gtk = "0.18"
+gtk = "0.19"
 # A second launch raises the window through _NET_ACTIVE_WINDOW on X11 (window_raise.rs): gdkx11
 # for the window's id, x11rb (core protocol only) for the request. Tauri and arboard build both.
-gdkx11 = "0.18"
+gdkx11 = "0.19"
 x11rb = { version = "0.13", default-features = false }
 
 # getsid, for attributing orphaned jobs to their pane (pty.rs), and statfs on macOS.

@@ -492,10 +492,15 @@ struct Orphan {
 
 /// Process table plus pane hosts already looked up, keyed by (pid, start time) so a reused pid
 /// is looked up afresh.
-#[derive(Default)]
 pub struct ActivityProbe {
     sys: System,
     hosts: HashMap<(u32, u64), Option<usize>>,
+}
+
+impl Default for ActivityProbe {
+    fn default() -> Self {
+        Self { sys: crate::sys_info::system(), hosts: HashMap::new() }
+    }
 }
 
 fn cached_host(hosts: &mut HashMap<(u32, u64), Option<usize>>, pid: u32, start: u64) -> Option<usize> {
@@ -1503,7 +1508,7 @@ mod tests {
         cleanup.job = job as libc::pid_t;
 
         let pane_pid = ptys.list()[0].pid;
-        let snapshot = || proc_names(&mut System::new());
+        let snapshot = || proc_names(&mut crate::sys_info::system());
         let busy_within = |probe: &mut ActivityProbe, want: bool| {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

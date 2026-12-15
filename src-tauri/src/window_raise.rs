@@ -17,7 +17,7 @@
 //! accepts a script that then fails inside the compositor, so only the window's focus shows
 //! whether the raise worked. A failure is logged, never fatal; the tab still opens.
 
-use gtk::glib::Cast;
+use gtk::glib::prelude::Cast;
 use gtk::prelude::WidgetExt;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt, EventMask};

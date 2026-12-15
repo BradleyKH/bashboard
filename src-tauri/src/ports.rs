@@ -48,7 +48,6 @@ pub struct RawListener {
     pub pid: u32,
 }
 
-#[derive(Default)]
 pub struct PortsProbe {
     sys: System,
     /// Console hosts already looked up, keyed by (pid, start time) so a reused pid is looked up afresh.
@@ -56,6 +55,12 @@ pub struct PortsProbe {
     /// Sticky attributions: once a process is traced to a pane it stays traced, even after the
     /// parent chain that proved it has exited.
     owners: HashMap<(u32, u64), u32>,
+}
+
+impl Default for PortsProbe {
+    fn default() -> Self {
+        Self { sys: crate::sys_info::system(), hosts: HashMap::new(), owners: HashMap::new() }
+    }
 }
 
 #[derive(Default)]
@@ -378,7 +383,7 @@ const TERM_GRACE: Duration = Duration::from_secs(2);
 fn survivors(targets: &[(u32, u64)]) -> Vec<(u32, u64)> {
     // A fresh System each poll: on macOS sysinfo reads a process's status only when it first
     // sees the pid, so a reused System would never report the zombie a stopped listener becomes.
-    let mut sys = System::new();
+    let mut sys = crate::sys_info::system();
     let pids: Vec<Pid> = targets.iter().map(|t| Pid::from_u32(t.0)).collect();
     sys.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, ProcessRefreshKind::nothing());
     targets
@@ -395,7 +400,7 @@ fn survivors(targets: &[(u32, u64)]) -> Vec<(u32, u64)> {
 /// pid reused mid-stop is left alone.
 #[cfg_attr(windows, allow(dead_code))]
 fn end_tree(pid: u32, started_at: u64) -> Result<(), String> {
-    let mut sys = System::new();
+    let mut sys = crate::sys_info::system();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let procs = proc_map(&sys);
     if procs.get(&pid).map(|p| p.start) != Some(started_at) {

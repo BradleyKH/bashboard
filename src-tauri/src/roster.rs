@@ -446,8 +446,8 @@ struct Scanner {
 
 impl Scanner {
     fn new() -> Self {
-        let sys = System::new();
-        let boot_time = System::boot_time();
+        let sys = crate::sys_info::system();
+        let boot_time = System::boot_time().unwrap_or(0);
         Self { sys, failed: HashSet::new(), procs: ProcTable::new(), shells: HashMap::new(), boot_time }
     }
 
@@ -1258,7 +1258,7 @@ mod tests {
 
         let shell_pid = ptys.list().iter().find(|p| p.id == id).expect("pty listed").pid;
         let shells: HashMap<u32, u32> = ptys.list().into_iter().map(|p| (p.pid, p.id)).collect();
-        let mut sys = System::new();
+        let mut sys = crate::sys_info::system();
         let deadline = Instant::now() + Duration::from_secs(10);
         let found = loop {
             let table = proc_table(&mut sys);

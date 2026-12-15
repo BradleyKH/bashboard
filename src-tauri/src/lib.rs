@@ -78,9 +78,11 @@ mod setup;
 mod shell_integration;
 mod skill_install;
 mod size_route;
+mod sys_info;
 mod system;
 #[cfg(target_os = "linux")]
 mod system_volume;
+mod tls_provider;
 mod toast;
 #[cfg(target_os = "linux")]
 mod toast_linux;
@@ -206,6 +208,7 @@ fn setup_main_window(window: &tauri::WebviewWindow) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     app_log::install_panic_hook();
+    tls_provider::install();
     #[cfg(target_os = "linux")]
     webkit_env::apply();
     login_path::adopt();

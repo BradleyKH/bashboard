@@ -31,9 +31,9 @@ record: `db_connect` takes a connection id and the core reads the record from `c
 | Engine | Module and crate | Threading |
 | --- | --- | --- |
 | PostgreSQL | `postgres.rs` and `postgres/` (`script`, `values`, `schema`), on `tokio-postgres` with TLS through `tokio-postgres-rustls` | A worker task and a connection-driver task on the app's async runtime |
-| SQL Server | `sqlserver.rs` and `sqlserver/` (`connect`, `batches`, `capture`, `values`, `schema`), on `tiberius` 0.12 (its own rustls on the `ring` provider; `winauth` on Windows) | A `db-sqlserver` thread running a current-thread runtime |
+| SQL Server | `sqlserver.rs` and `sqlserver/` (`connect`, `batches`, `capture`, `values`, `schema`), on `tiberius` 0.13 (the app's rustls and its process-default provider; `winauth` on Windows) | A `db-sqlserver` thread running a current-thread runtime |
 | SQLite | `sqlite.rs`, on `rusqlite` with `bundled` | A `db-sqlite` thread fed by a command queue |
-| MySQL and MariaDB | `mysql.rs` and `mysql/` (`connect`, `script`, `values`, `schema`), on `mysql_async` with TLS on rustls and the `ring` provider | A `db-mysql` thread running a current-thread runtime |
+| MySQL and MariaDB | `mysql.rs` and `mysql/` (`connect`, `script`, `values`, `schema`), on `mysql_async` with TLS on rustls and the `aws-lc-rs` provider | A `db-mysql` thread running a current-thread runtime |
 
 The SQLite, SQL Server, and MySQL threads exist because a result that stopped at the row limit keeps its
 cursor or stream open between commands, and that cursor borrows the connection. Every engine owns
@@ -123,7 +123,7 @@ every other host verifies. `trustServerCertificate` turns any mode but `disable`
 | `disable` | No TLS | No TLS | No TLS |
 | `prefer` | Encrypts without checking the certificate when the server offers TLS, else plain | Encrypts without checking the certificate; when that attempt fails before the server answers the login, tries again without TLS | Asks for TLS without checking the certificate, and reconnects plain when the server offers none (never for a token command, which needs TLS) |
 | `require` | Encrypts without checking the certificate | The same | The same |
-| `verify` | The platform verifier plus every certificate in the PEM file `caFile` names | The OS roots, or the one certificate `caFile` names (`.pem`, `.crt`, or `.der`; tiberius reads a single certificate) | The driver's bundled Mozilla roots, the OS certificate store (read with `rustls-native-certs`), and every certificate in the PEM file `caFile` names; the driver has no hook for the platform verifier |
+| `verify` | The platform verifier plus every certificate in the PEM file `caFile` names | The OS roots plus every certificate in the file `caFile` names (`.pem` or `.crt`, which may hold several, or one `.der`) | The driver's bundled Mozilla roots, the OS certificate store (read with `rustls-native-certs`), and every certificate in the PEM file `caFile` names; the driver has no hook for the platform verifier |
 
 `require` and `prefer` still check the handshake signatures, so the session key belongs to whoever
 holds the certificate. A `caFile` that cannot be read, or holds no PEM certificate, fails a
@@ -154,7 +154,7 @@ redirect, and sends the application name `Bashboard`. The core splits a script o
 a string, a bracketed name, or a comment stays where it is, and a batch holding only comments is
 dropped. Batches run in order on the session, a counted batch (`GO 3`) repeats, and the first error
 stops the run. `PRINT` and informational messages become `message` events in order, and a
-statement's row count becomes "N rows affected". tiberius 0.12 reports those, and the transaction
+statement's row count becomes "N rows affected". tiberius reports those, and the transaction
 and `USE` changes a script makes, only through `tracing`, so the session thread runs under a
 subscriber that keeps them (`capture.rs`).
 
@@ -235,7 +235,7 @@ Each engine maps its own types onto those:
 | --- | --- | --- | --- |
 | Booleans | `bool` | `bit` | No boolean type: `BOOL` and `TINYINT(1)` are numbers |
 | Past 2^53 or exact decimals | `int8`, `xid8`, `numeric`, and `money` as strings with every digit | `bigint` as a string; `decimal` and `numeric` as strings with every digit of their scale | `BIGINT` and `BIGINT UNSIGNED` past 2^53 as strings; `DECIMAL` as a string with every digit; `FLOAT` and `DOUBLE` as numbers |
-| `money` | A string, full precision | `money` and `smallmoney` as a string with four places, but tiberius 0.12 decodes them as a double, so values past about 900 billion lose their last digits; cast to `decimal` in the query to keep them | No money type |
+| `money` | A string, full precision | `money` and `smallmoney` as a string with four places, but tiberius decodes them as a double, so values past about 900 billion lose their last digits; cast to `decimal` in the query to keep them | No money type |
 | Dates and times | ISO 8601; `timestamptz` in UTC with a `Z` | ISO 8601; `datetimeoffset` as its own local time with the offset; `datetime` to milliseconds | `DATE`, `DATETIME`, `TIMESTAMP`, and `TIME` in ISO 8601; a zero or partly zero date stays the server's text, `0000-00-00` for a `DATE` and `0000-00-00 00:00:00` for a `DATETIME` or `TIMESTAMP` |
 | Identifiers | `uuid` lowercase | `uniqueidentifier` uppercase | No identifier type; text |
 | JSON | `json` and `jsonb` as text, the column marked `json` | no JSON type; text | `JSON` as text, the column marked `json` |
@@ -276,13 +276,14 @@ nothing. The engines stop differently:
   credential). A 5-second timer starts together with the kill; if the run has not stopped by then,
   the connection is closed, the session reports itself dropped, and the next run reconnects, as
   PostgreSQL does.
-- SQL Server has no way to cancel, since tiberius 0.12 cannot send an attention packet and a
-  stream dropped mid-result leaves the connection unusable. Cancel closes the connection (the
-  server rolls back an open transaction), the session reports itself dropped, and the commands send
-  a `message` before `done`: "SQL Server has no way to stop a running query, so cancelling closed
-  the connection: its temp tables, SET options, and any open transaction are gone. The next run
-  reconnects." A timeout does the same. Since that notice reports the lost transaction, the
-  session clears its transaction flag, and the next run reconnects without a second error.
+- SQL Server has no way to cancel, since tiberius's attention packet (`cancel_query`) needs the
+  client that a running query's stream borrows, and a stream dropped mid-result leaves the
+  connection unusable. Cancel closes the connection (the server rolls back an open transaction),
+  the session reports itself dropped, and the commands send a `message` before `done`: "SQL
+  Server has no way to stop a running query, so cancelling closed the connection: its temp
+  tables, SET options, and any open transaction are gone. The next run reconnects." A timeout
+  does the same. Since that notice reports the lost transaction, the session clears its
+  transaction flag, and the next run reconnects without a second error.
 
 With `database.queryTimeoutSeconds` above 0, each run and fetch is watched by a timer thread: when
 `done` has not arrived in time it sends the message "The query timed out after N seconds

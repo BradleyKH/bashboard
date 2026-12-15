@@ -1,8 +1,9 @@
 //! Server messages and row counts for the SQL Server engine (docs/design/database.md section
-//! 3.36). tiberius 0.12 reads INFO tokens (`PRINT`, warnings), DONE tokens (rows affected), and
+//! 3.36). tiberius reads INFO tokens (`PRINT`, warnings), DONE tokens (rows affected), and
 //! transaction ENVCHANGE tokens but its query stream skips them; it only logs each through
-//! `tracing` as it decodes it. So the session thread runs under this subscriber, which keeps
-//! those events in the order they were read, between the stream's items, while a run is armed.
+//! `tracing` as it decodes it, INFO and ENVCHANGE at DEBUG and DONE at TRACE. So the session
+//! thread runs under this subscriber, which keeps those events in the order they were read,
+//! between the stream's items, while a run is armed.
 
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +74,7 @@ impl Subscriber for TokenSubscriber {
 
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
         metadata.target() == TOKEN_TARGET
-            && matches!(*metadata.level(), Level::INFO | Level::TRACE)
+            && matches!(*metadata.level(), Level::DEBUG | Level::TRACE)
             && self.0.armed.load(Ordering::SeqCst)
     }
 
@@ -86,7 +87,7 @@ impl Subscriber for TokenSubscriber {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        let info = *event.metadata().level() == Level::INFO;
+        let info = *event.metadata().level() == Level::DEBUG;
         let mut visitor = MessageVisitor(Limited::new(if info { MESSAGE_LIMIT } else { TRACE_LIMIT }));
         event.record(&mut visitor);
         let text = visitor.0.text;
@@ -101,14 +102,13 @@ impl Subscriber for TokenSubscriber {
     fn exit(&self, _: &Id) {}
 }
 
-/// INFO events are both server messages and tiberius's descriptions of ENVCHANGE tokens; the
+/// DEBUG events are both server messages and tiberius's descriptions of ENVCHANGE tokens; the
 /// latter have fixed wording (its `Display for TokenEnvChange`), and only the transaction and
 /// database ones matter here.
 fn classify_info(text: String) -> Option<Captured> {
-    // tiberius 0.12 decodes the token's new value into the field it prints after "from", so the
-    // database the session moved to is the first name.
+    // "Database change from 'old' to 'new'": the session moved to the second name.
     if let Some(change) = text.strip_prefix("Database change from '") {
-        let name = change.split_once("' to '")?.0;
+        let name = change.split_once("' to '")?.1.strip_suffix('\'')?;
         return Some(Captured::Database(name.to_string()));
     }
     const ENV_CHANGES: [&str; 5] = [
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(classify_info("Rollback transaction".into()), Some(Captured::Transaction(false)));
         assert_eq!(
             classify_info("Database change from 'tempdb' to 'master'".into()),
-            Some(Captured::Database("tempdb".into()))
+            Some(Captured::Database("master".into()))
         );
         assert_eq!(classify_info("Packet size change from '4096' to '8000'".into()), None);
         assert_eq!(classify_info("Changed database context to 'tempdb'.".into()), Some(Captured::Message("Changed database context to 'tempdb'.".into())));
@@ -226,12 +226,12 @@ mod tests {
     fn a_thread_default_subscriber_sees_events_only_while_armed() {
         let capture = Arc::new(Capture::default());
         tracing::dispatcher::with_default(&dispatch(capture.clone()), || {
-            tracing::event!(target: "tiberius::tds::stream::token", Level::INFO, "{}", "before");
+            tracing::event!(target: "tiberius::tds::stream::token", Level::DEBUG, "{}", "before");
             capture.arm(true);
-            tracing::event!(target: "tiberius::tds::stream::token", Level::INFO, "{}", "printed");
+            tracing::event!(target: "tiberius::tds::stream::token", Level::DEBUG, "{}", "printed");
             tracing::event!(target: "tiberius::tds::stream::token", Level::TRACE, "{}", "Done with status BitFlags<DoneStatus>(0b10000, Count) (2 rows left)");
             tracing::event!(target: "tiberius::tds::stream::token", Level::TRACE, message = ?vec![0u8; 10_000]);
-            tracing::event!(target: "elsewhere", Level::INFO, "{}", "ignored");
+            tracing::event!(target: "elsewhere", Level::DEBUG, "{}", "ignored");
         });
         assert_eq!(
             capture.take(),

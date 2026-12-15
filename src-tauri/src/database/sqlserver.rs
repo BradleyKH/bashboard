@@ -5,8 +5,9 @@
 //! borrows the client. The thread is also the scope of the `tracing` subscriber that recovers
 //! `PRINT` messages and row counts (`capture.rs`).
 //!
-//! Cancel closes the connection: tiberius 0.12 cannot send an attention packet, and a stream
-//! dropped mid-result leaves the connection unusable. So a cancelled session reports itself
+//! Cancel closes the connection: tiberius's attention packet (`cancel_query`) needs the client
+//! that a running query's stream borrows, and a stream dropped mid-result leaves the connection
+//! unusable. So a cancelled session reports itself
 //! closed, `run` and `fetch_more` fail at once, and the commands reconnect on the next run; temp
 //! tables, `SET` options, and an open transaction are gone with the old connection. A stream
 //! dropped between items is different: the next query reads the rest of its response through
